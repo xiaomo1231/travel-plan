@@ -1,3 +1,4 @@
+import { bagResult } from "./bags.js";
 import { extras } from "./extras.js";
 import { plan, clock, names } from "./legs.js";
 import { day, days, leave, settle } from "./core.js";
@@ -234,7 +235,7 @@ function render() {
   $("main").className =
     (agenda ? "workspace" : "sectionPage") + (showMap ? " showing" : "");
   $("main").innerHTML =
-    `<article>${panel}${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => w.alert) ? btn("watches", "有报价达到目标，查看时间与明细", "bell", "priceAlert") : ""}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
+    `<article>${panel}${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !w.error && !w.candidates?.length) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
     (agenda
       ? `<aside><div id="map"></div><div class="maptop">${btn("fit", "第 " + (d + 1) + " 天 · " + list.filter((x) => coords(x, t)).length + "/" + list.length + " 站已标记", "scan", "float")}${btn("layer", onlineMap ? "默认底图" : "在线地图", "layers", "float")}</div>
 <div class="mapnote" id="mapnote">${placing ? `点击地图标记「${esc(list.find((x) => x.id === placing)?.title)}」 ${btn("cancelPin", "取消")}` : next ? `<small>下一站　${next.time}</small><div class="line"><b>${esc(next.title)}</b>${btn("map", "导航", "navigation", "primary", next.id)}</div><small>${coords(next, t) ? "实线为路网，虚线仅示意方向。" : "尚未定位，点地点详情可手动标记。"}</small>` : "今天没有待完成的安排"}</div></aside>${btn("toggleMap", showMap ? "看行程" : "看地图", showMap ? "list" : "map", "toggle")}`
@@ -277,6 +278,7 @@ function forecast(date) {
 }
 function timeline() {
   const list = listToday(),
+    advice = bagResult(t, list[0]),
     legs = plan(t, d).legs,
     current = day(t, d),
     found = list.filter((x) => x.done).length;
@@ -290,7 +292,7 @@ ${
       x,
       i,
     ) => `<section class="stop ${x.done ? "done" : ""}"><div class="rail"><time>${x.time}</time>${btn("done", x.done ? "撤销打卡" : "完成打卡", x.done ? "check-circle-2" : "circle", "dot iconOnly", x.id)}</div>
-<button class="place" data-a="stop" data-id="${x.id}">${art(x)}<span class="description"><b>${x.title ? esc(x.title) : "地点待定"}</b><span>${esc((x.note === "全员集合，确认行李寄存" ? "集合后比较先去酒店或站内寄存" : x.note) || "查看地点详情")}</span>${x.cost ? `<small>约 ${money(x.cost * 100)} / 人</small>` : ""}</span></button>${btn("stop", "查看详情", "chevron-right", "iconOnly more", x.id)}</section>${extra.strip(legs[i])}`,
+<button class="place" data-a="stop" data-id="${x.id}">${art(x)}<span class="description"><b>${x.title ? esc(x.title) : "地点待定"}</b><span>${esc((!i && advice ? advice.title : x.note) || "查看地点详情")}</span>${x.cost ? `<small>约 ${money(x.cost * 100)} / 人</small>` : ""}</span></button>${btn("stop", "查看详情", "chevron-right", "iconOnly more", x.id)}</section>${extra.strip(legs[i])}`,
   ) || "<p>今天留白。先加个集合点，或去路线工坊选一条路线。</p>"
 }
 ${cap(btn("edit", "添加安排", "plus", "wide"))}</div>`;
@@ -305,7 +307,7 @@ function lodging() {
   return `<details><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>按全队房费与每日往返交通估算，时间单列。请填写同一币种的实际报价。</p>${cap(btn("lodging", "添加报价", "plus", "soft"))}${join(offers, (x) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.rooms} 间 × ${money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)} · ${x.minutes} 分钟</p><p>${esc(x.note)}　比最低价多 ${money((x.total - offers[0].total) * 100)}</p>${cap(btn("dropOffer", "移除", "", "link", x.id))}</div>`)}</details>`;
 }
 function studio() {
-  return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("video", "提取视频攻略", "clapperboard"))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
+  return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("video", "链接与视频攻略", "clapperboard") + cap(btn("deals", "直播优惠", "video")))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
 ${cap(row(btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
 <p>${t.ai ? "当前模型 " + esc(t.model) : "未连接 AI，快速规划使用本地模板。重庆以外需手动补充地点。"} 估价、交通和开放时间需复核。</p>
 ${join(
@@ -458,6 +460,7 @@ async function act(a, id) {
             "  " +
             x.title +
             (x.done ? "（已完成）" : "") +
+            (bagResult(t, x) ? "\n  " + bagResult(t, x).title : "") +
             (c
               ? "\n  " +
                 clock(c.latest) +
@@ -486,7 +489,7 @@ async function act(a, id) {
     case "makeBrief": {
       if (
         !confirm(
-          "持链接者在 24 小时内可看今天的地点、时间、集合点、交通与完成进度，旧链接失效。继续？",
+          "持链接者在 24 小时内可看今天的地点、时间、集合点、交通、行李建议与完成进度，旧链接失效。继续？",
         )
       )
         return;
@@ -501,10 +504,24 @@ async function act(a, id) {
           "readonly",
         ) +
           btn("copy", "复制链接", "copy", "primary") +
+          (navigator.share
+            ? btn("systemShare", "系统分享", "share-2", "soft")
+            : "") +
           "<p>对方需要能访问你的服务器。不要把 localhost 地址发给异地朋友。重新创建或撤销后，旧链接无法继续更新。</p>",
       );
       return;
     }
+    case "systemShare":
+      try {
+        await navigator.share({
+          title: "出逃计划",
+          text: "今天的集合点和下一站",
+          url: $('input[name="link"]').value,
+        });
+      } catch (e) {
+        if (e.name !== "AbortError") throw e;
+      }
+      return;
     case "revokeBrief":
       await request("unshare", { d });
       dialog.close();
@@ -540,7 +557,7 @@ async function act(a, id) {
         focusStop(x.id);
       modal(
         "第 " + (x.d + 1) + " 天 · " + x.time,
-        `<div class="preview">${art(x)}<div><h2>${esc(x.title)}</h2><p>${esc(x.note)}</p>${artLabel(x)}</div></div>` +
+        `<div class="preview">${art(x)}<div><h2>${esc(x.title)}</h2><p>${esc(bagResult(t, x)?.title || x.note)}</p>${artLabel(x)}</div></div>` +
           extra.detail(t, x, d) +
           row(
             btn("map", "导航", "navigation", "primary", x.id) +
@@ -1356,6 +1373,10 @@ async function init() {
           " · 集合地点 " +
           esc(r.meet) +
           "</p>" +
+          (r.bags ? "<p>行李 · " + esc(r.bags) + "</p>" : "") +
+          (r.items.find((x) => !x.done)
+            ? "<h3>下一站　" + esc(r.items.find((x) => !x.done).title) + "</h3>"
+            : "<h3>今天已走完</h3>") +
           join(
             r.items,
             (x) =>

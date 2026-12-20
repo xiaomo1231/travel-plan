@@ -8,3 +8,5 @@
 !routes.js
 !public/
 !public/**
+!browser.js
+!reader.js

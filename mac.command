@@ -9,7 +9,7 @@ fi
 if [ ! -e .env ]; then
   printf 'HOST_KEY=%s\n' "$(openssl rand -hex 20)" > .env
 fi
-if [ ! -f node_modules/gcoord/package.json ]; then
+if [ ! -f node_modules/playwright-core/package.json ]; then
   npm ci --ignore-scripts
 fi
 echo '请在本机查看 .env 中的 HOST_KEY 创建口令。'

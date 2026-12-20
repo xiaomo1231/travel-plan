@@ -1,0 +1,190 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { sourceLink, publicAddress } from "./browser.js";
+import { offersFrom, guideFrom } from "./reader.js";
+import { pageWatch, confirmPrice, filterPage, attachPrices } from "./prices.js";
+import { sample, routes } from "./public/core.js";
+import { bagResult, baggage, bagKey, verdict } from "./public/bags.js";
+
+test("分享文案、短链接、平台与用途校验，归档不保留跟踪参数", () => {
+  for (const [source, url] of [
+    ["小红书", "http://xhslink.com/a/AbCdEF1"],
+    ["B站", "https://b23.tv/ABc"],
+    ["B站", "https://www.bilibili.com/zh-Hans/video/BV1ThXHY2EpQ/"],
+    ["抖音", "https://v.douyin.com/abc-d/"],
+    ["抖音", "https://www.douyin.com/video/123456"],
+  ])
+    assert.equal(
+      sourceLink("好玩的地方 " + url + "，点开看看", "guide").source,
+      source,
+    );
+  assert.equal(
+    sourceLink("https://live.douyin.com/123", "deal").source,
+    "抖音直播",
+  );
+  assert.equal(
+    sourceLink(
+      "https://hotels.ctrip.com/hotels/123.html?token=secret&checkin=2027-01-01#private",
+      "price",
+    ).safe,
+    "https://hotels.ctrip.com/hotels/123.html?checkin=2027-01-01",
+  );
+  for (const url of [
+    "https://127.0.0.1/",
+    "https://i.meituan.com.evil.com/",
+    "https://abc@hotels.ctrip.com/",
+    "https://i.meituan.com:8888/",
+    "https://m.ctrip.com/order/detail",
+    "https://www.douyin.com/video/1",
+  ]) {
+    assert.throws(() => sourceLink(url, "price"));
+  }
+  for (const ip of [
+    "127.0.0.1",
+    "169.254.169.254",
+    "192.168.0.1",
+    "172.16.2.2",
+    "10.0.0.1",
+    "::1",
+    "::ffff:127.0.0.1",
+    "0.0.0.0",
+    "100.64.1.1",
+  ])
+    assert.equal(publicAddress(ip), false);
+  assert.equal(publicAddress("1.1.1.1"), true);
+});
+test("简介、章节、字幕和抽帧按实际读取范围标注", () => {
+  assert.equal(guideFrom({ title: "没有正文" }).text, "");
+  assert.equal(
+    guideFrom({ title: "攻略", description: "地点", frames: [{}] }).scope,
+    "正文与简介、画面",
+  );
+  assert.match(guideFrom({ captions: "10s 景区" }).text, /10s 景区/);
+});
+const trip = () => {
+  const t = sample();
+  t.items = routes(t)[0].items.map((x, i) => ({ ...x, id: "p" + i }));
+  return t;
+};
+const hotel = {
+  kind: "酒店",
+  link: "https://hotels.ctrip.com/hotels/123.html?token=secret",
+  query: "解放碑酒店",
+  match: "双床房",
+  target: 800,
+  dateIn: "2027-03-01",
+  dateOut: "2027-03-04",
+  hours: 6,
+  adults: 2,
+  amount: 600,
+  detail: "三晚含税",
+  anchor: "p1",
+  checkedPrice: true,
+};
+test("网页更新不得把每晚、券面或起价直接写入总价", () => {
+  const t = trip();
+  assert.throws(() => pageWatch(t, { ...hotel, checkedPrice: false }));
+  const w = pageWatch(t, hotel);
+  assert.equal(w.history[0].price, 600);
+  assert.equal(w.history[0].loc[0], 29.5602);
+  assert.ok(!JSON.stringify(t.pageSources).includes("secret"));
+  const offers = offersFrom(
+    "解放碑酒店\n双床房\n每晚￥180起\n满减券 20元",
+    "price",
+  );
+  assert.deepEqual(
+    offers.map((x) => x.label),
+    ["起价或单价", "优惠或原价"],
+  );
+  assert.equal(filterPage(w, { offers }).length, 2);
+  assert.throws(() => filterPage(w, { reason: "需要登录" }));
+  assert.equal(w.history.length, 1);
+  confirmPrice(t, w, { ...hotel, amount: 540 });
+  assert.deepEqual(
+    w.history.map((x) => x.price),
+    [540, 600],
+  );
+  assert.equal(offersFrom("礼物\n￥5\n点赞", "deal").length, 0);
+  const deal = pageWatch(t, {
+    ...hotel,
+    kind: "优惠",
+    link: "https://live.douyin.com/123",
+  });
+  assert.equal(deal.coupon.amount, 600);
+  assert.equal(deal.history.length, 0);
+  assert.throws(() => confirmPrice(t, deal, hotel));
+});
+test("机票页面按航班号匹配，保留人工核对的总价", () => {
+  const t = trip(),
+    w = pageWatch(t, {
+      ...hotel,
+      kind: "机票",
+      from: "PVG",
+      to: "CKG",
+      match: "MU1234",
+      link: "https://flights.ctrip.com/online/list/oneway-sha-ckg",
+    });
+  assert.equal(w.hotel, false);
+  const offers = offersFrom("航班 MU1234\n经济舱\n¥\n1,200", "price");
+  assert.equal(filterPage(w, { offers })[0].price, 1200);
+  assert.throws(() => filterPage({ ...w, match: "MU8765" }, { offers }));
+});
+test("首站建议与实际交通一致，模型不能选择冲突路线，时刻变化后重新计算", () => {
+  const t = trip(),
+    first = t.items[0];
+  assert.match(bagResult(t, first).title, /先去.*酒店寄存.*11:59/);
+  const input = {
+    d: 0,
+    hotel: "p1",
+    early: "已确认能寄存",
+    checkin: "14:00",
+    deadline: "21:00",
+    meetMinutes: 15,
+  };
+  const v = baggage(t, input);
+  assert.match(verdict(v, "station").title, /酒店/);
+  t.bagAdvice = {
+    0: { first: first.id, input, key: bagKey(v), pick: "hotel" },
+  };
+  assert.match(bagResult(t, first).source, /AI/);
+  t.items[1].time = "11:25";
+  assert.doesNotMatch(bagResult(t, first).source, /AI/);
+  assert.doesNotMatch(bagResult(t, first).title, /先去.*酒店寄存/);
+  first.done = true;
+  assert.equal(bagResult(t, first), null);
+});
+test("定时网页检查只增加待核实项，登录失效不覆盖已确认价格", async () => {
+  const t = trip();
+  const w = pageWatch(t, {
+    ...hotel,
+    dateIn: "2098-03-01",
+    dateOut: "2098-03-04",
+    auto: true,
+  });
+  t.watches = [w];
+  let count = 0;
+  const run = attachPrices(
+    { prepare: () => ({ all: () => [] }) },
+    () => t,
+    () => {},
+    async (_, p, scheduled) => {
+      count++;
+      assert.ok(scheduled);
+      assert.equal(p.kind, "price");
+      return count === 1
+        ? { offers: offersFrom("双床房 每晚 ￥199起", "price") }
+        : { reason: "需要登录" };
+    },
+  );
+  await run("x", w.id);
+  assert.equal(count, 0);
+  w.next = 0;
+  await run("x", w.id);
+  assert.equal(w.notice, true);
+  assert.equal(w.candidates[0].price, 199);
+  assert.equal(w.history[0].price, 600);
+  await run("x", w.id, true);
+  assert.equal(w.notice, false);
+  assert.equal(w.error, "需要登录");
+  assert.equal(w.history.length, 1);
+});

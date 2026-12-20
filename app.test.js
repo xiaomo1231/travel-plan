@@ -64,6 +64,10 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
   let m = await call("join", { code: c.code, name: "member" });
   let t = await call("get", m);
   assert.equal(t.captain, false);
+  assert.equal(t.browser, false);
+  assert.ok((await call("readPage", { ...m, kind: "rooms" })).error);
+  assert.ok((await call("closePage", m)).error);
+  assert.ok((await call("bagAdvice", { ...m, rev: t.rev, d: 0 })).error);
   assert.ok((await call("edit", { ...m, rev: t.rev })).error);
   let r = await call("profile", {
     ...m,

@@ -1,10 +1,12 @@
+import { coords } from "./public/map.js";
+import { browse, sourceLink } from "./browser.js";
 import { randomUUID } from "node:crypto";
 const airport = /^[A-Z]{3}$/;
 const clean = (x) =>
   String(x || "")
     .trim()
     .slice(0, 120);
-export function makeWatch(p) {
+export function makeWatch(p, deal = false) {
   const hotel = p.kind === "酒店";
   let w = {
     id: randomUUID(),
@@ -24,10 +26,11 @@ export function makeWatch(p) {
   };
   if (
     !hotel &&
+    !deal &&
     (!airport.test(w.from) || !airport.test(w.to) || w.from === w.to)
   )
     throw Error("请填写不同的三字机场代码");
-  if (hotel && !w.query) throw Error("请填写酒店名称或区域");
+  if ((hotel || deal) && !w.query) throw Error("请填写酒店名称或区域");
   const valid = (d) =>
     /^\d{4}-\d\d-\d\d$/.test(d) &&
     Number.isFinite(Date.parse(d)) &&
@@ -43,6 +46,65 @@ export function makeWatch(p) {
   )
     throw Error("请核对日期、人数和提醒价格");
   return w;
+}
+export function pageWatch(t, p) {
+  if (t.currency !== "CNY") throw Error("网页报价暂只支持人民币行程");
+  const kind = p.kind === "优惠" ? "deal" : "price";
+  const target = sourceLink(p.link, kind);
+  const w = makeWatch(p, kind === "deal");
+  if (!w.match) throw Error("请输入房型、航班或商品特征词");
+  w.page = kind;
+  w.platform = target.source;
+  w.active = !!p.auto;
+  w.next = Date.now() + w.hours * 3600000;
+  w.checked = Date.now();
+  (t.pageSources ??= {})[w.id] = target.safe;
+  if (kind !== "deal") confirmPrice(t, w, p);
+  else
+    w.coupon = { amount: +p.amount, detail: clean(p.detail), at: Date.now() };
+  return w;
+}
+export function confirmPrice(t, w, p) {
+  if (
+    !p.checkedPrice ||
+    !(+p.amount > 0 && +p.amount <= 1000000) ||
+    !clean(p.detail) ||
+    w.page !== "price" ||
+    t.currency !== "CNY"
+  )
+    throw Error("请核实日期、房型或航班、人数、含税总价及条件");
+  const anchor = t.items.find((x) => x.id === p.anchor);
+  const loc = anchor ? coords(anchor, t) : w.history[0]?.loc || null;
+  const q = {
+    name: w.hotel ? w.query : w.match,
+    price: +p.amount,
+    at: Date.now(),
+    detail:
+      w.platform +
+      " · 人工复核 · " +
+      clean(p.detail) +
+      (anchor ? " · 位置按" + anchor.title + "附近估算" : ""),
+    loc,
+    link: sourceLink(t.pageSources[w.id], w.page).credit,
+  };
+  w.history = [q, ...w.history].slice(0, 60);
+  w.error = "";
+  delete w.candidates;
+  delete w.notice;
+  delete w.alert;
+  if (q.price <= w.target) w.alert = q;
+  w.version = randomUUID();
+}
+export function filterPage(w, data) {
+  if (data.reason) throw Error(data.reason);
+  const found = data.offers.filter((o) =>
+    [data.title, o.snippet]
+      .join(" ")
+      .toLowerCase()
+      .includes(w.match.toLowerCase()),
+  );
+  if (!found.length) throw Error("未见匹配的房型、航班或商品，保留上次记录");
+  return found.slice(0, 8);
 }
 export function parseQuote(w, json) {
   const offers = [];
@@ -146,7 +208,7 @@ export async function quote(w, t) {
   if (json.error) throw Error("报价请求失败，请检查日期、参数与服务额度");
   return parseQuote(w, json);
 }
-export function attachPrices(db, read, save) {
+export function attachPrices(db, read, save, readPage = browse) {
   const pending = new Set();
   async function run(code, id, manual = false) {
     const t = read(code),
@@ -170,7 +232,14 @@ export function attachPrices(db, read, save) {
       let result,
         error = "";
       try {
-        result = await quote(w, t);
+        if (w.page) {
+          const data = await readPage(
+            "task-" + w.id,
+            { link: t.pageSources[w.id], kind: w.page },
+            true,
+          );
+          result = filterPage(w, data);
+        } else result = await quote(w, t);
       } catch (e) {
         error = e.message;
       }
@@ -180,7 +249,12 @@ export function attachPrices(db, read, save) {
       now.checked = Date.now();
       now.next = now.checked + w.hours * 3600000;
       now.error = error;
-      if (result) {
+      if (w.page) {
+        now.candidates = result || [];
+        now.notice = now.candidates.some(
+          (x) => x.price <= w.target && x.label !== "优惠或原价",
+        );
+      } else if (result) {
         const old = now.history[0];
         if (result.price > w.target) delete now.alert;
         if (

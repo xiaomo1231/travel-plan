@@ -101,4 +101,19 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   assert.equal(bill.drafts.length, 0);
   await call("unlinkChat", { ...id, rev: bill.rev, id: linked.links[0].id });
   assert.doesNotMatch(await chat("集合"), /北广场/);
+  const demo = await call("create", { demo: true });
+  const wxPin = (await chat("绑定", weixin)).match(/[A-F0-9]{12}/)[0];
+  await call("linkChat", {
+    ...demo,
+    pin: wxPin,
+    rev: (await call("get", demo)).rev,
+  });
+  assert.match(await chat("集合", weixin), /11:00/);
+  assert.match(await chat("行李", weixin), /先去.*酒店寄存/);
+  assert.match(await chat("几点出发", weixin), /前出发/);
+  assert.match(await chat("记账 15 行李寄存", weixin), /尚未入账/);
+  assert.doesNotMatch(
+    await chat("集合", { ...weixin, from: "different" }),
+    /北广场/,
+  );
 });

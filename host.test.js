@@ -23,6 +23,14 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
       payload.model !== "test"
     )
       res.statusCode = 400;
+    if (
+      typeof payload.messages[0].content === "string" &&
+      payload.messages[0].content.includes("只返回单词 hotel")
+    ) {
+      assert.ok(!data.includes("解放碑"));
+      res.end(JSON.stringify({ choices: [{ message: { content: "hotel" } }] }));
+      return;
+    }
     const content = Array.isArray(payload.messages[0].content)
       ? { amount: 88, title: "晚餐" }
       : {
@@ -96,9 +104,23 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
   assert.equal(pic.hasImage, true);
   assert.ok(!JSON.stringify(pic).includes("other-secret"));
   assert.equal((await call("paint", { ...id, q: "photo" })).data, "cGl4ZWxz");
+  const advice = await call("bagAdvice", {
+    ...id,
+    rev: pic.rev,
+    d: 0,
+    hotel: t.items[1].id,
+    hotelName: "测试酒店",
+    checkin: "14:00",
+    deadline: "21:00",
+    meetMinutes: 15,
+    early: "已确认能寄存",
+    useAI: true,
+  });
+  assert.equal(advice.bagAdvice[0].pick, "hotel");
   const exit = once(child, "exit");
   child.kill();
   await exit;
   await start();
   assert.equal((await call("get", id)).plans[0].name, "A");
+  assert.equal((await call("get", id)).bagAdvice[0].pick, "hotel");
 });

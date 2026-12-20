@@ -1,3 +1,4 @@
+import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
 import { day } from "./public/core.js";
@@ -57,23 +58,34 @@ export function makeBridge(db, read, save) {
       if (link.kind !== kind) throw Error("会话不匹配");
       const t = read(link.code);
       if (q === "绑定") return "已绑定 " + t.title;
-      if (/集合|在哪见|哪里见/.test(q))
-        return "集合地点 · " + (t.meet || "待定");
       const items = t.items
         .slice()
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
       const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
-      if (/行李|寄存/.test(q)) {
-        const tasks = items.filter((x) => x.bag || /寄存|取件/.test(x.note));
+      if (/集合|在哪见|哪里见|几点见/.test(q) && !q.startsWith("记账")) {
+        const first = items[0];
+        const match = first?.title === t.meet;
+        return [
+          "集合地点 · " + (t.meet || first?.title || "待定"),
+          match ? day(t, first.d) + " " + first.time : "",
+          bagResult(t, first)?.title,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
+      if (/行李|寄存/.test(q) && !q.startsWith("记账")) {
+        const tasks = items.filter(
+          (x) => x.bag || /寄存|取件/.test(x.note) || bagResult(t, x),
+        );
         return (
           tasks
-            .map((x) => line(x) + " " + x.note)
+            .map((x) => line(x) + " " + (bagResult(t, x)?.title || x.note))
             .join("\n")
             .slice(0, 1200) ||
-          "暂未安排寄存。请队长在当天行程比较酒店与车站方案。"
+          "暂未安排行李。请队长在当天行程填写酒店和取件时间。"
         );
       }
-      if (/怎么走|交通|怎么去/.test(q)) {
+      if (/怎么走|交通|怎么去|几点出发/.test(q) && !q.startsWith("记账")) {
         const next = items.find((x) => !x.done);
         if (!next) return "暂无待完成安排。";
         const legs = plan(t, next.d).legs;
@@ -97,7 +109,7 @@ export function makeBridge(db, read, save) {
           .join("\n")
           .slice(0, 1300);
       }
-      if (/下一|接下来|去哪/.test(q)) {
+      if (/下一|接下来|去哪/.test(q) && !q.startsWith("记账")) {
         const next = items.find((x) => !x.done);
         return next
           ? "按全队打卡进度，下一站是 " + line(next)

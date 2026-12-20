@@ -1,7 +1,8 @@
+import { imports } from "./imports.js";
 import { plan, leg, clock, names, dist, detours } from "./legs.js";
 import { coords } from "./map.js";
 import { day } from "./core.js";
-import { baggage } from "./bags.js";
+import { baggage, bagResult } from "./bags.js";
 import { extract } from "./video.js";
 const pay = (c) =>
   c.total == null
@@ -17,7 +18,7 @@ const time = (x) =>
     minute: "2-digit",
   });
 const guide = `<details open class="how"><summary>北广场出站后，箱子放哪儿？</summary>
-<p><b>先问酒店。</b>如果今晚住解放碑、之后不回北站，先确认预订是否生效、几点能入住、能否提前存箱、费用和最晚取件时间。能寄就比较先去酒店，省得晚上折返。</p>
+<p><b>先问酒店。</b>如果今晚住解放碑、之后不回北站，先确认预订是否生效、几点能入住、能否提前存箱、费用和最晚取件时间。能寄就先去酒店，省得晚上折返。</p>
 <p><b>准备打车。</b>铁路出站先确认人在北广场，跟随“网约车”指示找候车区。重庆日报报道出站口到乘车点约 80 米，候车区设有寄存柜。到柜前先看剩余大柜、计费和取件限制，再按柜机指引存入。</p>
 <p><b>准备坐地铁。</b>跟随轨道交通指示进入重庆北站北广场站。寄递柜在付费区内，过安检、进闸后问站务员“智能寄递柜在哪”。选择寄存，按提示扫码实名、选柜、放箱关门，确认订单生效。公开说明最大格口可放 28 寸箱，实际尺寸和空位以现场为准。</p>
 <p><b>离开前。</b>每人拍柜号、所在楼层和附近标志，自己保管取件码。核对最晚可取时间，确认能否从回程方向进闸。柜满可先咨询酒店，或到较场口站询问空柜。别把取件期限当成车站末班时间。</p>
@@ -215,27 +216,31 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
     watches: (t) =>
       modal(
         "酒店与机票",
-        `<p>按行程币种 ${esc(t.currency)} 监控。报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
+        `${cap(row(btn("webPrice", "携程与美团查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
 ${cap(row(btn("hotelWatch", "监控酒店", "bed", "primary") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings")))}
 ${
   join(
     t.watches || [],
     (
       w,
-    ) => `<section class="option"><b>${esc(w.hotel ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.adults} 成人 · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
-${w.alert ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
+    ) => `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
+${web.watch(w)}
+${w.alert && !w.error && !w.candidates?.length ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${w.history.length > 1 ? "较上次 " + (w.history[0].price - w.history[1].price).toFixed(2) : ""}</p>` : ""}
 ${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
 <details><summary>报价记录 · ${w.history.length}</summary>${join(w.history, (q) => `<p>${time(q.at)}　${q.price}　${esc(q.name)} ${/^https:\/\/(www\.)?google\.com\//.test(q.link) ? `<a target="_blank" rel="noreferrer" href="${esc(q.link)}">复核</a>` : ""}</p>`)}</details>
-${cap(row(btn("checkPrice", "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
+${cap(row(btn("checkPrice", w.page ? "复查公开页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
   ) ||
   "<p>还没设置监控。酒店按一间房整个入住期的报价比较；机票按指定人数的单程查询返回价比较。未指定名称时最低价可能来自不同产品。</p>"
 }`,
       ),
-    video: () =>
+    video: (t) =>
       modal(
         "提取视频攻略",
-        '<input type="file" name="file" required accept="video/*,audio/*,.srt,.vtt,.txt">' +
+        web.guide(t) +
+          "<details " +
+          (!t.captain ? "open" : "") +
+          '><summary>或从本机导入视频、音频、字幕</summary><input type="file" name="file" accept="video/*,audio/*,.srt,.vtt,.txt">' +
           select("mode", "提取方式", [
             "只听讲解",
             "只看画面",
@@ -243,11 +248,12 @@ ${cap(row(btn("checkPrice", "查现价", "refresh-cw", "link", w.id) + btn("paus
             "仅整理字幕",
           ]) +
           field("source", "原视频地址或作者，方便复核") +
-          "<p>本地选择有权使用的视频、音频或字幕。音轨每 110 秒发送到转写服务，画面最多抽 10 帧发给视觉聊天模型。字幕直接读取，选仅整理字幕可完全离线解析。检查费用与隐私后再提交。</p>",
+          "<p>本地选择有权使用的视频、音频或字幕。音轨每 110 秒发送到转写服务，画面最多抽 10 帧发给视觉聊天模型。字幕直接读取，选仅整理字幕可完全离线解析。检查费用与隐私后再提交。</p></details>",
         "video",
         "提取并预览",
       ),
     bagsForm: (t, d) => {
+      const prev = t.bagAdvice?.[d]?.input;
       const hotels = (t.watches || [])
         .filter((w) => w.hotel && w.date === day(t, d) && w.history[0]?.loc)
         .map((w) => [
@@ -272,9 +278,9 @@ ${cap(row(btn("checkPrice", "查现价", "refresh-cw", "link", w.id) + btn("paus
         throw Error("先标记酒店或附近地点，或添加酒店查价任务。");
       modal(
         "先去酒店，还是存车站？",
-        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${!hotels.length && i === 1 ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名")}${hotels.length ? cap(choice("fresh", "先查选中酒店的最新价（一次付费接口查询）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"])}${grid(field("checkin", "最早办理入住", "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}`,
+        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${(prev && opts.some(([key]) => key === prev.hotel) ? prev.hotel === id : !hotels.length && i === 1) ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名", prev?.hotelName)}${hotels.length ? cap(choice("fresh", "接口酒店先查最新价（付费，网页报价请手动复核）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", prev?.manualPrice || "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", prev?.manualTarget || "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"], prev?.early)}${grid(field("checkin", "最早办理入住", prev?.checkin || "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", prev?.deadline || "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", prev?.meetMinutes || 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}${cap((t.ai ? choice("useAI", "请 AI 复核可行路线（只发送时长与费用等数据）", true) : "") + "<small>计算后小队会看到首站建议。确认加入行程后才会增减站点。</small>")}`,
         "compareBags",
-        "计算两条路线",
+        "生成行李建议",
       );
     },
     meetHotel: () =>
@@ -296,6 +302,25 @@ ${cap(row(btn("checkPrice", "查现价", "refresh-cw", "link", w.id) + btn("paus
     bagHotel: () => mutate("bags", { ...bagForm, mode: "hotel" }),
     bagStation: () => mutate("bags", { ...bagForm, mode: "station" }),
   };
+  const web = imports(
+    {
+      get,
+      btn,
+      field,
+      area,
+      grid,
+      row,
+      cap,
+      esc,
+      modal,
+      join,
+      request,
+      mutate,
+      choice,
+      select,
+    },
+    actions,
+  );
   for (const mode of Object.keys(names))
     actions["choose" + mode] = async (t, d, id) =>
       mutate("chooseLeg", { mode, id });
@@ -349,12 +374,16 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
       );
     },
     detail(t, x, d) {
+      const result = bagResult(t, x);
       return (
+        (result
+          ? `<p>${esc(result.why)}</p><small>${esc(result.source)}</small>${x.note && x.note !== "全员集合，确认行李寄存" ? `<p>${esc(x.note)}</p>` : ""}`
+          : "") +
         (x.guide ? `<h3>到达后</h3><p>${esc(x.guide)}</p>` : "") +
         (x.title.includes("重庆北站北广场") ? guide : "") +
         row(
           (plan(t, d).items[0]?.id === x.id
-            ? btn("bagsForm", "比较行李方案", "luggage", "soft")
+            ? btn("bagsForm", "调整行李安排", "luggage", "soft")
             : "") +
             (plan(t, d).legs.some((l) => l.a.id === x.id)
               ? btn("leg", "去下一站", "route", "link", x.id)
@@ -365,13 +394,21 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
     },
     async submit(a, p, form) {
       const { t, d } = get();
+      if (await web.submit(a, p)) return true;
       if (a === "hotelMeet") {
         await mutate("hotelMeet", { ...bagForm, arrival: p.arrival });
         return true;
       }
       if (a === "compareBags") {
+        if (
+          t.bagAdvice?.[d] &&
+          t.bagAdvice[d].input.hotel !== p.hotel &&
+          p.early === "已确认能寄存" &&
+          !confirm("已向新酒店确认可以提前寄存吗？")
+        )
+          return true;
         bagForm = { ...p, d };
-        if (p.fresh && t.watches?.some((w) => w.id === p.hotel)) {
+        if (p.fresh && t.watches?.some((w) => w.id === p.hotel && !w.page)) {
           await mutate("checkPrice", { id: p.hotel });
         }
         const reviewed = get().t;
@@ -383,13 +420,15 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
           await mutate("bagRoutes", bagForm);
           v = baggage(get().t, bagForm);
         }
+        if (t.captain) await mutate("bagAdvice", bagForm);
+        const advice = t.captain ? bagResult(get().t, v.first) : null;
         const route = (legs, fee) =>
           `<p>${legs.map((x) => x.desc).join(" → ")}<br>${fee == null ? "有未报价路段" : esc(t.currency) + " " + fee + " 全队交通费"}</p>`;
         modal(
-          "两条动线",
+          esc(advice?.title || v.recommend),
           `<b>${esc(v.hotel.title)}</b>
 ${v.quote ? `<p>${time(v.quote.at)} 查询 · ${esc(t.currency)} ${v.quote.price} / 1 间全程，房型、库存、税费和订单请复核。</p>` : v.manual ? "<p>手动核对的一间全程报价 " + esc(t.currency) + " " + v.manual + "，按附近地标估算。</p>" : "<p>按附近标点估算，未匹配酒店实价。</p>"}
-<p class="warn">${v.recommend}</p>
+${advice ? `<p>${esc(advice.why)}</p><small>${esc(advice.source)}</small>` : ""}
 <h3>先去酒店 · ${v.fast} 分钟</h3>
 <p>${clock(v.leave)} 离开集合点，${clock(v.hotelAt)} 到店。${v.wait ? "提前寄存不可用或未确认，等 " + v.wait + " 分钟。" : ""}${v.use}预留 ${v.service} 分钟，${clock(v.after)} 去 ${esc(v.second.title)}，预计 ${clock(v.hotelEnd)} 回酒店。${v.late ? "下一站迟到 " + v.late + " 分钟。" : ""}</p>${route(v.a, v.hotelCost)}
 ${cap(!v.late && !v.above && !v.uncertain && v.hotelEnd < 1440 ? btn("bagHotel", "把到店安排加入行程", "plus", "soft") : "")}
@@ -410,6 +449,7 @@ ${cap(!v.above && !v.uncertain && !v.stationLate && v.getAt + 10 <= v.deadline &
         return true;
       }
       if (a === "video") {
+        if (!p.file?.size) throw Error("请粘贴链接或选择本地文件");
         const update = (s) =>
           (form.querySelector("[role=alert]").textContent = s);
         if (p.mode === "仅整理字幕" && !/\.(srt|vtt|txt)$/i.test(p.file.name))
