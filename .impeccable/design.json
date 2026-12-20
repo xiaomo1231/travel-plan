@@ -1,0 +1,204 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-20T21:58:58.518Z",
+  "title": "Design System: 出逃计划",
+  "extensions": {
+    "colorMeta": {
+      "green": {
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.0827 174.5)",
+          "oklch(26% 0.0827 174.5)",
+          "oklch(38% 0.0827 174.5)",
+          "oklch(50% 0.0827 174.5)",
+          "oklch(61% 0.0827 174.5)",
+          "oklch(73% 0.0827 174.5)",
+          "oklch(84% 0.0827 174.5)",
+          "oklch(95% 0.0827 174.5)"
+        ]
+      },
+      "pale": {
+        "role": "primary",
+        "tonalRamp": [
+          "oklch(15% 0.0191 162.9)",
+          "oklch(26% 0.0191 162.9)",
+          "oklch(38% 0.0191 162.9)",
+          "oklch(50% 0.0191 162.9)",
+          "oklch(61% 0.0191 162.9)",
+          "oklch(73% 0.0191 162.9)",
+          "oklch(84% 0.0191 162.9)",
+          "oklch(95% 0.0191 162.9)"
+        ]
+      },
+      "yellow": {
+        "role": "secondary",
+        "tonalRamp": [
+          "oklch(15% 0.1384 83.5)",
+          "oklch(26% 0.1384 83.5)",
+          "oklch(38% 0.1384 83.5)",
+          "oklch(50% 0.1384 83.5)",
+          "oklch(61% 0.1384 83.5)",
+          "oklch(73% 0.1384 83.5)",
+          "oklch(84% 0.1384 83.5)",
+          "oklch(95% 0.1384 83.5)"
+        ]
+      },
+      "day": {
+        "role": "secondary",
+        "tonalRamp": [
+          "oklch(15% 0.1055 87.9)",
+          "oklch(26% 0.1055 87.9)",
+          "oklch(38% 0.1055 87.9)",
+          "oklch(50% 0.1055 87.9)",
+          "oklch(61% 0.1055 87.9)",
+          "oklch(73% 0.1055 87.9)",
+          "oklch(84% 0.1055 87.9)",
+          "oklch(95% 0.1055 87.9)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0447 -178.2)",
+          "oklch(26% 0.0447 -178.2)",
+          "oklch(38% 0.0447 -178.2)",
+          "oklch(50% 0.0447 -178.2)",
+          "oklch(61% 0.0447 -178.2)",
+          "oklch(73% 0.0447 -178.2)",
+          "oklch(84% 0.0447 -178.2)",
+          "oklch(95% 0.0447 -178.2)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0277 176.8)",
+          "oklch(26% 0.0277 176.8)",
+          "oklch(38% 0.0277 176.8)",
+          "oklch(50% 0.0277 176.8)",
+          "oklch(61% 0.0277 176.8)",
+          "oklch(73% 0.0277 176.8)",
+          "oklch(84% 0.0277 176.8)",
+          "oklch(95% 0.0277 176.8)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0050 165.0)",
+          "oklch(26% 0.0050 165.0)",
+          "oklch(38% 0.0050 165.0)",
+          "oklch(50% 0.0050 165.0)",
+          "oklch(61% 0.0050 165.0)",
+          "oklch(73% 0.0050 165.0)",
+          "oklch(84% 0.0050 165.0)",
+          "oklch(95% 0.0050 165.0)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0096 140.5)",
+          "oklch(26% 0.0096 140.5)",
+          "oklch(38% 0.0096 140.5)",
+          "oklch(50% 0.0096 140.5)",
+          "oklch(61% 0.0096 140.5)",
+          "oklch(73% 0.0096 140.5)",
+          "oklch(84% 0.0096 140.5)",
+          "oklch(95% 0.0096 140.5)"
+        ]
+      },
+      "white": {
+        "role": "neutral",
+        "tonalRamp": [
+          "oklch(15% 0.0000 45.0)",
+          "oklch(26% 0.0000 45.0)",
+          "oklch(38% 0.0000 45.0)",
+          "oklch(50% 0.0000 45.0)",
+          "oklch(61% 0.0000 45.0)",
+          "oklch(73% 0.0000 45.0)",
+          "oklch(84% 0.0000 45.0)",
+          "oklch(95% 0.0000 45.0)"
+        ]
+      }
+    },
+    "breakpoints": [
+      {
+        "name": "single",
+        "value": "850px"
+      },
+      {
+        "name": "phone",
+        "value": "610px"
+      }
+    ],
+    "motion": [
+      {
+        "name": "dialog",
+        "value": "0.24s cubic-bezier(0.2,0.8,0.2,1)",
+        "purpose": "弹窗进入"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "新建旅行",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "html": "<button class=\"ds-button-primary\">新建旅行</button>",
+      "css": ".ds-button-primary{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:var(--green,#136957);color:white}.ds-button-primary:focus-visible{outline:auto}.ds-button-primary:hover{background:#115549}"
+    },
+    {
+      "name": "规划路线",
+      "kind": "button",
+      "refersTo": "button-soft",
+      "html": "<button class=\"ds-button-soft\">规划路线</button>",
+      "css": ".ds-button-soft{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:var(--pale,#e4f3eb);color:var(--green,#136957)}.ds-button-soft:focus-visible{outline:auto}.ds-button-soft:hover{background:#eff3ed}"
+    },
+    {
+      "name": "行程",
+      "kind": "nav",
+      "refersTo": "navigation",
+      "html": "<button class=\"ds-navigation\">行程</button>",
+      "css": ".ds-navigation{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:var(--green,#136957);color:white;padding:11px 22px}.ds-navigation:focus-visible{outline:auto}.ds-navigation:hover{background:#115549}"
+    },
+    {
+      "name": "Day 1　12/20",
+      "kind": "chip",
+      "refersTo": "day",
+      "html": "<button class=\"ds-day\">Day 1　12/20</button>",
+      "css": ".ds-day{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:#ffde8e;color:#413410}.ds-day:focus-visible{outline:auto}.ds-day:hover{background:#eff3ed}"
+    },
+    {
+      "name": "集合地点",
+      "kind": "input",
+      "refersTo": "field",
+      "html": "<input class=\"ds-field\" placeholder=\"集合地点\">",
+      "css": ".ds-field{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:#fafbf8;color:var(--ink,#193f39);border:1px solid #c8d6cd;border-radius:9px;padding:10px}.ds-field:focus-visible{outline:auto}"
+    },
+    {
+      "name": "同行小队",
+      "kind": "card",
+      "refersTo": "panel",
+      "html": "<section class=\"ds-panel\">同行小队</section>",
+      "css": ".ds-panel{font:600 14px/1.6 \"Microsoft YaHei UI\",\"PingFang SC\",sans-serif;padding:9px 13px;border:none;border-radius:11px;transition:background .16s;background:white;color:var(--ink,#193f39);border:1px solid var(--line,#e4e9e3);padding:24px 28px;border-radius:16px}.ds-panel:focus-visible{outline:auto}"
+    }
+  ],
+  "narrative": {
+    "northStar": "山城旅行手册",
+    "overview": "打开手册，缆车上的小狗和薄荷色天空先迎接同行的人。封面左侧留给旅行名称和日期，插画的重心靠右。\n\n往下看，时间、地点与费用分开排列。桌面保留小队与账本摘要，手机把当天的安排放在前面。",
+    "keyCharacteristics": [
+      "暖黄标记日期，深绿标记操作。",
+      "行程用虚线连接，浏览时可以沿时间往下读。"
+    ],
+    "rules": [],
+    "dos": [
+      "保留文字标签、键盘焦点和减少动效设置。",
+      "明确标示示例、估价与查询来源。"
+    ],
+    "donts": [
+      "避免用装饰遮住出发时间和地点。",
+      "避免只靠色彩表示已完成。"
+    ]
+  }
+}

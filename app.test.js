@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { settle, leave } from "./public/core.js";
+
+test("跨日倒推", () =>
+  assert.equal(
+    leave({ meetTime: "2027-07-01T01:00", travel: 40, buffer: 150 }),
+    "2027-06-30 21:50",
+  ));
+test("三方抵扣含余分", () => {
+  let members = ["a", "b", "c"].map((id) => ({ id }));
+  assert.deepEqual(
+    settle(members, [
+      { payer: "a", cents: 100, who: ["a", "b", "c"] },
+      { payer: "b", cents: 33, who: ["a"] },
+    ]),
+    [{ from: "c", to: "a", amount: 33 }],
+  );
+});
+test("队员隔离、并发保护、匿名建议、队长审核与回滚", async (ctx) => {
+  const port = String(30000 + Math.floor(Math.random() * 10000));
+  let server = spawn(process.execPath, ["server.js"], {
+    env: {
+      ...process.env,
+      DATA_DIR: mkdtempSync(join(tmpdir(), "escape-")),
+      PORT: port,
+      HOST: "127.0.0.1",
+    },
+  });
+  ctx.after(() => server.kill());
+  await once(server.stdout, "data");
+  const call = async (action, x) =>
+    (
+      await fetch("http://127.0.0.1:" + port + "/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...x, action }),
+      })
+    ).json();
+  let c = await call("create", {
+    title: "a",
+    name: "队长",
+    city: "重庆",
+    size: 2,
+    budget: 1200,
+    currency: "CNY",
+    start: "2027-01-01",
+    end: "2027-01-05",
+  });
+  let { ticket } = await call("pair", c);
+  let second = await call("redeem", { ticket });
+  assert.ok((await call("get", second)).captain);
+  assert.ok((await call("redeem", { ticket })).error);
+  let m = await call("join", { code: c.code, name: "member" });
+  let t = await call("get", m);
+  assert.equal(t.captain, false);
+  assert.ok((await call("edit", { ...m, rev: t.rev })).error);
+  let r = await call("profile", {
+    ...m,
+    rev: t.rev,
+    scope: "AI",
+    wish: "私人需求",
+  });
+  assert.ok((await call("task", { ...c, rev: t.rev, title: "旧版" })).error);
+  let p = await call("get", c);
+  assert.ok(!JSON.stringify(p).includes("私人需求"));
+  assert.ok(!JSON.stringify(p).includes(m.token));
+  let u = await call("edit", {
+    ...c,
+    rev: r.rev,
+    title: "公园",
+    time: "12:00",
+    d: 0,
+  });
+  let i = await call("idea", {
+    ...m,
+    rev: u.rev,
+    id: u.items[0].id,
+    why: "雨",
+    anon: true,
+    title: "美术馆",
+    time: "13:00",
+    d: 0,
+  });
+  assert.equal(i.ideas[0].by, "");
+  assert.equal(i.items[0].title, "公园");
+  let v = await call("decide", {
+    ...c,
+    rev: i.rev,
+    id: i.ideas[0].id,
+    accept: true,
+  });
+  assert.equal(v.items[0].title, "美术馆");
+  let old = await call("restore", { ...c, rev: v.rev, index: 0 });
+  assert.equal(old.items[0].title, "公园");
+  assert.ok(
+    (
+      await call("bill", {
+        ...m,
+        rev: old.rev,
+        payer: t.me,
+        who: [],
+        amount: 12,
+        title: "餐",
+      })
+    ).error,
+  );
+});
