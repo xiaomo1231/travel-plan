@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-if not exist node_modules\lucide\dist\umd\lucide.min.js (
+if not exist node_modules\leaflet\dist\leaflet.js (
   call npm.cmd ci --ignore-scripts
   if errorlevel 1 exit /b 1
 )

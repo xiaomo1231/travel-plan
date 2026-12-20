@@ -1,0 +1,103 @@
+import { randomBytes } from "node:crypto";
+import { day } from "./public/core.js";
+export function makeBridge(db, read, save) {
+  const pending = new Map();
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS links (room TEXT PRIMARY KEY, code TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, id TEXT UNIQUE)",
+  );
+  const key = process.env.TRIP_GATEWAY_KEY;
+  const enabled = Boolean(key && key.length >= 24);
+  return {
+    enabled,
+    list(code) {
+      return db
+        .prepare("SELECT kind,label,id FROM links WHERE code=?")
+        .all(code);
+    },
+    bind(t, p) {
+      const ticket = p.pin?.trim().toUpperCase();
+      const grant = pending.get(ticket);
+      if (!grant || grant.exp < Date.now()) throw Error("会话码不正确或已超时");
+      if (db.prepare("SELECT code FROM links WHERE room=?").get(grant.room))
+        throw Error("会话已经绑定，请先解绑");
+      db.prepare("INSERT INTO links VALUES(?,?,?,?,?)").run(
+        grant.room,
+        t.code,
+        grant.kind,
+        String(p.label || grant.kind).slice(0, 50),
+        randomBytes(12).toString("hex"),
+      );
+      pending.delete(ticket);
+    },
+    remove(t, id) {
+      db.prepare("DELETE FROM links WHERE code=? AND id=?").run(t.code, id);
+    },
+    message(auth, { room, kind, q }) {
+      if (
+        !enabled ||
+        auth !== "Bearer " + key ||
+        !/^[0-9a-f]{64}$/.test(room) ||
+        !["QQ群", "QQ私聊", "微信私聊"].includes(kind) ||
+        typeof q !== "string"
+      )
+        throw Error("未获授权");
+      let link = db
+        .prepare("SELECT code,kind FROM links WHERE room=?")
+        .get(room);
+      q = q.trim().slice(0, 160);
+      if (!link) {
+        if (q !== "绑定") return "请先发送 /trip 绑定，由队长在网页中确认。";
+        for (let [k, v] of pending)
+          if (v.exp < Date.now() || v.room === room) pending.delete(k);
+        let pin = randomBytes(6).toString("hex").toUpperCase();
+        pending.set(pin, { exp: Date.now() + 600000, room, kind });
+        return `请队长在「聊天连接」输入会话码 ${pin}，10 分钟内有效。`;
+      }
+      if (link.kind !== kind) throw Error("会话不匹配");
+      const t = read(link.code);
+      if (q === "绑定") return "已绑定 " + t.title;
+      if (/集合|在哪见|哪里见/.test(q))
+        return "集合地点 · " + (t.meet || "待定");
+      const items = t.items
+        .slice()
+        .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
+      const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
+      if (/下一|接下来|去哪/.test(q)) {
+        const next = items.find((x) => !x.done);
+        return next
+          ? "按全队打卡进度，下一站是 " + line(next)
+          : "当前没有待完成的安排。";
+      }
+      if (/^行程/.test(q)) {
+        const d =
+          Number(
+            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
+          ) - 1;
+        return (
+          items
+            .filter((x) => x.d === d)
+            .map(line)
+            .join("\n")
+            .slice(0, 1600) || "当天暂无安排。"
+        );
+      }
+      if (q.startsWith("记账")) {
+        let m = q.match(/^记账\s+(\d{1,7}(?:\.\d{1,2})?)\s+(.{1,80})$/);
+        if (!m || !Number(m[1])) return "例如 /trip 记账 168.50 晚饭 小林垫付";
+        let drafts = (t.drafts ??= []);
+        if (drafts.length >= 50) return "请队长先处理积压的消费草稿。";
+        if (drafts.some((x) => x.text === m[2] && x.amount === Number(m[1])))
+          return "已有相同草稿，请先核对。";
+        drafts.push({
+          id: randomBytes(12).toString("hex"),
+          text: m[2],
+          amount: Number(m[1]),
+          kind,
+        });
+        save(t);
+        return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
+      }
+      return "/trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+    },
+  };
+}

@@ -1,23 +1,24 @@
 ---
 name: 出逃计划
-description: 朋友出游的行程手册
+description: 朋友出游的行程手册与地图
 colors:
-  green: "#136957"
-  pale: "#e4f3eb"
-  yellow: "#ffcb5e"
-  day: "#ffde8e"
-  ink: "#193f39"
-  muted: "#596f69"
-  paper: "#f4f8f6"
-  line: "#e4e9e3"
+  paper: "#fffefa"
+  ink: "#21292a"
+  muted: "#636966"
+  line: "#e8e6df"
+  red: "#ba3c24"
+  soft: "#ffece3"
+  day: "#fff4eb"
+  pin: "#cc4427"
+  visited: "#46705c"
   white: "#ffffff"
 typography:
   display:
     fontFamily: "Microsoft YaHei UI, PingFang SC, sans-serif"
-    fontSize: "42px"
-    fontWeight: 700
+    fontSize: "clamp(26px, 2.2vw, 36px)"
+    fontWeight: 850
     lineHeight: 1.35
-    letterSpacing: "0.02em"
+    letterSpacing: "0.025em"
   body:
     fontFamily: "Microsoft YaHei UI, PingFang SC, sans-serif"
     fontSize: "15px"
@@ -25,79 +26,87 @@ typography:
   time:
     fontFamily: "system-ui"
     fontSize: "17px"
-    fontWeight: 700
-    lineHeight: "28px"
+    fontWeight: 650
+    lineHeight: 1.6
+    letterSpacing: "-0.02em"
 rounded:
   field: "9px"
-  control: "11px"
-  panel: "16px"
-  cover: "22px"
+  control: "8px"
+  print: "10px"
+  dialog: "18px"
 spacing:
-  row: "6px"
-  group: "10px"
-  columns: "20px"
+  row: "8px"
+  stop: "10px"
+  place: "17px"
 components:
   button-primary:
-    backgroundColor: "{colors.green}"
+    backgroundColor: "{colors.red}"
     textColor: "{colors.white}"
     rounded: "{rounded.control}"
-    padding: "9px 13px"
+    padding: "9px 12px"
   button-soft:
-    backgroundColor: "{colors.pale}"
-    textColor: "{colors.green}"
+    backgroundColor: "{colors.soft}"
+    textColor: "{colors.red}"
     rounded: "{rounded.control}"
   navigation:
-    backgroundColor: "{colors.green}"
-    padding: "11px 22px"
+    textColor: "{colors.red}"
+    padding: "0 9px"
   day:
     backgroundColor: "{colors.day}"
+    textColor: "{colors.red}"
+    padding: "12px 9px"
   field:
     rounded: "{rounded.field}"
     padding: "10px"
-  panel:
-    backgroundColor: "{colors.white}"
-    rounded: "{rounded.panel}"
-    padding: "24px 28px"
+  pin:
+    backgroundColor: "{colors.pin}"
+    textColor: "{colors.white}"
+  map-note:
+    backgroundColor: "{colors.paper}"
+    rounded: "{rounded.print}"
+    padding: "14px 18px"
 ---
 
 # Design System: 出逃计划
 
 ## Overview
 
-**Creative North Star: "山城旅行手册"**
+**Creative North Star: "套色版画旅行地图"**
 
-打开手册，缆车上的小狗和薄荷色天空先迎接同行的人。封面左侧留给旅行名称和日期，插画的重心靠右。
+暖白纸面衬托朱红色标记。每一站配一枚套色版画或一张旅行照片，插图与地点并排，给时间和路线留出空间。
 
-往下看，时间、地点与费用分开排列。桌面保留小队与账本摘要，手机把当天的安排放在前面。
+电脑上，左侧行程和右侧地图同屏，方便核对顺序与方位。手机上用悬浮按钮切换两种视图，底部导航始终可用。
 
 **Key Characteristics:**
 
-- 暖黄标记日期，深绿标记操作。
-- 行程用虚线连接，浏览时可以沿时间往下读。
+- 朱红色下划线强调当前页和日期。
+- 行程用虚线串联，地图用圆形编号标出地点。
 
 ## Colors
 
-松绿用于主要操作和当前导航，浅薄荷绿用于次要操作。缆车黄呼应品牌图标，浅黄表示选中日期。墨绿正文和灰绿说明在白色面板上形成层次。
+朱红用于记账按钮、活动标签和文字链接。淡杏色衬托选中日期。地图以砖红标出待游站点，以松绿标出走过的地点。暖白底配炭黑正文和灰色说明。
 
 ## Typography
 
-中文优先使用微软雅黑 UI 与苹方。桌面分区标题为 22px，地点为 18px，说明为 14px。手机封面标题缩至 26px，时间缩至 14px。
+中文优先使用微软雅黑 UI 与苹方。地点标题为 17px，下方说明为 13px，最多显示两行。手机旅行标题缩至 24px，地点标题为 16px，时间为 15px。
 
 ## Layout
 
-内容区取 93% 与 1120px 中较小的宽度。侧栏宽 300px，与主栏相隔 20px。850px 及以下改为单列。610px 及以下的导航图标与文字上下排列，日期条支持横向滚动。
+桌面顶栏高 70px。行程栏占视口宽度的 42%，限制在 470 至 680px 之间，地图填满剩余空间。行程独立滚动，日期条吸顶并可横向滑动。1050px 及以下收紧为 455px。850px 及以下改为单视图，底部导航预留安全区。其余功能页采用最大宽度 860px 的居中版面。
 
 ## Elevation & Depth
 
-白色面板用 1px 浅色边框与页面分开，无阴影。弹窗以深绿色半透明背景遮罩聚焦当前操作。
+行程以留白和细线分区。轻投影集中在地图编号、浮动控件、地点说明和手机视图切换按钮上，保证叠在地物上的信息清楚可读。
 
 ## Shapes
 
-封面裁切为大圆角，表单使用小圆角。同行人的首字头像使用圆形和白边，有少许重叠。
+方形版画与地图说明框使用相同圆角。品牌图标向左倾斜 9 度。地图编号和同行头像使用圆形，日期标签保持直角。
 
 ## Components
 
-时间轴沿 28px 的进度列排布。勾选后显示完成标记和删除线。主按钮悬停加深，次按钮保留浅底。弹窗宽度上限 520px，进入时轻微上移，遵循系统减少动态效果设置。
+时间与进度圆点上下排列。点击地点查看详情，已完成的站点降低不透明度并加删除线。站点方图宽 82px，手机缩至 68px，极窄屏缩至 56px。使用自选照片时维持方形裁切。
+
+当前页和日期在桌面都有 3px 朱红下划线。手机底栏的活动页以文字颜色和字重区分。弹窗打开时轻微上移，系统减少动态效果时停用。
 
 ## Do's and Don'ts
 

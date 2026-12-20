@@ -11,6 +11,8 @@ services:
     environment:
       HOST_KEY: ${HOST_KEY:?Run sh deploy.sh or set HOST_KEY in .env}
       AI_BASE: ${AI_BASE:-https://api.openai.com/v1}
+      IMAGE_BASE: ${IMAGE_BASE:-https://api.openai.com/v1}
+      TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:-}
     ports:
       - "${BIND_IP:-127.0.0.1}:4317:4317"
     volumes:

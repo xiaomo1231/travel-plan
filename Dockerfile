@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && mkdir -p /app/data && chown node:node /app/data
-COPY server.js ./
+COPY server.js bridge.js ./
 COPY public ./public
 USER node
 ENV HOST=0.0.0.0 PORT=4317

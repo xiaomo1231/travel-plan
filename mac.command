@@ -9,7 +9,7 @@ fi
 if [ ! -e .env ]; then
   printf 'HOST_KEY=%s\n' "$(openssl rand -hex 20)" > .env
 fi
-if [ ! -f node_modules/lucide/dist/umd/lucide.min.js ]; then
+if [ ! -f node_modules/leaflet/dist/leaflet.js ]; then
   npm ci --ignore-scripts
 fi
 echo '请在本机查看 .env 中的 HOST_KEY 创建口令。'

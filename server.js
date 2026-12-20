@@ -18,6 +18,9 @@ const save = (t) => {
     JSON.stringify(t),
   );
 };
+import { makeBridge } from "./bridge.js";
+const bridge = makeBridge(db, read, save);
+const imageBase = process.env.IMAGE_BASE || "https://api.openai.com/v1";
 const uid = () => randomBytes(16).toString("hex");
 const pairing = new Map();
 const hostKey = process.env.HOST_KEY;
@@ -59,6 +62,14 @@ function item(x, t) {
     title: required(x.title, 90),
     time: x.time,
     note: str(x.note, 1600),
+    loc:
+      Array.isArray(x.loc) &&
+      x.loc.length === 2 &&
+      x.loc.every(Number.isFinite) &&
+      Math.abs(x.loc[0]) < 86 &&
+      Math.abs(x.loc[1]) <= 180
+        ? x.loc
+        : null,
     cost: Math.max(0, Number(x.cost) || 0),
   };
 }
@@ -223,12 +234,17 @@ async function ask(t, p, me) {
   });
 }
 function view(t, me) {
-  const { auth, key, searchKey, profiles, ...v } = t;
+  const { auth, key, imageKey, searchKey, profiles, drafts, ...v } = t;
   const captain = me === t.members[0].id;
   return {
     ...v,
     me,
     captain,
+    imageBase: captain ? imageBase : undefined,
+    hasImage: !!(imageKey && t.imageModel),
+    gateway: captain && bridge.enabled,
+    links: captain ? bridge.list(t.code) : [],
+    drafts: captain ? drafts || [] : [],
     base,
     ai: !!key,
     search: !!searchKey,
@@ -336,6 +352,96 @@ async function api(p, res) {
     const ticket = uid();
     pairing.set(ticket, { code: t.code, me, expires: Date.now() + 600000 });
     return { ticket };
+  }
+  if (a === "art") {
+    check(Object.values(t.art || {}).some((x) => x.id === p.id));
+    res.setHeader("Content-Type", "image/jpeg");
+    res.end(readFileSync(dir + "/" + p.id + ".jpg"));
+    return;
+  }
+  if (a === "paint") {
+    check(cap && t.imageKey && t.imageModel, "请队长单独配置图片模型和密钥");
+    const r = await remote(
+      imageBase.replace(/\/$/, "") + "/images/generations",
+      {
+        model: t.imageModel,
+        prompt: required(p.q, 1500),
+        n: 1,
+        size: "1024x1024",
+      },
+      t.imageKey,
+    );
+    const data = r.data?.[0]?.b64_json;
+    check(
+      typeof data === "string" && data.length < 32000000,
+      "需要支持 b64_json 输出的图片模型，或下载图片后上传",
+    );
+    return { data };
+  }
+  if (a === "commons") {
+    check(cap);
+    let params = new URLSearchParams({
+      action: "query",
+      format: "json",
+      generator: "search",
+      gsrsearch: required(p.q, 100) + " filetype:bitmap",
+      gsrnamespace: "6",
+      gsrlimit: "9",
+      prop: "imageinfo",
+      iiprop: "url|extmetadata",
+      iiextmetadatafilter: "Artist|LicenseShortName",
+      iiurlwidth: "500",
+    });
+    const get = async (params) => {
+      let r = await fetch("https://commons.wikimedia.org/w/api.php?" + params, {
+        headers: {
+          "User-Agent":
+            "EscapePlan/0.2 (https://github.com/xiaomo1231/travel-plan)",
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      check(r.ok, "图库暂时不可用，请稍后重试或上传本地图片");
+      return r.json();
+    };
+    let out = await get(params);
+    if (out.error || !out.query?.pages) {
+      params.delete("gsrsearch");
+      params.delete("gsrnamespace");
+      params.delete("gsrlimit");
+      params.set("generator", "allimages");
+      params.set("gaiprefix", p.q.trim().replaceAll(" ", "_"));
+      params.set("gailimit", "9");
+      const fallback = await get(params);
+      check(
+        !fallback.error && (!out.error || fallback.query?.pages),
+        "图库繁忙，文件名查询也未匹配。稍后再试或换用英文关键词。",
+      );
+      out = fallback;
+    }
+    return {
+      results: Object.values(out.query?.pages || {})
+        .sort((a, b) => (a.index || 0) - (b.index || 0))
+        .flatMap((page) => {
+          const i = page.imageinfo?.[0];
+          if (!/^https:\/\/(upload|thumb)\.wikimedia\.org\//.test(i?.thumburl))
+            return [];
+          const author = str(i.extmetadata?.Artist?.value, 1500)
+            .replace(/<[^>]*>/g, "")
+            .slice(0, 130);
+          return [
+            {
+              url: i.thumburl,
+              source:
+                "https://commons.wikimedia.org/wiki/" +
+                encodeURIComponent(page.title),
+              credit:
+                [author, i.extmetadata?.LicenseShortName?.value]
+                  .filter(Boolean)
+                  .join(" · ") || "查看来源与授权",
+            },
+          ];
+        }),
+    };
   }
   if (a === "image") {
     check(t.photos.some((x) => x.id === p.id));
@@ -456,6 +562,10 @@ async function api(p, res) {
           p.who.every(member) &&
           new Set(p.who).size === p.who.length,
       );
+      if (p.draft) {
+        check(cap && t.drafts?.some((x) => x.id === p.draft));
+        t.drafts = t.drafts.filter((x) => x.id !== p.draft);
+      }
       t.bills.unshift({
         id: uid(),
         by: me,
@@ -486,6 +596,56 @@ async function api(p, res) {
     default:
       check(cap, "需要队长确认");
       switch (a) {
+        case "linkChat":
+          bridge.bind(t, p);
+          break;
+        case "unlinkChat":
+          bridge.remove(t, p.id);
+          break;
+        case "rejectDraft":
+          t.drafts = t.drafts.filter((x) => x.id !== p.id);
+          break;
+        case "pictures": {
+          check(
+            ["本地插画", "上传照片", "联网找图", "模型生图"].includes(p.mode),
+          );
+          t.mode = p.mode;
+          t.imageModel = str(p.imageModel, 100);
+          t.imageKey = p.clear ? "" : str(p.imageKey) || t.imageKey;
+          break;
+        }
+        case "saveArt": {
+          const stop = find(t.items);
+          t.art ??= {};
+          if (p.reset) {
+            delete t.art[stop.id];
+            break;
+          }
+          check(/^data:image\/jpeg;base64,/.test(p.img));
+          const id = uid();
+          writeFileSync(
+            dir + "/" + id + ".jpg",
+            Buffer.from(p.img.split(",")[1], "base64"),
+          );
+          t.art[stop.id] = {
+            id,
+            source: str(p.source).startsWith(
+              "https://commons.wikimedia.org/wiki/",
+            )
+              ? str(p.source)
+              : "",
+            credit: str(p.credit),
+          };
+          break;
+        }
+        case "pin": {
+          const stop = find(t.items);
+          const loc = item({ ...stop, loc: p.loc }, t).loc;
+          check(loc);
+          backup();
+          stop.loc = loc;
+          break;
+        }
         case "config":
           t.key = str(p.key) || t.key;
           t.model = required(p.model);
@@ -551,7 +711,17 @@ async function api(p, res) {
           break;
         }
         case "edit":
-          replace(p.id, p);
+          if (p.id) {
+            const stop = find(t.items);
+            backup();
+            const same = stop.title === str(p.title);
+            Object.assign(
+              stop,
+              item({ ...p, loc: same ? stop.loc : null }, t),
+              { id: p.id },
+            );
+            if (!same && t.art) delete t.art[p.id];
+          } else replace("", p);
           break;
         case "delete":
           replace(p.id);
@@ -585,13 +755,19 @@ const files = {
   "/icons.js": "text/javascript",
   "/sw.js": "text/javascript",
   "/style.css": "text/css",
+  "/map.js": "text/javascript",
+  "/leaflet.js": "text/javascript",
+  "/leaflet.css": "text/css",
+  "/cq.json": "application/json",
+  "/stamps.webp": "image/webp",
+  "/travel.webp": "image/webp",
   "/banner.webp": "image/webp",
 };
 createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; img-src 'self' data: blob: https://tile.openstreetmap.org https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src 'self' https://upload.wikimedia.org https://thumb.wikimedia.org; frame-ancestors 'none'; base-uri 'none'",
   );
   try {
     if (req.url === "/health" && req.method === "GET") {
@@ -603,7 +779,10 @@ createServer(async (req, res) => {
       res.end(JSON.stringify({ locked: !!hostKey }));
       return;
     }
-    if (req.url === "/api" && req.method === "POST") {
+    if (
+      (req.url === "/api" || req.url === "/bridge") &&
+      req.method === "POST"
+    ) {
       res.setHeader("Cache-Control", "no-store");
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       check(req.headers["content-type"] === "application/json");
@@ -614,7 +793,11 @@ createServer(async (req, res) => {
         check(len < 6000000, "文件过大");
         parts.push(chunk);
       }
-      let result = await api(JSON.parse(Buffer.concat(parts)), res);
+      let p = JSON.parse(Buffer.concat(parts));
+      let result =
+        req.url === "/bridge"
+          ? { text: bridge.message(req.headers.authorization, p) }
+          : await api(p, res);
       if (!res.writableEnded) res.end(JSON.stringify(result));
       return;
     }
@@ -624,6 +807,15 @@ createServer(async (req, res) => {
       return;
     }
     res.setHeader("Content-Type", files[req.url]);
+    if (req.url === "/cq.json") {
+      res.setHeader("Content-Encoding", "gzip");
+      res.end(readFileSync("public/cq.gz"));
+      return;
+    }
+    if (req.url.startsWith("/leaflet.")) {
+      res.end(readFileSync("node_modules/leaflet/dist" + req.url));
+      return;
+    }
     res.end(
       readFileSync(
         req.url === "/icons.js"

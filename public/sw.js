@@ -1,4 +1,12 @@
-const cache = "escape-v1";
+const cache = "escape-v3";
+self.onactivate = (e) =>
+  e.waitUntil(
+    Promise.all([
+      caches.delete("escape-v1"),
+      caches.delete("escape-v2"),
+      self.clients.claim(),
+    ]),
+  );
 self.oninstall = (e) =>
   e.waitUntil(
     caches
@@ -11,10 +19,20 @@ self.oninstall = (e) =>
           "/icons.js",
           "/style.css",
           "/banner.webp",
+          "/leaflet.js",
+          "/leaflet.css",
+          "/map.js",
+          "/cq.json",
+          "/stamps.webp",
+          "/travel.webp",
         ]),
-      ),
+      )
+      .then(() => self.skipWaiting()),
   );
 self.onfetch = (e) => {
-  if (e.request.method === "GET")
+  if (
+    e.request.method === "GET" &&
+    new URL(e.request.url).origin === self.location.origin
+  )
     e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
 };

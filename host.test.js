@@ -11,6 +11,12 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
     let data = "";
     for await (const chunk of req) data += chunk;
     const payload = JSON.parse(data);
+    if (req.url === "/v1/images/generations") {
+      assert.equal(req.headers.authorization, "Bearer other-secret");
+      assert.equal(payload.model, "illustrator");
+      res.end(JSON.stringify({ data: [{ b64_json: "cGl4ZWxz" }] }));
+      return;
+    }
     if (
       req.url !== "/v1/chat/completions" ||
       req.headers.authorization !== "Bearer fake" ||
@@ -40,6 +46,7 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
     HOST_KEY: "test-host",
     HOST: "127.0.0.1",
     DATA_DIR: mkdtempSync(join(tmpdir(), "escape-")),
+    IMAGE_BASE: "http://127.0.0.1:" + ai.address().port + "/v1",
     AI_BASE: "http://127.0.0.1:" + ai.address().port + "/v1",
   };
   const start = async () => {
@@ -74,6 +81,17 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
     img: "data:image/jpeg;base64,AA==",
   });
   assert.equal(draft.amount, 88);
+  assert.ok((await call("paint", { ...id, q: "photo" })).error);
+  const pic = await call("pictures", {
+    ...id,
+    rev: r.rev,
+    imageModel: "illustrator",
+    imageKey: "other-secret",
+    mode: "模型生图",
+  });
+  assert.equal(pic.hasImage, true);
+  assert.ok(!JSON.stringify(pic).includes("other-secret"));
+  assert.equal((await call("paint", { ...id, q: "photo" })).data, "cGl4ZWxz");
   const exit = once(child, "exit");
   child.kill();
   await exit;

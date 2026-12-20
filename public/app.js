@@ -64,11 +64,23 @@ function cache(x) {
   offline = false;
   session.title = t.title;
   ls.trips = JSON.stringify(trips);
-  let { profile, privateNotes, sources, notes, history, plans, ...shared } = t;
+  let {
+    profile,
+    privateNotes,
+    sources,
+    notes,
+    history,
+    plans,
+    drafts,
+    links,
+    ...shared
+  } = t;
   try {
     ls["trip" + session.code] = JSON.stringify({
       ...shared,
       privateNotes: [],
+      drafts: [],
+      links: [],
       sources: [],
       notes: [],
       history: [],
@@ -83,6 +95,8 @@ async function enter(a, p) {
   session = s;
   trips = [s, ...trips];
   page = d = 0;
+  showMap = false;
+  placing = "";
   dialog.close();
   await refresh(true);
 }
@@ -108,38 +122,128 @@ async function refresh(force = false) {
     }
   }
 }
+import { draw, closeMap, coords, focusStop, overview } from "./map.js";
+let showMap = false,
+  placing = "",
+  onlineMap = false,
+  artTarget = "",
+  draftPhoto,
+  results = [];
 const tabs = [
   ["行程", "map"],
-  ["路线工坊", "route"],
+  ["路线工坊", "layers"],
   ["小队", "users"],
   ["账本", "wallet"],
   ["清单", "list-checks"],
   ["回忆", "images"],
 ];
 const tab = (i, l, n) => btn("tab", l, n, page === i ? "active" : "", i);
-function render() {
-  $("header").innerHTML =
-    `<div class="bar"><strong>${icon("tent-tree")}出逃计划</strong>${btn("trips", "我的旅行", "chevron-down", "reverse")}<span></span>${offline ? "离线只读" : btn("ask", "旅行助手", "sparkles")}${cap(btn("config", "", "settings"))}${btn("create", "新建旅行", "plus", "primary")}</div>`;
-  $("main").innerHTML =
-    `<section class="cover"><div>${row(btn("invite", t.demo ? "重庆示例 · 试用中" : t.captain ? "队长 · 邀请同行" : "查看邀请码", "ticket", "stamp"))}<h1>${esc(t.title)}</h1><div class="meta">${icon("calendar-days")}${t.start.slice(5).replace("-", ".")} – ${t.end.slice(5).replace("-", ".")}　${days(t)} 天 ${days(t) - 1} 晚　${icon("users")}${t.members.length} / ${t.size} 人</div></div></section>
-<nav>${join(tabs, ([l, n], i) => tab(i, l, n))}</nav>
-<div class="layout"><article>${[timeline, studio, team, ledger, tasks, album][page]()}</article><aside>
-<section><div class="line"><h3>${icon("users")}同行小队</h3>${btn("invite", "邀请", "user-plus", "link")}</div><div class="faces">${join(t.members, (m) => `<b title="${esc(m.name)}">${esc(m.name[0])}</b>`)}</div><p>${t.submitted.length} 人已填写偏好 · ${name(t.members[0].id)} 带队</p>${btn("profile", "我的出行需求", "sliders-horizontal", "wide")}</section>
-<section><div class="line"><h3>${icon("wallet")}旅行账本</h3>${btn("tab", "查看", "arrow-up-right", "link", 3)}</div><h2>${money(total())}</h2><progress max="${t.budget * t.size || 1}" value="${total() / 100}"></progress><p>全队预算 ${money(t.budget * t.size * 100)}</p>${btn("bill", "记一笔", "plus", "wide")}</section>
-<section><h3>${icon("flag")}集合地点</h3><p>${esc(t.meet || "待商定")}</p>${leave(t.profile || {}) ? "建议出门 " + leave(t.profile) : btn("profile", "倒推出门时间", "clock", "link")}</section></aside></div>`;
+const listToday = () =>
+  t.items.filter((x) => x.d === d).sort((a, b) => a.time.localeCompare(b.time));
+const artIndex = (x) => {
+  const index = [
+    /北站|南站|火车|高铁|西站|东站|车站/,
+    /解放碑/,
+    /吃|餐|饭|小面|火锅|夜宵/,
+    /洪崖洞/,
+    /千厮门|大桥/,
+    /索道|缆车/,
+    /茶馆|茶室|咖啡|甜品|下午茶/,
+    /爬山|自然|高山|徒步|山顶|登山/,
+    /大学|美术|书店|博物|展览|画廊|艺术|会馆/,
+    /巷|街|市场|古镇|广场|老城|商圈|小镇|老村|文创|观音桥/,
+    /摄影|拍照|自由|打卡|集合/,
+    /住宿|酒店|民宿|旅馆|入住|退房/,
+    /公园|园林|花园|森林|绿道|植物园/,
+    /机场|飞机|航空|航站楼/,
+    /海|港口|岛|沙滩|滨江|湖边/,
+  ].findIndex((re) => re.test(x.title));
+  return index >= 0
+    ? index
+    : [5, 10, 9, 12, 6][
+        (x.d + x.title.length + Number(x.time.slice(0, 2))) % 5
+      ];
+};
+const art = (x) =>
+  t.art?.[x.id] && !offline
+    ? `<img class="custom" data-id="${t.art[x.id].id}" alt="配图">`
+    : `<span class="print p${artIndex(x)}" aria-hidden="true"></span>`;
+const artLabel = (x) => {
+  const a = t.art?.[x.id];
+  return a?.source
+    ? `<a href="${esc(a.source)}" target="_blank" rel="noreferrer">${esc(a.credit)} · 来源</a>`
+    : esc(a?.credit || "");
+};
+function hydrate() {
   lucide.createIcons();
-  if (page === 5 && !offline)
-    document.querySelectorAll("img").forEach(async (img) => {
-      try {
-        const url = URL.createObjectURL(
-          await request("image", { id: img.dataset.id }, true),
-        );
-        img.onload = () => URL.revokeObjectURL(url);
-        img.src = url;
-      } catch {
-        img.alt = "加载失败";
-      }
-    });
+  document.querySelectorAll("img[data-id]").forEach(async (img) => {
+    if (offline) {
+      img.alt = "离线";
+      return;
+    }
+    try {
+      let url = URL.createObjectURL(
+        await request(
+          img.classList.contains("custom") ? "art" : "image",
+          { id: img.dataset.id },
+          true,
+        ),
+      );
+      img.onload = img.onerror = () => URL.revokeObjectURL(url);
+      img.src = url;
+    } catch {
+      img.alt = "加载失败";
+    }
+  });
+}
+function render() {
+  const scroll = $("article")?.scrollTop || 0;
+  closeMap();
+  const list = listToday(),
+    next = list.find((x) => !x.done);
+  const agenda = page === 0;
+
+  $("header").innerHTML =
+    `<div class="bar"><button class="brand" type="button" data-a="trips" aria-label="我的旅行"><b>${icon("send")}</b>出逃计划${icon("chevron-down")}</button><nav>${join(tabs, ([l, n], i) => tab(i, l, n))}</nav><div class="tools">${offline ? "<small>离线只读</small>" : btn("ask", "问助手", "message-circle", "ask")}${btn("bill", "记一笔", "plus", "primary")}${btn("settings", "更多", "menu", "iconOnly")}</div></div>`;
+  const panel = `<div class="mast"><div class="line"><h1>${esc(t.title)}</h1>${t.demo ? '<small class="demo">示例</small>' : ""}<span class="fill"></span>${btn("invite", "邀请", "user-plus", "simple")}</div>
+<div class="line"><span>${t.start.replaceAll("-", ".")} — ${t.end.slice(5).replace("-", ".")}　·　${days(t)} 天</span><button class="crew" data-a="tab" data-id="2">${join(t.members.slice(0, 4), (m) => `<b>${esc(m.name[0])}</b>`)}<small>${t.members.length} 人</small></button></div></div>`;
+  $("main").className =
+    (agenda ? "workspace" : "sectionPage") + (showMap ? " showing" : "");
+  $("main").innerHTML =
+    `<article>${panel}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
+    (agenda
+      ? `<aside><div id="map"></div><div class="maptop">${btn("fit", "第 " + (d + 1) + " 天 · " + list.filter((x) => coords(x, t)).length + "/" + list.length + " 站已标记", "scan", "float")}${btn("layer", onlineMap ? "默认底图" : "在线地图", "layers", "float")}</div>
+<div class="mapnote" id="mapnote">${placing ? `点击地图标记「${esc(list.find((x) => x.id === placing)?.title)}」 ${btn("cancelPin", "取消")}` : next ? `<small>下一站　${next.time}</small><div class="line"><b>${esc(next.title)}</b>${btn("map", "导航", "navigation", "primary", next.id)}</div><small>${coords(next, t) ? "连线仅示意顺序，请以实际导航为准。" : "尚未定位，点地点详情可手动标记。"}</small>` : "今天没有待完成的安排"}</div></aside>${btn("toggleMap", showMap ? "看行程" : "看地图", showMap ? "list" : "map", "toggle")}`
+      : "");
+  hydrate();
+  if (agenda) {
+    draw(
+      $("#map"),
+      t,
+      list,
+      (id) => act("stop", id),
+      async (loc) => {
+        if (!placing) return;
+        const id = placing;
+        placing = "";
+        try {
+          await mutate("pin", { id, loc });
+        } catch (e) {
+          error(e);
+        }
+      },
+      onlineMap,
+    );
+    $("article").scrollTop = scroll;
+    const chosen = $(".chosen");
+    if (chosen)
+      chosen.parentElement.scrollLeft = Math.max(
+        0,
+        chosen.offsetLeft -
+          chosen.parentElement.clientWidth / 2 +
+          chosen.offsetWidth / 2,
+      );
+  }
 }
 function forecast(date) {
   const w = t.weather,
@@ -147,15 +251,23 @@ function forecast(date) {
   return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${f?.rain >= 50 ? `<p>可能下雨，户外安排可先保留。${btn("ask", "找室内备选", "umbrella", "link")}</p>` : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
 }
 function timeline() {
-  let list = t.items
-    .filter((x) => x.d === d)
-    .sort((a, b) => a.time.localeCompare(b.time));
-  let current = day(t, d);
-  return `<div class="line"><h2>每日行程</h2>${row(cap(btn("history", "", "history")) + btn("tab", "规划路线", "wand-sparkles", "soft", 1))}</div>
-<div class="days">${join(Array.from({ length: days(t) }), (_, i) => btn("day", "Day " + (i + 1) + "  " + day(t, i).slice(5).replace("-", "/"), "", d === i ? "chosen" : "", i))}</div>
-<div class="line"><h3>${current.slice(5, 7)}月${current.slice(8)}日　周${"日一二三四五六"[new Date(current).getUTCDay()]}</h3><small>已完成 ${list.filter((x) => x.done).length} / ${list.length}</small></div>
-${forecast(current)}${join(list, (x) => `<div class="stop ${x.done ? "done" : ""}"><time>${x.time}</time>${btn("done", "", x.done ? "check-circle-2" : "circle", "dot", x.id)}<div><h3>${esc(x.title)}</h3><p>${esc(x.note)} ${x.cost ? "· 约 " + money(x.cost * 100) + "/人" : ""}</p>${row(btn("map", "导航", "navigation", "link", x.id) + btn("idea", "提替代方案", "git-branch", "link", x.id) + cap(btn("edit", "编辑", "pencil", "link", x.id)))}</div></div>`) || "<p>今天还没有安排。可以先收集队员偏好，再去路线工坊生成草案。</p>"}
-${cap(btn("edit", "添加安排", "plus", "wide"))}`;
+  const list = listToday(),
+    current = day(t, d),
+    found = list.filter((x) => x.done).length;
+  return `<div class="days">${join(Array.from({ length: days(t) }), (_, i) => `<button data-a="day" data-id="${i}" class="${i === d ? "chosen" : ""}"><b>第 ${i + 1} 天</b><small>${day(t, i).slice(5).replace("-", "/")} 周${"日一二三四五六"[new Date(day(t, i)).getUTCDay()]}</small></button>`)}</div>
+<div class="daily"><div class="line"><b>${list.length} 站　<small>已完成 ${found}</small></b><span class="fill"></span>${btn("shareDay", "复制当天行程", "copy", "iconOnly")}${cap(btn("history", "历史版本", "history", "iconOnly"))}${btn("tab", "规划路线", "route", "simple", 1)}</div>
+${t.weather ? forecast(current) : ""}
+${
+  join(
+    list,
+    (
+      x,
+      i,
+    ) => `<section class="stop ${x.done ? "done" : ""}"><div class="rail"><time>${x.time}</time>${btn("done", x.done ? "撤销打卡" : "完成打卡", x.done ? "check-circle-2" : "circle", "dot iconOnly", x.id)}</div>
+<button class="place" data-a="stop" data-id="${x.id}">${art(x)}<span class="description"><b>${x.title ? esc(x.title) : "地点待定"}</b><span>${esc(x.note || "查看地点详情")}</span>${x.cost ? `<small>约 ${money(x.cost * 100)} / 人</small>` : ""}</span></button>${btn("stop", "查看详情", "chevron-right", "iconOnly more", x.id)}</section>`,
+  ) || "<p>今天留白。先加个集合点，或去路线工坊选一条路线。</p>"
+}
+${cap(btn("edit", "添加安排", "plus", "wide"))}</div>`;
 }
 function lodging() {
   let offers = (t.lodging || [])
@@ -170,22 +282,44 @@ function studio() {
   return `<h2>路线工坊</h2><p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
 ${cap(row(btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
 <p>${t.ai ? "当前模型 " + esc(t.model) : "未连接 AI，快速规划使用本地模板。重庆以外需手动补充地点。"} 估价、交通和开放时间需复核。</p>
-${join(t.plans, (plan, k) => `<details><summary>${esc(plan.name)} · ${plan.items.length} 项</summary>${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`)}
+${join(
+  t.plans,
+  (plan, k) =>
+    `<details class="plan"><summary><small>方案 ${k + 1}</small>　<b>${esc(plan.name)}</b>　<small>${plan.items.length} 项</small><span>${plan.items
+      .filter((x) => !x.d)
+      .map((x) => esc(x.title))
+      .join(
+        " → ",
+      )}</span></summary>${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`,
+)}
 ${lodging()}<h3>攻略与资料</h3>${btn("note", "收藏文字或链接", "bookmark-plus")}${join(t.notes, (x) => `<p>${name(x.by)} · ${esc(x.text)}</p>`)}
 ${join([...t.sources].reverse(), (x) => `<div class="entry"><a href="${esc(x.url)}" rel="noreferrer" target="_blank">${esc(x.title)}</a><p>${x.date.slice(0, 10)} · ${esc(x.text)}</p></div>`)}`;
 }
 function team() {
-  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div>${join(t.members, (m) => `<p>${esc(m.name)}　${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</p>`)}
+  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div><h3>集合地点</h3><p>${esc(t.meet || "待定")} ${esc(leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${leave(p)}</details>`)}
 <h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
 ${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
 }
 function ledger() {
   const transfers = settle(t.members, t.bills);
-  return `<div class="line"><h2>合计 ${money(total())}</h2>${btn("bill", "记一笔", "plus", "primary")}</div><h3>抵扣后的转账建议</h3>${join(transfers, (x) => `<p>${name(x.from)} → ${name(x.to)}　<b>${money(x.amount)}</b></p>`) || "<p>暂无待结算金额</p>"}<h3>消费明细</h3>${btn("export", "导出 CSV", "download", "link")}${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div><p>${name(b.payer)} 付款 · ${b.who.map(name).join("、")} 分摊</p>${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
+  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p><h3>抵扣后的转账建议</h3>${join(transfers, (x) => `<p>${name(x.from)} → ${name(x.to)}　<b>${money(x.amount)}</b></p>`) || "<p>暂无待结算金额</p>"}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div><p>${name(b.payer)} 付款 · ${b.who.map(name).join("、")} 分摊</p>${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
 }
 function tasks() {
-  return `<div class="line"><h2>出发检查</h2>${btn("task", "加待办", "plus", "soft")}</div>${join(t.tasks, (x) => `<div class="entry">${btn("tick", x.title, x.done ? "square-check" : "square", x.done ? "done" : "", x.id)} ${x.done ? name(x.by) + " 已核对" : ""}</div>`)}`;
+  const groups = ["出发准备", "行李", "出门前"];
+  return `<div class="line"><h2>出发检查</h2>${btn("task", "加待办", "plus", "soft")}</div><p>已核对 ${t.tasks.filter((x) => x.done).length} / ${t.tasks.length} 项</p>${join(
+    groups,
+    (g, i) => {
+      const items = t.tasks.filter((x) =>
+        i
+          ? x.title.startsWith(g + " · ")
+          : !/^行李 · |^出门前 · /.test(x.title),
+      );
+      return items.length
+        ? `<h3>${g}</h3>${join(items, (x) => `<div class="checkrow">${btn("tick", x.title.replace(/^行李 · |^出门前 · /, ""), x.done ? "square-check" : "square", x.done ? "done" : "", x.id)}<small>${x.done ? name(x.by) + " 已核对" : ""}</small></div>`)}`
+        : "";
+    },
+  )}`;
 }
 function album() {
   return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div><p>已走过 ${t.items.filter((x) => x.done).length} 个地点 · ${t.photos.length} 张照片</p><p>${t.items
@@ -276,20 +410,255 @@ function createForm() {
   );
 }
 async function act(a, id) {
-  let x = t.items.find((i) => i.id === id);
+  let x = t?.items.find((i) => i.id === id);
   switch (a) {
+    case "shareDay": {
+      const text = [
+        t.title + " · " + day(t, d),
+        "集合地点：" + (t.meet || "待定"),
+        ...listToday().map(
+          (x) => x.time + "  " + x.title + (x.done ? "（已完成）" : ""),
+        ),
+      ].join("\n");
+      modal(
+        "发给同行朋友",
+        area("share", "当天行程与集合点", text) +
+          btn("copyDay", "复制行程", "copy", "primary"),
+      );
+      return;
+    }
+    case "copyDay": {
+      let field = $("textarea[name=share]");
+      field.select();
+      if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+      $("form [role=alert]").textContent = navigator.clipboard
+        ? "已复制，可以粘贴到群里。"
+        : "请手动复制选中文字。";
+      return;
+    }
+    case "settings":
+      modal(
+        "旅行设置",
+        btn("trips", "我的旅行", "folder", "wide") +
+          btn("create", "新建旅行", "plus", "wide") +
+          btn("profile", "我的出行需求", "sliders-horizontal", "wide") +
+          cap(
+            btn("config", "聊天模型与搜索", "settings", "wide") +
+              btn("pictures", "图片来源", "image", "wide") +
+              btn("watch", "天气提醒", "cloud-sun", "wide") +
+              btn("chat", "聊天连接", "messages-square", "wide"),
+          ),
+      );
+      return;
+    case "stop": {
+      if (!x) return;
+      if (!matchMedia("(max-width:850px)").matches && coords(x, t))
+        focusStop(x.id);
+      modal(
+        "第 " + (x.d + 1) + " 天 · " + x.time,
+        `<div class="preview">${art(x)}<div><h2>${esc(x.title)}</h2><p>${esc(x.note)}</p>${artLabel(x)}</div></div>` +
+          row(
+            btn("map", "导航", "navigation", "primary", x.id) +
+              btn(
+                "done",
+                x.done ? "撤销打卡" : "完成打卡",
+                "check",
+                "soft",
+                x.id,
+              ) +
+              btn("idea", "提替代方案", "git-branch", "", x.id),
+          ) +
+          cap(
+            row(
+              btn("edit", "编辑", "pencil", "", x.id) +
+                btn("chooseArt", "更换配图", "image", "", x.id) +
+                btn("placing", "地图标点", "map-pin", "", x.id),
+            ),
+          ),
+      );
+      hydrate();
+      return;
+    }
+    case "placing":
+      placing = id;
+      showMap = true;
+      dialog.close();
+      render();
+      return;
+    case "cancelPin":
+      placing = "";
+      render();
+      return;
+    case "layer":
+      onlineMap = !onlineMap;
+      render();
+      return;
+    case "fit":
+      overview();
+      return;
+    case "toggleMap":
+      showMap = !showMap;
+      placing = "";
+      render();
+      return;
+    case "chat":
+      modal(
+        "聊天连接",
+        `<p>在已配置的 QQ 群或微信私聊中发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程与集合点，提交消费草稿。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
+          (t.gateway
+            ? field("pin", "10 分钟会话码", "", "text", "required") +
+              field("label", "备注，例如「重庆出游群」", "", "text", "required")
+            : "<p>服务器尚未启用网关。请按仓库插件文档配置 TRIP_GATEWAY_KEY。</p>"),
+        t.gateway ? "linkChat" : "",
+        "同意连接",
+      );
+      return;
+    case "unlinkChat":
+      if (confirm("要取消这个会话的查询权限吗？")) await mutate(a, { id });
+      return;
+    case "draft": {
+      const value = t.drafts.find((x) => x.id === id);
+      await act("bill");
+      $("input[name=title]").value = value.text;
+      $("input[name=amount]").value = value.amount;
+      $("form").insertAdjacentHTML(
+        "beforeend",
+        `<input type="hidden" name="draft" value="${id}">`,
+      );
+      $("form [role=alert]").textContent = "请核对实际付款人和参与人。";
+      return;
+    }
+    case "pictures":
+      modal(
+        "图片来源",
+        select(
+          "mode",
+          "更换地点配图时优先使用",
+          ["本地插画", "上传照片", "联网找图", "模型生图"],
+          t.mode || "本地插画",
+        ) +
+          "<p>默认不联网、不计费。点行程里的地点 → 更换配图，预览确认后全队可见。</p><details><summary>单独配置图片模型</summary><p>" +
+          esc(t.imageBase) +
+          " · 由服务器 IMAGE_BASE 指定。需要支持 /images/generations 的 b64_json 输出。不会复用聊天密钥。</p>" +
+          field("imageModel", "图片模型名称", t.imageModel) +
+          field(
+            "imageKey",
+            t.hasImage ? "图片密钥已配置，留空保留" : "图片密钥",
+            "",
+            "password",
+          ) +
+          choice("clear", "清除已保存的图片密钥") +
+          "</details>",
+        "pictures",
+      );
+      return;
+    case "chooseArt":
+      artTarget = id;
+      await act(
+        { 上传照片: "upload", 联网找图: "lookup", 模型生图: "generatePic" }[
+          t.mode
+        ] || "browsePic",
+        id,
+      );
+      return;
+    case "browsePic":
+    case "upload":
+    case "lookup":
+    case "generatePic": {
+      const current = t.items.find((x) => x.id === artTarget);
+      const tabs = row(
+        [
+          ["browsePic", "本地插画"],
+          ["upload", "上传照片"],
+          ["lookup", "联网找图"],
+          ["generatePic", "模型生图"],
+        ]
+          .map(([k, l]) => btn(k, l, "", a === k ? "soft" : ""))
+          .join(""),
+      );
+      if (a === "browsePic")
+        modal(
+          "地点配图",
+          tabs +
+            "<p>使用随应用提供的插画，恢复后会取消该地点的自定义图片。</p>" +
+            btn("resetPic", "使用默认插画", "image", "primary"),
+        );
+      if (a === "upload")
+        modal(
+          "上传照片",
+          tabs +
+            '<p>请选择有权分享的照片。</p><input name="file" type="file" accept="image/*" required>',
+          "upload",
+          "预览",
+        );
+      if (a === "lookup")
+        modal(
+          "联网找图",
+          tabs +
+            field(
+              "q",
+              "在 Wikimedia Commons 搜索",
+              t.city + " " + current.title,
+              "text",
+              "required",
+            ) +
+            "<p>搜索会将关键词发给图库，采用前请打开原页核对授权。</p>",
+          "commons",
+          "搜索",
+        );
+      if (a === "generatePic")
+        modal(
+          "模型生图",
+          tabs +
+            (t.hasImage
+              ? area(
+                  "q",
+                  "本次生图提示词",
+                  "画一张方形旅行版画，主体是" +
+                    t.city +
+                    current.title +
+                    "，朱红、藏青、暖白，套色印刷质感，不加文字。",
+                  "required",
+                ) + "<p>确认生成会调用独立图片模型，可能产生费用。</p>"
+              : "<p>尚未配置独立图片模型。</p>" +
+                btn("pictures", "图片设置", "settings")),
+          t.hasImage ? "paint" : "",
+          "确认生成一张",
+        );
+      return;
+    }
+    case "usePic": {
+      const v = results[+id];
+      const r = await fetch(v.url, {
+        credentials: "omit",
+        referrerPolicy: "no-referrer",
+      });
+      if (!r.ok) throw Error("原图获取失败，请选择另一张");
+      await previewPhoto(await r.blob(), v);
+      return;
+    }
+    case "savePic":
+      await mutate("saveArt", { id: artTarget, ...draftPhoto });
+      draftPhoto = null;
+      return;
+    case "resetPic":
+      await mutate("saveArt", { id: artTarget, reset: true });
+      return;
     case "close":
       dialog.close();
       return;
     case "tab":
+      placing = "";
+      showMap = false;
       page = +id;
       render();
       window.scrollTo(0, 0);
       return;
     case "day":
+      placing = "";
       d = +id;
       render();
-      $(".chosen").scrollIntoView({ block: "nearest", inline: "nearest" });
+      if ($("article")) $("article").scrollTop = 0;
       return;
     case "demo":
       modal("打开重庆示例", hostField(), "demo", "体验示例");
@@ -341,6 +710,8 @@ async function act(a, id) {
       session = trips[+id];
       trips = [session, ...trips.filter((s) => s !== session)];
       page = d = 0;
+      showMap = false;
+      placing = "";
       dialog.close();
       await refresh(true);
       return;
@@ -721,7 +1092,16 @@ async function mutate(a, p) {
     }
     cache(x);
     dialog.close();
-    if (a === "idea") page = 2;
+    if (a === "idea") {
+      page = 2;
+      showMap = false;
+    }
+    if (a === "adopt" || a === "restore") {
+      page = 0;
+      d = 0;
+      showMap = false;
+    }
+    if (a === "edit") d = p.d;
     render();
     toast(
       a === "profile" && leave(t.profile)
@@ -744,6 +1124,23 @@ document.onclick = (e) => {
     act(b.dataset.a, b.dataset.id).catch(error);
   }
 };
+async function previewPhoto(file, { source = "", credit = "本人上传" } = {}) {
+  const img = await createImageBitmap(file),
+    c = document.createElement("canvas"),
+    r = Math.min(1, 1200 / Math.max(img.width, img.height));
+  c.width = img.width * r;
+  c.height = img.height * r;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  img.close();
+  draftPhoto = { source, credit, img: c.toDataURL("image/jpeg", 0.88) };
+  modal(
+    "确认地点配图",
+    `<img src="${draftPhoto.img}" alt="配图预览"><p>${esc(credit)}</p>${source ? `<a href="${esc(source)}" target="_blank" rel="noreferrer">核对原始授权</a>` : ""}${btn("savePic", "分享给小队", "check", "primary")}`,
+  );
+}
 document.onsubmit = async (e) => {
   e.preventDefault();
   const form = e.target,
@@ -769,6 +1166,26 @@ document.onsubmit = async (e) => {
   e.submitter.disabled = true;
   $("form [role=alert]").textContent = "正在处理，请稍候…";
   try {
+    if (a === "upload") {
+      await previewPhoto(p.file);
+      return;
+    }
+    if (a === "paint") {
+      const r = await request(a, p);
+      const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
+      await previewPhoto(new Blob([bytes]), {
+        credit: "模型生成 · " + t.imageModel,
+      });
+      return;
+    }
+    if (a === "commons") {
+      results = (await request(a, p)).results;
+      modal(
+        "图片搜索结果",
+        `<div class="grid">${join(results, (v, i) => `<div><img src="${esc(v.url)}" alt="图库预览" referrerpolicy="no-referrer"><a href="${esc(v.source)}" target="_blank" rel="noreferrer">${esc(v.credit)}</a>${btn("usePic", "预览", "", "soft", i)}</div>`) || "<p>没有结果，试试英文地名。</p>"}</div>${btn("lookup", "重新搜索")}`,
+      );
+      return;
+    }
     if (a === "photo" || a === "receipt") {
       let img = await createImageBitmap(p.file),
         c = document.createElement("canvas"),
@@ -816,6 +1233,7 @@ async function init() {
     locked = (await (await fetch("/setup")).json()).locked;
   } catch {}
   if (!t) {
+    $("main").className = "welcome";
     $("main").innerHTML =
       '<section class="cover"><div><h1>出逃计划</h1><p>把朋友和想去的地方放进同一趟旅行。</p></div></section>' +
       row(

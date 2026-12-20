@@ -1,0 +1,10 @@
+{
+  "id": "escape-trip",
+  "name": "出逃计划",
+  "description": "查询已绑定的旅行，提交消费草稿",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}
