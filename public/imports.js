@@ -24,8 +24,8 @@ export function imports(
     !t.browser
       ? "管理员需安装 Chrome，在 .env 设置 TRAVEL_BROWSER=chrome 并重启。"
       : t.window
-        ? "窗口会在部署电脑上打开，保留 5 分钟。可在窗口里登录、选日期，再回来读取。"
-        : "使用部署机的临时浏览器。需登录或选择日期时，可在 .env 开启 BROWSER_WINDOW=1 并重启。";
+        ? "先在「平台登录」保存账号。浏览窗口位于部署机，5 分钟内可调整条件再读。"
+        : "已保存的平台会沿用专用浏览器。需要新登录时，在部署机开启 BROWSER_WINDOW=1 并重启。";
   const link = (label) =>
     area(
       "link",
@@ -42,10 +42,14 @@ export function imports(
         : "webPrice";
   const controls = (r) =>
     row(
-      (r.retry
-        ? btn("retryPage", "重新读取当前页", "refresh-cw", "soft") +
-          btn("endPage", "关闭浏览窗口", "x")
-        : "") + btn(actionFor(r.kind), "换个链接", "link"),
+      (r.loginRequired
+        ? btn("accounts", "管理平台登录", "key-round", "soft")
+        : "") +
+        (r.retry
+          ? btn("retryPage", "重新读取当前页", "refresh-cw", "soft") +
+            btn("endPage", "关闭浏览窗口", "x")
+          : "") +
+        btn(actionFor(r.kind), "换个链接", "link"),
     );
   function quoteFields(t, deal, amount, detail = "") {
     return (
@@ -144,7 +148,7 @@ export function imports(
         quoteFields(t, deal, deal ? q.price : "") +
         (w
           ? ""
-          : `<details><summary>定时复查</summary>${choice("auto", "自动复查公开页，提醒候选金额")}${select("hours", "每隔多少小时", ["12", "24", "6", "3"])}<p>部署机需保持运行。复查用全新浏览器，不保留登录。价格、日期或房型变化后需要重新核实。</p></details>`) +
+          : `<details><summary>定时复查</summary>${choice("auto", "自动复查网页，提醒候选金额")}${select("hours", "每隔多少小时", ["12", "24", "6", "3"])}<p>部署机需保持运行。开启平台后台授权后，复查沿用已保存的登录。价格、日期或房型变化后需要重新核实。</p></details>`) +
         `<p>${deal ? "优惠不会计入房价或行程预算。" : "酒店按一间全程，机票按所有人单程。"}保存后小队可见。</p>`,
       w ? "updateWeb" : "saveWeb",
       deal ? "收藏线索" : "保存已核实报价",
@@ -250,7 +254,73 @@ export function imports(
     if (watch) r.watch = watch;
     show(r);
   }
+  const when = (ts) =>
+    new Date(ts).toLocaleString("zh-CN", {
+      month: "numeric",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  function accounts(t, list) {
+    const open = list.find((a) => a.open);
+    if (open) {
+      modal(
+        "登录" + esc(open.name),
+        `<p>在部署电脑打开的 ${esc(open.name)} 窗口内登录。平台支持时可扫码。确认已回到登录后的首页，再点下方按钮。</p><p>登录窗口保留 10 分钟。请勿向出逃计划输入密码、短信码或发送二维码。</p>${choice("background", "允许这次旅行的定时监控使用该登录", open.saved ? open.background : true)}${row(btn("confirmAccount", "我已登录，保存并关闭窗口", "check", "primary", open.id) + btn("cancelAccount", "取消", "x", "link", open.id))}`,
+      );
+      return;
+    }
+    modal(
+      "平台登录",
+      `<p>${t.browser && t.window ? "在部署电脑上扫码或按平台提示登录。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
+    );
+  }
+  let connecting = false;
+  async function changeAccount(t, op, id, background = false) {
+    if (connecting) return;
+    if (
+      op === "forget" &&
+      !confirm(
+        "清除该平台的专用浏览器资料？下一次需要重新登录，已核实的报价会保留。",
+      )
+    )
+      return;
+    connecting = true;
+    try {
+      const state = document.querySelector("dialog[open] [role=alert]");
+      if (state)
+        state.textContent =
+          op === "start" ? "正在部署电脑上打开登录页…" : "正在更新…";
+      const r = await request(op ? "platform" : "platforms", {
+        id,
+        op,
+        background,
+      });
+      if (["confirm", "forget", "background"].includes(op))
+        await get().refresh(true);
+      if (
+        t.code === get().t.code &&
+        (!state || (state.isConnected && state.closest("dialog").open))
+      )
+        accounts(get().t, r.accounts);
+    } finally {
+      connecting = false;
+    }
+  }
   Object.assign(actions, {
+    accounts: (t) => changeAccount(t),
+    startAccount: (t, d, id) => changeAccount(t, "start", id),
+    confirmAccount: (t, d, id) =>
+      changeAccount(
+        t,
+        "confirm",
+        id,
+        !!document.querySelector("dialog [name=background]")?.checked,
+      ),
+    cancelAccount: (t, d, id) => changeAccount(t, "cancel", id),
+    forgetAccount: (t, d, id) => changeAccount(t, "forget", id),
+    enableAccount: (t, d, id) => changeAccount(t, "background", id, true),
+    disableAccount: (t, d, id) => changeAccount(t, "background", id, false),
     pastePage: () =>
       modal(
         "补充页面内容",
@@ -270,6 +340,7 @@ export function imports(
         "浏览器查价",
         select("product", "想查什么", ["酒店", "机票"]) +
           link("携程或美团 · 房型、酒店或航班链接") +
+          btn("accounts", "管理平台登录", "key-round", "link") +
           `<p>${info(t)}</p><small>仅粘贴商品或搜索页，请勿粘贴付款、订单或个人中心链接。</small>`,
         "pagePrice",
         "读取页面金额",
@@ -288,7 +359,7 @@ export function imports(
       read({ kind: "deal", link: result.rooms[i].link }, "优惠"),
     endPage: async () => {
       await request("closePage");
-      modal("已关闭", "<p>临时浏览窗口已关闭。</p>");
+      modal("已关闭", "<p>本次浏览已结束。已确认的平台登录会继续保留。</p>");
     },
     retryPage: () =>
       read({ kind: result.kind, retry: result.retry }, product, result.watch),
@@ -318,6 +389,7 @@ export function imports(
     guide: (t) =>
       cap(
         link("抖音、小红书或 B 站 · 分享链接") +
+          btn("accounts", "管理平台登录", "key-round", "link") +
           `<small>${info(t)} 仅读取有权使用的内容，提交前可核对。</small>` +
           (t.ai || t.voice
             ? `<details><summary>选听一段讲解</summary>${choice("audio", "同时读取片段并发送给语音服务")}${grid(field("start", "从第几秒开始", 0, "number", 'min="0" max="36000"') + select("seconds", "片段时长（秒）", ["15", "45", "90"]))}<small>仅在播放器允许时实时读取，可能产生转写费用。</small></details>`
@@ -325,7 +397,7 @@ export function imports(
       ),
     watch: (w) =>
       w.page
-        ? `<p>${esc(w.platform)} · ${w.coupon ? "直播优惠 ¥" + w.coupon.amount + " · " + esc(w.coupon.detail) + " · 收藏于 " + new Date(w.coupon.at).toLocaleString() : "浏览器查价"}${w.checked ? " · " + new Date(w.checked).toLocaleString() : ""}</p>${w.candidates?.length ? `<p class="warn">${w.notice ? "发现目标金额，需核实" : "有新金额待核实"} · ${esc([...new Set(w.candidates.map((x) => "¥" + x.price))].join(" / "))}</p>` : ""}${cap(row((w.candidates?.length ? btn("reviewPage", "核对候选金额", "check", "soft", w.id) : "") + btn("reopenPage", "重新打开页面", "external-link", "link", w.id)))}`
+        ? `<p>${esc(w.platform)}${w.personal ? " · 专用浏览器" : ""} · ${w.coupon ? "直播优惠 ¥" + w.coupon.amount + " · " + esc(w.coupon.detail) + " · 收藏于 " + new Date(w.coupon.at).toLocaleString() : "浏览器查价"}${w.checked ? " · " + new Date(w.checked).toLocaleString() : ""}</p>${w.candidates?.length ? `<p class="warn">${w.notice ? "发现目标金额，需核实" : "有新金额待核实"} · ${esc([...new Set(w.candidates.map((x) => "¥" + x.price))].join(" / "))}</p>` : ""}${cap(row((w.candidates?.length ? btn("reviewPage", "核对候选金额", "check", "soft", w.id) : "") + btn("reopenPage", "重新打开页面", "external-link", "link", w.id)))}`
         : "",
     async submit(a, p) {
       const { t } = get();
@@ -380,7 +452,9 @@ export function imports(
             link: result.productLink || result.credit,
             adults: p.adults || 1,
           });
-        actions.watches(get().t);
+        if (result.retry)
+          await request("closePage", { retry: result.retry }).catch(() => {});
+        if (!document.querySelector("dialog[open]")) actions.watches(get().t);
         return true;
       }
       if (a === "organize") {

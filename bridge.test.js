@@ -109,6 +109,7 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     rev: (await call("get", demo)).rev,
   });
   assert.match(await chat("集合", weixin), /11:00/);
+  assert.match(await chat("通勤 1", weixin), /已排路程 75 分钟/);
   assert.match(await chat("行李", weixin), /先去.*酒店寄存/);
   assert.match(await chat("几点出发", weixin), /前出发/);
   assert.match(await chat("记账 15 行李寄存", weixin), /尚未入账/);

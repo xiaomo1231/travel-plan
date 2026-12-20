@@ -4,8 +4,29 @@ import { lookup } from "node:dns/promises";
 import { randomUUID } from "node:crypto";
 import ipaddr from "ipaddr.js";
 import { chromium } from "playwright-core";
+import { profile, platforms, platformFor } from "./profiles.js";
 import { readDocument, readClip, offersFrom, guideFrom } from "./reader.js";
 
+export function isListing(link) {
+  const u = new URL(link);
+  const route = decodeURIComponent(u.pathname + u.hash);
+  if (
+    /passport|login|card|invoice|order|payment|account|profile|usercenter|checkout\/|wallet|member|favorite|messag|refund|cancel|个人|订单/i.test(
+      route,
+    )
+  )
+    return false;
+  if (
+    [...u.searchParams.keys()].some((k) =>
+      /password|token|session|auth|orderid|payment|phone/i.test(k),
+    )
+  )
+    return false;
+  return (
+    /^(?:hotels?|flights?|mhotel|hotels-m)\./i.test(u.hostname) ||
+    /hotel|flight|airticket|jiudian|住宿|酒店|机票/i.test(route)
+  );
+}
 export function sourceLink(raw, kind) {
   const text = String(raw || "")
     .trim()
@@ -144,22 +165,23 @@ export const headed = process.env.BROWSER_WINDOW === "1";
 export const enabled =
   process.env.TRAVEL_BROWSER !== "off" &&
   (!process.env.HOST_KEY || !!process.env.TRAVEL_BROWSER);
-export async function closeReader(code) {
+export async function closeReader(code, expectedId) {
   const session = sessions.get(code);
-  if (!session) return;
+  if (!session || (expectedId && session.id !== expectedId)) return;
   sessions.delete(code);
   clearTimeout(session.timer);
+  await session.context.close().catch(() => {});
+  await session.browser?.close().catch(() => {});
   session.proxy.close();
-  await session.browser.close().catch(() => {});
 }
-async function open(code, target, kind, visible) {
+async function open(code, target, kind, visible, account) {
   await closeReader(code);
   if (sessions.size >= 3) throw Error("浏览器正在使用中，请稍后再试");
   const proxy = await tunnel();
-  let browser;
+  let browser, context;
   try {
     const channel = process.env.TRAVEL_BROWSER || "chrome";
-    browser = await chromium.launch({
+    const launch = {
       channel,
       headless: !visible,
       chromiumSandbox: true,
@@ -169,29 +191,45 @@ async function open(code, target, kind, visible) {
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       ],
-    });
-    const context = await browser.newContext({
+    };
+    const options = {
       locale: "zh-CN",
       acceptDownloads: false,
       serviceWorkers: "block",
       permissions: [],
-    });
-    const page = await context.newPage();
+    };
+    if (account) {
+      context = await chromium.launchPersistentContext(account.ensure(), {
+        ...launch,
+        ...options,
+      });
+    } else {
+      browser = await chromium.launch(launch);
+      context = await browser.newContext(options);
+    }
+    const page = context.pages()[0] || (await context.newPage());
     const session = {
       context,
       page,
       proxy,
       browser,
       kind,
+      account,
       source: target.source,
       safe: target.safe,
       credit: target.credit,
       id: randomUUID(),
     };
     sessions.set(code, session);
-    session.timer = setTimeout(() => closeReader(code), 300000).unref();
-    browser.on("disconnected", () => {
-      if (sessions.get(code) === session) void closeReader(code);
+    session.timer = setTimeout(
+      () => closeReader(code),
+      kind === "login" ? 600000 : 300000,
+    ).unref();
+    context.once("close", () => {
+      if (sessions.get(code) === session) sessions.delete(code);
+      clearTimeout(session.timer);
+      proxy.close();
+      if (browser) void browser.close().catch(() => {});
     });
     page.setDefaultTimeout(8000);
     await page
@@ -200,33 +238,131 @@ async function open(code, target, kind, visible) {
     return session;
   } catch {
     proxy.close();
+    await context?.close().catch(() => {});
     await browser?.close().catch(() => {});
     throw Error(
       "浏览器启动失败。请在部署机器安装 Chrome，或设置 TRAVEL_BROWSER=msedge 使用 Edge。",
     );
   }
 }
+export function logins(code) {
+  const session = sessions.get(code);
+  return platforms.map((s) => ({
+    ...profile(code, s.id).status(),
+    open: session?.kind === "login" && session.account?.platform.id === s.id,
+  }));
+}
+export async function loginAction(code, p) {
+  if (!enabled && p.op !== "forget") throw Error("请在部署机启用浏览器");
+  if (active.has(code)) throw Error("浏览器正在读取，请稍后再试");
+  const account = profile(code, p.id);
+  const current = sessions.get(code);
+  const isOpen =
+    current?.kind === "login" && current.account?.platform.id === p.id;
+  if (current?.kind === "login" && !isOpen)
+    throw Error("请先完成或关闭当前登录窗口");
+  active.add(code);
+  try {
+    switch (p.op) {
+      case "start":
+        if (!headed) throw Error("请在部署机器设置 BROWSER_WINDOW=1 并重启");
+        if (isOpen) throw Error("登录窗口已打开，请在部署机器上完成");
+        if (account.status().saved) account.change({ blocked: Date.now() });
+        await open(
+          code,
+          { source: account.platform.name, url: account.platform.home },
+          "login",
+          true,
+          account,
+        );
+        break;
+      case "confirm": {
+        if (!isOpen) throw Error("窗口已关闭，请重新打开核对登录状态");
+        const page = current.context.pages().at(-1);
+        const url = new URL(page.url());
+        const allowed = {
+          ctrip: ["ctrip.com"],
+          meituan: ["meituan.com"],
+          douyin: ["douyin.com"],
+          red: ["rednote.com", "xiaohongshu.com"],
+          bili: ["bilibili.com"],
+        };
+        if (
+          url.protocol !== "https:" ||
+          !allowed[p.id].some(
+            (d) => url.hostname === d || url.hostname.endsWith("." + d),
+          ) ||
+          /passport|captcha|\/login|\/verify/.test(url.hostname + url.pathname)
+        )
+          throw Error("请先在平台完成登录，回到首页再确认");
+        const blocked = await page
+          .evaluate(() =>
+            /验证码中间页|请完成安全验证|请拖动滑块|验证码登录|扫码登录后|验证后继续|扫码登录|安全校验|whaleguard/.test(
+              document.title + " " + document.body.innerText.slice(0, 4000),
+            ),
+          )
+          .catch(() => true);
+        if (blocked)
+          throw Error("当前页面仍在登录或验证，请先回到已登录的首页");
+        await closeReader(code);
+        account.change({
+          saved: true,
+          at: Date.now(),
+          background: !!p.background,
+          blocked: 0,
+          lastRead: 0,
+        });
+        break;
+      }
+      case "cancel":
+        if (!isOpen) throw Error("窗口已关闭");
+        await closeReader(code);
+        if (!account.status().saved) await account.forget();
+        break;
+      case "background":
+        if (!account.status().saved) throw Error("尚未确认登录");
+        account.change({ background: !!p.background });
+        break;
+      case "forget":
+        if (current?.account?.platform.id === p.id) await closeReader(code);
+        await account.forget();
+        break;
+      default:
+        throw Error("不支持的操作");
+    }
+    return logins(code);
+  } finally {
+    active.delete(code);
+  }
+}
 export async function browse(code, p, scheduled = false) {
   const visible = headed && !scheduled;
   if (!enabled) throw Error("请服务器管理员配置 TRAVEL_BROWSER=chrome 后重启");
+  if (scheduled && (sessions.has(code) || active.has(code) || active.size >= 3))
+    return { busy: true };
+  if (sessions.get(code)?.kind === "login") throw Error("请先确认或取消登录");
   if (active.has(code) || active.size >= 3)
     throw Error("上一页还在读取中，请稍后再试");
   const kind = p.kind;
   active.add(code);
   try {
-    const session = p.retry
-      ? sessions.get(code)
-      : await open(
-          code,
-          sourceLink(
-            kind === "rooms"
-              ? "https://live.douyin.com/category/3_10000_2_2751"
-              : p.link,
-            kind,
-          ),
-          kind,
-          visible,
-        );
+    let session = sessions.get(code);
+    if (!p.retry) {
+      const target = sourceLink(
+        kind === "rooms"
+          ? "https://live.douyin.com/category/3_10000_2_2751"
+          : p.link,
+        kind,
+      );
+      const account = profile(code, platformFor(target.source).id);
+      const policy = account.status();
+      const use = policy.saved && (!scheduled || policy.background);
+      if (use && kind === "price" && !isListing(target.url))
+        throw Error("使用已保存登录时，请粘贴酒店、机票搜索或详情页。");
+      if (scheduled && use && policy.blocked)
+        return { reason: "需要重新登录或验证", loginRequired: true };
+      session = await open(code, target, kind, visible, use ? account : null);
+    }
     if (
       !session ||
       session.kind !== kind ||
@@ -238,13 +374,23 @@ export async function browse(code, p, scheduled = false) {
     await page.waitForTimeout(p.retry ? 500 : 5500);
     const out = {
       source: session.source,
+      personal: !!session.account,
       credit: session.credit,
       productLink: session.safe,
       retry: visible ? session.id : undefined,
       at: Date.now(),
       kind,
     };
-    const fail = (reason) => ({ ...out, reason });
+    const fail = (reason) => {
+      const loginRequired = /登录或验证|登录或安全验证/.test(reason);
+      if (loginRequired && session.account)
+        session.account.change({ blocked: Date.now() });
+      return { ...out, reason, loginRequired };
+    };
+    function success(result) {
+      if (session.account) session.account.change({ lastRead: Date.now() });
+      return result;
+    }
     let target;
     try {
       target = sourceLink(page.url(), kind);
@@ -260,6 +406,8 @@ export async function browse(code, p, scheduled = false) {
       !(kind === "deal" && target.source === "抖音直播")
     )
       return fail("页面跳到了其他平台，停止读取");
+    if (session.account && kind === "price" && !isListing(target.url))
+      return fail("请回到酒店或机票页面再读取");
     if (kind === "rooms") {
       const rooms = await page.locator("a").evaluateAll((links) =>
         links
@@ -280,7 +428,7 @@ export async function browse(code, p, scheduled = false) {
           .slice(0, 30),
       );
       return rooms.length
-        ? { ...out, rooms }
+        ? success({ ...out, rooms })
         : fail("暂无可读旅行直播，试试粘贴具体房间链接");
     }
     const data = await page.evaluate(readDocument, kind).catch(() => null);
@@ -305,7 +453,7 @@ export async function browse(code, p, scheduled = false) {
       }
       if (!result.text && !data.frames.length && !out.clip?.data)
         return fail("没有读到正文、字幕或可用画面，可能仅在客户端展示");
-      return { ...out, ...result, frames: data.frames };
+      return success({ ...out, ...result, frames: data.frames });
     }
     const offers = offersFrom(data.body, kind);
     if (!offers.length)
@@ -314,9 +462,9 @@ export async function browse(code, p, scheduled = false) {
           ? "未发现带金额的公开商品卡，直播间可能未挂券、已结束或仅在客户端可见"
           : "未发现带人民币金额的房型或航班。请选日期并展开报价",
       );
-    return { ...out, offers };
+    return success({ ...out, offers });
   } finally {
-    active.delete(code);
     if (!visible) await closeReader(code);
+    active.delete(code);
   }
 }

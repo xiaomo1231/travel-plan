@@ -1,3 +1,4 @@
+import { describe, rhythmFields } from "./rhythm.js";
 import { imports } from "./imports.js";
 import { plan, leg, clock, names, dist, detours } from "./legs.js";
 import { coords } from "./map.js";
@@ -79,7 +80,7 @@ export function extras({
   }
   const actions = {
     journey: (t, d) => {
-      const { legs, minutes, unknown, totals, items } = plan(t, d);
+      const { legs, minutes, unknown, totals, items, warnings } = plan(t, d);
       const grouped = Object.entries(totals)
         .map(([k, v]) => k + " " + Number(v.toFixed(2)))
         .join(" / ");
@@ -94,7 +95,11 @@ export function extras({
         .join("");
       modal(
         "当天交通",
-        `<h3>已知路程 ${minutes} 分钟</h3><p>全队已知交通费 ${esc(grouped || "0")}，${unknown} 段缺路线或费用。未计景点、住宿和寄存费。</p>${join(legs, (l) => btn("leg", l.a.title + " → " + l.b.title + " · " + subtitle(l), "chevron-right", "wide", l.a.id))}<p>${later.length ? "照此节奏，最晚会落后 " + Math.max(...later.map((l) => l.late)) + " 分钟。请缩短停留、换交通或调整下站时间。" : "已算出的路段没有排期冲突。"}</p>
+        `<h3>已知路程 ${minutes} 分钟</h3>${describe(t.rhythm) ? `<small>${esc(describe(t.rhythm))}</small>` : ""}${join(warnings, (w) => `<p class="warn">${esc(w)}</p>`)}${join(
+          legs.filter((l) => l.saved),
+          (l) =>
+            `<p>去${esc(l.b.title)}优先${names[l.choice.mode]}，省 ${l.saved} 分钟。全队费用从 ${esc(pay(l.originalChoice))} 变为 ${esc(pay(l.choice))}。</p>`,
+        )}<p>全队已知交通费 ${esc(grouped || "0")}，${unknown} 段缺路线或费用。未计景点、住宿和寄存费。</p>${join(legs, (l) => btn("leg", l.a.title + " → " + l.b.title + " · " + subtitle(l), "chevron-right", "wide", l.a.id))}<p>${later.length ? "照此节奏，最晚会落后 " + Math.max(...later.map((l) => l.late)) + " 分钟。请缩短停留、换交通或调整下站时间。" : "已算出的路段没有排期冲突。"}</p>
 <h3>哪一站最绕？</h3>${options || "<p>至少需要三个已定位的地点。</p>"}<small>按相邻三站比较。直线只用于初筛，山路和过江以路网为准。</small>${row(cap(btn("traffic", "调整交通偏好", "sliders-horizontal", "soft") + btn("bagsForm", "寄存与入住", "luggage")) + btn("shareDay", "复制行程", "copy"))}
 ${cap(btn("batch", "联网计算当天已标点路段", "route", "wide"))}<p>${esc(items.length)} 站 · 联网计算可能消耗接口配额，每次最多 10 段。</p>`,
       );
@@ -102,13 +107,17 @@ ${cap(btn("batch", "联网计算当天已标点路段", "route", "wide"))}<p>${e
     traffic: (t) => {
       const v = t.traffic || {};
       modal(
-        "交通偏好",
-        grid(
-          number("seats", "每车可坐人数", v.seats ?? 4, 1, 9) +
-            number("pickup", "等车与上下车 / 分", v.pickup ?? 10) +
-            number("buffer", "每段机动时间 / 分", v.buffer ?? 8) +
-            number("walk", "偏好步行上限 / 分", v.walk ?? 20),
-        ) + "<p>行李较多时，可把每车人数调低。停留时间在各站编辑。</p>",
+        "通勤与旅行节奏",
+        "<p>全队共用。留空表示不限。先看每天愿意花多久在路上，再按需要细调。</p>" +
+          rhythmFields({ grid, field, select, area, btn }, t.rhythm) +
+          "<details><summary>步行、打车与时间预留</summary>" +
+          grid(
+            number("seats", "每车可坐人数", v.seats ?? 4, 1, 9) +
+              number("pickup", "等车与上下车 / 分", v.pickup ?? 10) +
+              number("buffer", "每段机动时间 / 分", v.buffer ?? 8) +
+              number("walk", "偏好步行上限 / 分", v.walk ?? 20),
+          ) +
+          "</details><small>每日交通只算已排进时间轴的路段。酒店往返上限用于住宿比价。手动选定的交通会保留，个人作息和补充要求也会用于生成路线。</small>",
         "traffic",
       );
     },
@@ -117,17 +126,17 @@ ${cap(btn("batch", "联网计算当天已标点路段", "route", "wide"))}<p>${e
       if (!l) return;
       modal(
         "怎么去下一站",
-        `<h3>${esc(l.a.title)} → ${esc(l.b.title)}</h3><p>${l.a.time} 到达，计划停留 ${l.stay} 分钟，下站 ${l.b.time}。另留 ${l.pref.buffer} 分钟机动。${l.direct != null ? "两点直线 " + dist(l.direct) + "。" : ""}</p>
+        `<h3>${esc(l.a.title)} → ${esc(l.b.title)}</h3><p>${l.a.time} 到达，计划停留 ${l.stay} 分钟，下站 ${l.b.time}。另留 ${l.pref.buffer} 分钟机动${l.rest ? "和 " + l.rest + " 分钟休息" : ""}。${l.direct != null ? "两点直线 " + dist(l.direct) + "。" : ""}</p>
 ${
   join(
     l.options,
     (
       c,
     ) => `<div class="option"><div class="line"><b>${names[c.mode]} · ${c.minutes} 分钟</b><b>${pay(c)}</b></div>
-<p>${c.meters ? dist(c.meters) + " · " : ""}${c.mode === "taxi" ? c.count + " 辆车，含等车 " + l.pref.pickup + " 分钟" : c.mode === "transit" && c.price != null ? "每人 " + c.price + " 元 × " + c.count + " 人" : "全队"}${c.factor >= 1.8 ? " · 是直线的 " + c.factor.toFixed(1) + " 倍" : ""}</p>
+<p>${c.meters ? dist(c.meters) + " · " : ""}${c.mode === "taxi" ? c.count + " 辆车，含等车 " + l.pref.pickup + " 分钟" : c.mode === "transit" && c.price != null ? "每人 " + c.price + " 元 × " + c.count + " 人" : "全队"}${c.transfers != null ? " · 换乘 " + c.transfers + " 次" : ""}${c.factor >= 1.8 ? " · 是直线的 " + c.factor.toFixed(1) + " 倍" : ""}</p>
 <p class="${c.slack < 0 ? "warn" : ""}">最晚 ${clock(c.latest)} 出发 · ${c.slack < 0 ? "还差 " + -c.slack : "余量 " + c.slack} 分钟</p>
 <details ${c === l.choice ? "open" : ""}><summary>${esc(c.source)} · 步骤</summary><ol>${join(c.steps, (s) => `<li>${esc(s)}</li>`) || "<li>仅有时距，请用地图核对。</li>"}</ol></details>${navigation(l, c)}
-${c === l.choice ? "<small>已用于行程</small>" : cap(btn("choose" + c.mode, "改用" + names[c.mode], "check", "soft", id))}</div>`,
+${c === l.choice ? (l.fixed ? "<small>已手动指定</small>" + cap(btn("chooseauto", "恢复自动推荐", "", "link", id)) : "<small>已用于行程</small>") : cap(btn("choose" + c.mode, "改用" + names[c.mode], "check", "soft", id))}</div>`,
   ) || "<p>暂无路网结果。可先为两站标点，配置路线接口再查询。</p>"
 }
 ${l.checked ? "<p>最近查询 " + time(l.checked) + "</p>" : ""}${esc(l.errors.join("；"))}
@@ -216,7 +225,7 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
     watches: (t) =>
       modal(
         "酒店与机票",
-        `${cap(row(btn("webPrice", "携程与美团查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
+        `${cap(row(btn("webPrice", "携程与美团查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft") + btn("accounts", "平台登录", "key-round", "link")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
 ${cap(row(btn("hotelWatch", "监控酒店", "bed", "primary") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings")))}
 ${
   join(
@@ -229,7 +238,7 @@ ${w.alert && !w.error && !w.candidates?.length ? '<b class="warn">达到目标�
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${w.history.length > 1 ? "较上次 " + (w.history[0].price - w.history[1].price).toFixed(2) : ""}</p>` : ""}
 ${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
 <details><summary>报价记录 · ${w.history.length}</summary>${join(w.history, (q) => `<p>${time(q.at)}　${q.price}　${esc(q.name)} ${/^https:\/\/(www\.)?google\.com\//.test(q.link) ? `<a target="_blank" rel="noreferrer" href="${esc(q.link)}">复核</a>` : ""}</p>`)}</details>
-${cap(row(btn("checkPrice", w.page ? "复查公开页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
+${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
   ) ||
   "<p>还没设置监控。酒店按一间房整个入住期的报价比较；机票按指定人数的单程查询返回价比较。未指定名称时最低价可能来自不同产品。</p>"
 }`,
@@ -321,7 +330,7 @@ ${cap(row(btn("checkPrice", w.page ? "复查公开页" : "查现价", "refresh-c
     },
     actions,
   );
-  for (const mode of Object.keys(names))
+  for (const mode of [...Object.keys(names), "auto"])
     actions["choose" + mode] = async (t, d, id) =>
       mutate("chooseLeg", { mode, id });
   for (const kind of ["hotel", "flight"])
@@ -357,7 +366,7 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
       const total = Object.entries(v.totals)
         .map(([k, v]) => (k === "CNY" ? "¥" : k + " ") + Number(v.toFixed(1)))
         .join(" / ");
-      return `<div class="triptools">${btn("journey", "交通约 " + v.minutes + " 分钟" + (total ? " · " + total : "") + (v.unknown ? " · 待补全" : ""), "route", "link")}${btn("bagsForm", "行李方案", "luggage", "link")}</div>`;
+      return `<div class="triptools">${btn("journey", "交通约 " + v.minutes + " 分钟" + (total ? " · " + total : "") + (v.unknown ? " · 待补全" : ""), "route", "link")}${btn("bagsForm", "行李方案", "luggage", "link")}</div>${v.warnings.length ? btn("journey", v.warnings[0] + (v.warnings.length > 1 ? " · 另有 " + (v.warnings.length - 1) + " 项" : ""), "alert-circle", "priceAlert") : v.legs.some((l) => l.saved) ? btn("journey", "按通勤偏好省下 " + v.legs.reduce((n, l) => n + (l.saved || 0), 0) + " 分钟", "clock", "link") : ""}`;
     },
     strip(l) {
       if (!l) return "";
@@ -494,6 +503,8 @@ ${cap(!v.above && !v.uncertain && !v.stationLate && v.getAt + 10 <= v.deadline &
         await mutate(a, p);
         if (a === "route") actions.leg(get().t, d, p.id);
         if (a === "newWatch") actions.watches(get().t);
+        if (a === "traffic" && plan(get().t, d).legs.length)
+          actions.journey(get().t, d);
         return true;
       }
       return false;

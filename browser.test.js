@@ -167,13 +167,14 @@ test("定时网页检查只增加待核实项，登录失效不覆盖已确认�
     { prepare: () => ({ all: () => [] }) },
     () => t,
     () => {},
-    async (_, p, scheduled) => {
+    async (code, p, scheduled) => {
+      assert.equal(code, "x");
       count++;
       assert.ok(scheduled);
       assert.equal(p.kind, "price");
       return count === 1
         ? { offers: offersFrom("双床房 每晚 ￥199起", "price") }
-        : { reason: "需要登录" };
+        : { reason: "需要登录", loginRequired: true };
     },
   );
   await run("x", w.id);
@@ -186,5 +187,9 @@ test("定时网页检查只增加待核实项，登录失效不覆盖已确认�
   await run("x", w.id, true);
   assert.equal(w.notice, false);
   assert.equal(w.error, "需要登录");
+  assert.equal(w.loginRequired, true);
+  w.next = 0;
+  await run("x", w.id);
+  assert.equal(count, 2);
   assert.equal(w.history.length, 1);
 });

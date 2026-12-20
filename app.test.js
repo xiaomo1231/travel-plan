@@ -65,6 +65,12 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
   let t = await call("get", m);
   assert.equal(t.captain, false);
   assert.equal(t.browser, false);
+  assert.ok((await call("platforms", m)).error);
+  assert.ok((await call("platform", { ...m, op: "start", id: "ctrip" })).error);
+  assert.ok(
+    (await call("platform", { ...m, op: "forget", id: "ctrip" })).error,
+  );
+  assert.equal((await call("platforms", c)).accounts.length, 5);
   assert.ok((await call("readPage", { ...m, kind: "rooms" })).error);
   assert.ok((await call("closePage", m)).error);
   assert.ok((await call("bagAdvice", { ...m, rev: t.rev, d: 0 })).error);
@@ -74,10 +80,14 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
     rev: t.rev,
     scope: "AI",
     wish: "私人需求",
+    daily: 61,
+    paceNote: "个人节奏隐私",
   });
   assert.ok((await call("task", { ...c, rev: t.rev, title: "旧版" })).error);
   let p = await call("get", c);
   assert.ok(!JSON.stringify(p).includes("私人需求"));
+  assert.equal(r.profile.rhythm.daily, 61);
+  assert.ok(!JSON.stringify(p).includes("个人节奏隐私"));
   assert.ok(!JSON.stringify(p).includes(m.token));
   let u = await call("edit", {
     ...c,

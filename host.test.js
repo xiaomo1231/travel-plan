@@ -7,10 +7,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 test("自托管创建口令、模拟兼容模型、重启后保留旅行", async (ctx) => {
+  let modelInput = "";
   const ai = createServer(async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
     const payload = JSON.parse(data);
+    modelInput = data;
     if (req.url === "/v1/images/generations") {
       assert.equal(req.headers.authorization, "Bearer other-secret");
       assert.equal(payload.model, "illustrator");
@@ -86,7 +88,29 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
     model: "test",
   });
   assert.ok(!JSON.stringify(c).includes("fake"));
-  let r = await call("generate", { ...id, rev: c.rev, depth: "快速" });
+  const pref = await call("traffic", {
+    ...id,
+    rev: c.rev,
+    seats: 4,
+    walk: 20,
+    pickup: 10,
+    buffer: 8,
+    roundTrip: 45,
+    changes: 0,
+    daily: 100,
+    paceNote: "尽量不跨江",
+  });
+  const user = await call("profile", {
+    ...id,
+    rev: pref.rev,
+    scope: "AI",
+    daily: 68,
+    paceNote: "晚饭前回酒店",
+  });
+  let r = await call("generate", { ...id, rev: user.rev, depth: "快速" });
+  assert.match(modelInput, /尽量不跨江/);
+  assert.match(modelInput, /晚饭前回酒店/);
+  assert.match(modelInput, /最多换乘 0 次/);
   assert.equal(r.plans[0].name, "A");
   let draft = await call("receipt", {
     ...id,

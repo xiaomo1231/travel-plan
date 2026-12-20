@@ -1,3 +1,4 @@
+import { routePenalty, fitDay, warnings } from "./rhythm.js";
 import roads from "./sample-roads.js";
 import { coords } from "./map.js";
 export const names = { walk: "步行", taxi: "打车", transit: "公共交通" };
@@ -56,7 +57,8 @@ export function leg(t, a, b) {
   const sample = i >= 0 && j >= 0;
   const entry = t.legs?.[key] || {};
   const options = [];
-  const pref = t.traffic || { seats: 4, pickup: 10, buffer: 8, walk: 20 };
+  const pref = { seats: 4, pickup: 10, buffer: 8, walk: 20, ...t.traffic };
+  const rest = a.bag ? 0 : t.rhythm?.rest || 0;
   const cars = Math.ceil(t.size / pref.seats);
   const available = mins(b.time) - mins(a.time);
   const stay = a.stay ?? (a.title === "重庆北站北广场" ? 30 : 45);
@@ -85,6 +87,7 @@ export function leg(t, a, b) {
       if (mode === "transit" && i === 0 && j === 1)
         data = {
           minutes: 36,
+          transfers: 1,
           price: 4,
           currency: "CNY",
           source: "重庆轨道换乘参考 · 票价按预算预留，现场核实",
@@ -105,7 +108,7 @@ export function leg(t, a, b) {
             ? fare(data.meters, mins(a.time) + stay)
             : null));
     const minutes = data.minutes + (mode === "taxi" ? pref.pickup : 0);
-    const slack = available - stay - minutes - pref.buffer;
+    const slack = available - stay - minutes - pref.buffer - rest;
     const factor = direct > 80 && data.meters ? data.meters / direct : 0;
     const score =
       minutes +
@@ -115,7 +118,14 @@ export function leg(t, a, b) {
           ? 8
           : 0) +
       Math.min(20, ((price ?? 5) * count) / t.size) +
-      Math.max(0, -slack) * 4;
+      Math.max(0, -slack) * 4 +
+      routePenalty(
+        t.rhythm,
+        mode,
+        minutes,
+        data.transfers,
+        price == null ? null : (price * count) / t.size,
+      );
     options.push({
       ...data,
       mode,
@@ -141,6 +151,8 @@ export function leg(t, a, b) {
     choice,
     options,
     stay,
+    rest,
+    fixed: !!entry.mode,
     direct,
     pref,
     errors: entry.errors || [],
@@ -150,6 +162,7 @@ export function leg(t, a, b) {
 export function plan(t, d) {
   const items = dayList(t, d),
     legs = items.slice(1).map((b, i) => leg(t, items[i], b));
+  fitDay(legs, t.rhythm);
   let minutes = 0,
     unknown = 0,
     late = 0;
@@ -167,7 +180,9 @@ export function plan(t, d) {
     if (c.total == null) unknown++;
     else if (c.total) totals[c.currency] = (totals[c.currency] || 0) + c.total;
   }
-  return { items, legs, minutes, unknown, totals };
+  const v = { items, legs, minutes, unknown, totals };
+  v.warnings = warnings(t.rhythm, v);
+  return v;
 }
 export function detours(t, d, mode) {
   const list = dayList(t, d);

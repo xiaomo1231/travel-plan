@@ -85,6 +85,37 @@ export function makeBridge(db, read, save) {
           "暂未安排行李。请队长在当天行程填写酒店和取件时间。"
         );
       }
+      if (/^(通勤|今天坐多久|今日交通|路上多久)/.test(q)) {
+        const d =
+          Number(
+            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
+          ) - 1;
+        const v = plan(t, d);
+        if (!v.items.length) return "当天暂无安排。";
+        const longest = v.legs
+          .filter((l) => l.choice)
+          .sort((a, b) => b.choice.minutes - a.choice.minutes)[0];
+        return [
+          day(t, d) +
+            " · 已排路程 " +
+            v.minutes +
+            " 分钟" +
+            (v.legs.some((l) => !l.choice) ? "，部分路段待查" : ""),
+          longest &&
+            "最长一段 " +
+              longest.a.title +
+              " → " +
+              longest.b.title +
+              " · " +
+              names[longest.choice.mode] +
+              longest.choice.minutes +
+              " 分钟",
+          ...v.warnings,
+        ]
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 1200);
+      }
       if (/怎么走|交通|怎么去|几点出发/.test(q) && !q.startsWith("记账")) {
         const next = items.find((x) => !x.done);
         if (!next) return "暂无待完成安排。";
@@ -144,7 +175,7 @@ export function makeBridge(db, read, save) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

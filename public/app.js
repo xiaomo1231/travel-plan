@@ -1,3 +1,9 @@
+import {
+  describe,
+  rankLodging,
+  rhythmFields,
+  paceTemplates,
+} from "./rhythm.js";
 import { bagResult } from "./bags.js";
 import { extras } from "./extras.js";
 import { plan, clock, names } from "./legs.js";
@@ -235,7 +241,7 @@ function render() {
   $("main").className =
     (agenda ? "workspace" : "sectionPage") + (showMap ? " showing" : "");
   $("main").innerHTML =
-    `<article>${panel}${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !w.error && !w.candidates?.length) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
+    `<article>${panel}${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !w.error && !w.candidates?.length) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${cap(t.watches?.some((w) => w.active && w.loginRequired) ? btn("accounts", "网页监控等待登录，前往处理", "key-round", "priceAlert") : "")}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
     (agenda
       ? `<aside><div id="map"></div><div class="maptop">${btn("fit", "第 " + (d + 1) + " 天 · " + list.filter((x) => coords(x, t)).length + "/" + list.length + " 站已标记", "scan", "float")}${btn("layer", onlineMap ? "默认底图" : "在线地图", "layers", "float")}</div>
 <div class="mapnote" id="mapnote">${placing ? `点击地图标记「${esc(list.find((x) => x.id === placing)?.title)}」 ${btn("cancelPin", "取消")}` : next ? `<small>下一站　${next.time}</small><div class="line"><b>${esc(next.title)}</b>${btn("map", "导航", "navigation", "primary", next.id)}</div><small>${coords(next, t) ? "实线为路网，虚线仅示意方向。" : "尚未定位，点地点详情可手动标记。"}</small>` : "今天没有待完成的安排"}</div></aside>${btn("toggleMap", showMap ? "看行程" : "看地图", showMap ? "list" : "map", "toggle")}`
@@ -298,17 +304,23 @@ ${
 ${cap(btn("edit", "添加安排", "plus", "wide"))}</div>`;
 }
 function lodging() {
-  let offers = (t.lodging || [])
-    .map((x) => ({
-      ...x,
-      total: x.night * x.rooms * (days(t) - 1) + x.commute * t.size * days(t),
-    }))
-    .sort((a, b) => a.total - b.total);
-  return `<details><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>按全队房费与每日往返交通估算，时间单列。请填写同一币种的实际报价。</p>${cap(btn("lodging", "添加报价", "plus", "soft"))}${join(offers, (x) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.rooms} 间 × ${money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)} · ${x.minutes} 分钟</p><p>${esc(x.note)}　比最低价多 ${money((x.total - offers[0].total) * 100)}</p>${cap(btn("dropOffer", "移除", "", "link", x.id))}</div>`)}</details>`;
+  const offers = rankLodging(t);
+  const cheapest = offers.slice().sort((a, b) => a.total - b.total)[0];
+  const limit = t.rhythm?.roundTrip;
+  return `<details><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>${limit ? "优先每天往返不超过 " + limit + " 分钟的住处。" : ""}总价含全队房费和每天往返交通，按同一币种估算。</p>${cap(btn("lodging", "添加报价", "plus", "soft") + btn("traffic", "通勤要求", "sliders-horizontal", "link"))}${join(offers, (x, i) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.rooms} 间 × ${money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)}</p><p class="${x.over ? "warn" : ""}">每天往返 ${x.minutes} 分钟${x.over ? "，超出 " + x.over + " 分钟" : limit ? "，符合偏好" : ""}</p><small>${x === cheapest ? "全队总价最低" : "比最低价多 " + money((x.total - cheapest.total) * 100) + " · 每天" + (x.minutes === cheapest.minutes ? "通勤相同" : (x.minutes < cheapest.minutes ? "少走 " : "多走 ") + Math.abs(cheapest.minutes - x.minutes) + " 分钟")}</small><p>${esc(x.note)}${cap(btn("dropOffer", "移除", "", "link", x.id))}</p></div>`)}</details>`;
+}
+function candidateReview(candidate) {
+  if (!describe(t.rhythm)) return "";
+  const candidateTrip = { ...t, items: candidate.items };
+  return join([...new Set(candidate.items.map((x) => x.d))], (d) => {
+    const v = plan(candidateTrip, d);
+    return `<p class="${v.warnings.length ? "warn" : ""}">第 ${d + 1} 天 · 已知路程 ${v.minutes} 分钟${v.legs.some((l) => !l.choice) ? " · 路线待补" : ""}${v.warnings.length ? " · " + esc(v.warnings.join(" · ")) : ""}</p>`;
+  });
 }
 function studio() {
   return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("video", "链接与视频攻略", "clapperboard") + cap(btn("deals", "直播优惠", "video")))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
-${cap(row(btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
+${describe(t.rhythm) ? `<p>小队偏好 · ${esc(describe(t.rhythm))}</p>` : ""}
+${cap(row(btn("traffic", "通勤与节奏", "sliders-horizontal", "soft") + btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
 <p>${t.ai ? "当前模型 " + esc(t.model) : "未连接 AI，快速规划使用本地模板。重庆以外需手动补充地点。"} 估价、交通和开放时间需复核。</p>
 ${join(
   t.plans,
@@ -318,14 +330,14 @@ ${join(
       .map((x) => esc(x.title))
       .join(
         " → ",
-      )}</span></summary>${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`,
+      )}</span></summary>${candidateReview(plan)}${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`,
 )}
 ${lodging()}<h3>攻略与资料</h3>${btn("note", "收藏文字或链接", "bookmark-plus")}${join(t.notes, (x, i) => `<div class="entry"><p>${name(x.by)} · ${esc(x.text)}</p>${join(x.spots || [], (spot, j) => `<div class="line"><b>${esc(spot.title)}</b>${cap(btn("pickSpot", "加入行程", "plus", "link", i + "-" + j))}</div><p>${esc(spot.note)}</p>`)}</div>`)}
 ${join([...t.sources].reverse(), (x) => `<div class="entry"><a href="${esc(x.url)}" rel="noreferrer" target="_blank">${esc(x.title)}</a><p>${x.date.slice(0, 10)} · ${esc(x.text)}</p></div>`)}`;
 }
 function team() {
   return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div><h3>集合地点</h3><p>${esc(t.meet || "待定")} ${esc(!t.meetChanged && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
-${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
+${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 <h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
 ${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
 }
@@ -438,6 +450,9 @@ function createForm() {
         "可临时分组",
         "可加周边一日团",
       ]) +
+      "<details><summary>每天想花多久在路上？</summary>" +
+      rhythmFields({ grid, field, select, area, btn }) +
+      "</details>" +
       area("rooms", "房间分组、最低评分、民宿与通勤要求") +
       area("food", "餐次、忌口、评分例外及绕路上限") +
       "</details>",
@@ -543,7 +558,9 @@ async function act(a, id) {
           btn("create", "新建旅行", "plus", "wide") +
           btn("profile", "我的出行需求", "sliders-horizontal", "wide") +
           cap(
-            btn("services", "交通、报价与语音", "cable", "wide") +
+            btn("accounts", "平台登录", "key-round", "wide") +
+              btn("traffic", "通勤与旅行节奏", "sliders-horizontal", "wide") +
+              btn("services", "交通、报价与语音", "cable", "wide") +
               btn("config", "聊天模型与搜索", "settings", "wide") +
               btn("pictures", "图片来源", "image", "wide") +
               btn("watch", "天气提醒", "cloud-sun", "wide") +
@@ -898,7 +915,13 @@ async function act(a, id) {
                 "number",
                 'min="0" step=".01" required',
               ) +
-              field("minutes", "每日往返分钟", 0, "number", 'min="0" required'),
+              field(
+                "minutes",
+                "每日往返分钟",
+                "",
+                "number",
+                'min="0" required',
+              ),
           ) +
           area("note", "房型、分房、评分、周边与查询日期"),
         "lodging",
@@ -954,8 +977,8 @@ async function act(a, id) {
             "wish",
             "兴趣、预算、想去的地方与饮食需求",
             p.wish || ls.lastWish,
-            "required",
           ) +
+          `<details ${describe(p.rhythm) ? "open" : ""}><summary>我的通勤与作息偏好</summary>${rhythmFields({ grid, field, select, area, btn }, p.rhythm)}<small>按上面选择的可见范围提交。小队路线计算使用队长设置的团队偏好。</small></details>` +
           choice(
             "remember",
             "在本设备记住以上兴趣文字，供下次旅行使用",
@@ -965,6 +988,10 @@ async function act(a, id) {
       );
       return;
     }
+    case "pace":
+      for (const [k, v] of Object.entries(paceTemplates[+id].values))
+        dialog.querySelector(`[name="${k}"]`).value = v;
+      return;
     case "tag":
       $("textarea").value += ($("textarea").value ? "、" : "") + eventLabel;
       return;
@@ -1372,6 +1399,11 @@ async function init() {
           esc(r.date) +
           " · 集合地点 " +
           esc(r.meet) +
+          "</p>" +
+          "<p>已排路程 " +
+          r.rideMinutes +
+          " 分钟" +
+          (r.rideIncomplete ? " · 部分路线待查" : "") +
           "</p>" +
           (r.bags ? "<p>行李 · " + esc(r.bags) + "</p>" : "") +
           (r.items.find((x) => !x.done)

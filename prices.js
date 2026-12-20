@@ -89,6 +89,7 @@ export function confirmPrice(t, w, p) {
   };
   w.history = [q, ...w.history].slice(0, 60);
   w.error = "";
+  delete w.loginRequired;
   delete w.candidates;
   delete w.notice;
   delete w.alert;
@@ -216,7 +217,7 @@ export function attachPrices(db, read, save, readPage = browse) {
     if (
       !w ||
       pending.has(id) ||
-      (!manual && (!w.active || w.next > Date.now()))
+      (!manual && (!w.active || w.loginRequired || w.next > Date.now()))
     )
       return;
     if (
@@ -230,19 +231,28 @@ export function attachPrices(db, read, save, readPage = browse) {
     pending.add(id);
     try {
       let result,
+        loginRequired = false,
+        personal = false,
         error = "";
       try {
         if (w.page) {
           const data = await readPage(
-            "task-" + w.id,
+            code,
             { link: t.pageSources[w.id], kind: w.page },
             true,
           );
+          if (data.busy) {
+            if (!manual) return;
+            throw Error("请先关闭本次浏览或登录窗口，再复查");
+          }
+          loginRequired = !!data.loginRequired;
+          personal = !!data.personal;
           result = filterPage(w, data);
         } else result = await quote(w, t);
       } catch (e) {
         error = e.message;
       }
+      if (manual && error.startsWith("请先关闭本次")) throw Error(error);
       const fresh = read(code),
         now = fresh.watches.find((x) => x.id === id);
       if (!now || now.version !== w.version) return;
@@ -250,6 +260,8 @@ export function attachPrices(db, read, save, readPage = browse) {
       now.next = now.checked + w.hours * 3600000;
       now.error = error;
       if (w.page) {
+        now.loginRequired = loginRequired;
+        now.personal = personal;
         now.candidates = result || [];
         now.notice = now.candidates.some(
           (x) => x.price <= w.target && x.label !== "优惠或原价",

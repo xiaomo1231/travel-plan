@@ -101,6 +101,18 @@ export function parseAmap(route, mode) {
     }
   } else array(v.steps).forEach(street);
   return checked({
+    ...(isTransit
+      ? {
+          transfers: array(v.segments).length
+            ? Math.max(
+                0,
+                array(v.segments).filter(
+                  (s) => s.bus?.buslines?.length || s.railway?.name,
+                ).length - 1,
+              )
+            : null,
+        }
+      : {}),
     meters: number(v.distance),
     minutes: Math.ceil(number(v.duration) / 60),
     price: number(isTransit ? v.cost : route.taxi_cost),

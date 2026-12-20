@@ -1,5 +1,5 @@
 import { day } from "./core.js";
-import { dayList, mins, clock, leg, straight, legKey } from "./legs.js";
+import { plan, dayList, mins, clock, leg, straight, legKey } from "./legs.js";
 import { coords } from "./map.js";
 export function baggage(t, p) {
   const all = dayList(t, +p.d);
@@ -30,7 +30,8 @@ export function baggage(t, p) {
   const start = mins(first.time),
     target = mins(second.time);
   const gap = t.traffic?.buffer ?? 8;
-  const leave = start + (+p.meetMinutes || 0);
+  const leave = start + (+p.meetMinutes || 0) + (t.rhythm?.rest || 0);
+  const firstLeg = plan(t, first.d).legs[0];
   const arrive = mins(last.time) + (last.stay ?? 45);
   function trip(a, b) {
     const delta = straight(coords(a, t), coords(b, t));
@@ -40,7 +41,7 @@ export function baggage(t, p) {
     const sameRoute =
       a === first &&
       (b === second || straight(coords(second, t), coords(b, t)) === 0);
-    const l = leg(t, a, sameRoute ? second : b);
+    const l = sameRoute ? firstLeg : leg(t, a, b);
     const c =
       (sameRoute && l.choice) ||
       l.options.find((x) => x.mode === "walk" && x.minutes <= 12) ||
