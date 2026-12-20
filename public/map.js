@@ -145,6 +145,7 @@ export async function draw(
   onPick,
   onPlace,
   online = false,
+  legs = [],
 ) {
   closeMap();
   const locations = list
@@ -221,14 +222,15 @@ export async function draw(
   const path = list.map((x) => coords(x, t));
   for (let i = 1; i < path.length; i++)
     if (path[i] && path[i - 1]) {
-      const pair = path.slice(i - 1, i + 1);
+      const real = legs[i - 1]?.choice?.path;
+      const pair = real?.length > 1 ? real : path.slice(i - 1, i + 1);
       L.polyline(pair, { color: "white", weight: 6, interactive: false }).addTo(
         map,
       );
       L.polyline(pair, {
         color: "#cf492f",
         weight: 3,
-        dashArray: "6 6",
+        dashArray: real?.length > 1 ? undefined : "6 6",
         interactive: false,
       }).addTo(map);
     }

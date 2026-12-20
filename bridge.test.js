@@ -8,9 +8,9 @@ import { join } from "node:path";
 import plugin from "./plugins/escape-trip/index.js";
 
 test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色授权、解绑", async (ctx) => {
-  const port = String(51000 + Math.floor(Math.random() * 6000));
+  let port = "0";
   process.env.TRIP_GATEWAY_KEY = "test-only-123456789012345678";
-  process.env.TRIP_URL = "http://127.0.0.1:" + port;
+
   const child = spawn(process.execPath, ["server.js"], {
     env: {
       ...process.env,
@@ -21,7 +21,11 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     },
   });
   ctx.after(() => child.kill());
-  await once(child.stdout, "data");
+  const [output] = await once(child.stdout, "data", {
+    signal: AbortSignal.timeout(5000),
+  });
+  port = String(output).trim().split(" ").at(-1);
+  process.env.TRIP_URL = "http://127.0.0.1:" + port;
   let cmd;
   plugin.register({
     registerCommand: (c) => {

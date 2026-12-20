@@ -3,5 +3,8 @@
 !package-lock.json
 !server.js
 !bridge.js
+!media.js
+!prices.js
+!routes.js
 !public/
 !public/**

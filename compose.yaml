@@ -13,6 +13,11 @@ services:
       AI_BASE: ${AI_BASE:-https://api.openai.com/v1}
       IMAGE_BASE: ${IMAGE_BASE:-https://api.openai.com/v1}
       TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:-}
+      AMAP_KEY: ${AMAP_KEY:-}
+      SERPAPI_KEY: ${SERPAPI_KEY:-}
+      VOICE_BASE: ${VOICE_BASE:-}
+      OSRM_FOOT: ${OSRM_FOOT:-}
+      OSRM_CAR: ${OSRM_CAR:-}
     ports:
       - "${BIND_IP:-127.0.0.1}:4317:4317"
     volumes:

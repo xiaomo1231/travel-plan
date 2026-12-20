@@ -1,3 +1,4 @@
+import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
 import { day } from "./public/core.js";
 export function makeBridge(db, read, save) {
@@ -62,6 +63,40 @@ export function makeBridge(db, read, save) {
         .slice()
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
       const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
+      if (/行李|寄存/.test(q)) {
+        const tasks = items.filter((x) => x.bag || /寄存|取件/.test(x.note));
+        return (
+          tasks
+            .map((x) => line(x) + " " + x.note)
+            .join("\n")
+            .slice(0, 1200) ||
+          "暂未安排寄存。请队长在当天行程比较酒店与车站方案。"
+        );
+      }
+      if (/怎么走|交通|怎么去/.test(q)) {
+        const next = items.find((x) => !x.done);
+        if (!next) return "暂无待完成安排。";
+        const legs = plan(t, next.d).legs;
+        const l = legs.find((x) => x.b.id === next.id) || legs[0],
+          c = l?.choice;
+        if (!c) return "这段还没有核实的路线，请先查看地图。";
+        return [
+          l.a.title + " → " + l.b.title,
+          clock(c.latest) +
+            " 前出发，" +
+            names[c.mode] +
+            "约 " +
+            c.minutes +
+            " 分钟" +
+            (c.total == null
+              ? "，价格待查"
+              : "，全队约 " + c.currency + " " + c.total),
+          ...c.steps.slice(0, 6),
+          c.source,
+        ]
+          .join("\n")
+          .slice(0, 1300);
+      }
       if (/下一|接下来|去哪/.test(q)) {
         const next = items.find((x) => !x.done);
         return next
@@ -97,7 +132,7 @@ export function makeBridge(db, read, save) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

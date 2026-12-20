@@ -39,7 +39,7 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
   ai.listen(0, "127.0.0.1");
   await once(ai, "listening");
   ctx.after(() => ai.close());
-  const port = String(41000 + Math.floor(Math.random() * 9000));
+  let port = "0";
   const env = {
     ...process.env,
     PORT: port,
@@ -52,7 +52,11 @@ test("自托管创建口令、模拟兼容模型、重启后保留旅行", async
   const start = async () => {
     let child = spawn(process.execPath, ["server.js"], { env });
     ctx.after(() => child.kill());
-    await once(child.stdout, "data");
+    const [output] = await once(child.stdout, "data", {
+      signal: AbortSignal.timeout(5000),
+    });
+    port = String(output).trim().split(" ").at(-1);
+
     return child;
   };
   let child = await start();

@@ -967,3 +967,88 @@ output {
 .p14 {
   background-position: 100% 100%;
 }
+.stop:has(+ .legRow) .rail:after {
+  content: "";
+  position: absolute;
+  top: 49px;
+  bottom: -42px;
+  border-left: 1px dashed #cfb5a2;
+}
+.triptools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+.triptools button {
+  font-size: 13px;
+  padding: 5px 2px;
+}
+.triptools button:last-child {
+  flex-shrink: 0;
+}
+.legRow {
+  margin-left: 71px;
+  padding: 5px 9px;
+  background: #eef3f2;
+  color: #385c58;
+  display: flex;
+  font-size: 13px;
+  min-height: 32px;
+}
+.legRow svg.lucide,
+.triptools svg.lucide {
+  width: 16px;
+  height: 16px;
+}
+.legRow.warn,
+.priceAlert {
+  background: #fff0d9;
+  color: #8c391a;
+}
+.priceAlert {
+  margin: 0 15px 8px;
+}
+.option {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.option p,
+.option details {
+  margin: 5px 0;
+  padding: 0;
+}
+.option details,
+.how {
+  font-size: 14px;
+}
+.option details ol {
+  padding-left: 24px;
+  line-height: 1.9;
+}
+.warn {
+  color: #ad3118;
+}
+textarea[name="text"] {
+  min-height: 200px;
+}
+@media (max-width: 1050px) {
+  .legRow {
+    margin-left: 57px;
+  }
+}
+@media (max-width: 480px) {
+  .legRow,
+  .triptools button {
+    font-size: 12px;
+  }
+  .legRow {
+    margin-left: 55px;
+  }
+  .option .line {
+    flex-wrap: wrap;
+  }
+}

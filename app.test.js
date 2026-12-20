@@ -23,17 +23,22 @@ test("三方抵扣含余分", () => {
   );
 });
 test("队员隔离、并发保护、匿名建议、队长审核与回滚", async (ctx) => {
-  const port = String(30000 + Math.floor(Math.random() * 10000));
+  let port = "0";
   let server = spawn(process.execPath, ["server.js"], {
     env: {
       ...process.env,
       DATA_DIR: mkdtempSync(join(tmpdir(), "escape-")),
       PORT: port,
       HOST: "127.0.0.1",
+      HOST_KEY: "",
     },
   });
   ctx.after(() => server.kill());
-  await once(server.stdout, "data");
+  const [output] = await once(server.stdout, "data", {
+    signal: AbortSignal.timeout(5000),
+  });
+  port = String(output).trim().split(" ").at(-1);
+
   const call = async (action, x) =>
     (
       await fetch("http://127.0.0.1:" + port + "/api", {
@@ -98,6 +103,25 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
   assert.equal(v.items[0].title, "美术馆");
   let old = await call("restore", { ...c, rev: v.rev, index: 0 });
   assert.equal(old.items[0].title, "公园");
+  assert.ok((await call("shareDay", { ...m, d: 0 })).error);
+  const { token: share } = await call("shareDay", { ...c, d: 0 });
+  const brief = await call("brief", { share });
+  assert.equal(brief.items.length, 1);
+  assert.equal(brief.items[0].title, "公园");
+  for (const k of [
+    "members",
+    "profiles",
+    "notes",
+    "auth",
+    "bills",
+    "history",
+    "links",
+    "priceKey",
+    "legs",
+  ])
+    assert.ok(!(k in brief));
+  await call("unshare", { ...c, d: 0 });
+  assert.ok((await call("brief", { share })).error);
   assert.ok(
     (
       await call("bill", {
