@@ -247,7 +247,7 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
       ),
     video: (t) =>
       modal(
-        "提取视频攻略",
+        "链接与视频攻略",
         web.guide(t) +
           "<details " +
           (!t.captain ? "open" : "") +

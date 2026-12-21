@@ -85,6 +85,8 @@ export function pageWatch(t, p) {
     throw Error("请使用与行程币种一致的报价");
   const kind = p.kind === "优惠" ? "deal" : "price";
   const target = sourceLink(p.link, kind);
+  if (target.source === "大众点评" && p.kind !== "酒店")
+    throw Error("点评仅支持按住宿房型核价");
   if (target.source === "Trip.com") throw Error("公开推荐卡只能追踪参考金额");
   const w = makeWatch(p, kind === "deal");
   if (!w.match) throw Error("请输入房型、航班或商品特征词");

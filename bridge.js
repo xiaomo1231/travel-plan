@@ -70,7 +70,7 @@ export function makeBridge(db, read, save) {
             u.searchParams.set("p", part);
           url = u.href;
         } catch {
-          return "请发送 /trip 攻略 加上抖音、小红书或 B 站作品链接。";
+          return "请发送 /trip 攻略 加上大众点评门店、笔记或抖音、小红书、B 站作品链接。";
         }
         const inbox = (t.guideInbox ??= []);
         if (inbox.some((x) => x.url === url))
@@ -83,7 +83,7 @@ export function makeBridge(db, read, save) {
           url,
         });
         save(t);
-        return "已送交队长。进入「提取视频攻略」确认链接后再读取。";
+        return "已送交队长。进入「链接与视频攻略」确认链接后再读取。";
       }
       if (/^(查价|酒店价格|机票价格)$/.test(q)) {
         const prices = (t.watches || []).filter(

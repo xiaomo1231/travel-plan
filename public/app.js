@@ -319,7 +319,7 @@ function candidateReview(candidate) {
   });
 }
 function studio() {
-  return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("video", "链接与视频攻略", "clapperboard") + cap(btn("deals", "直播优惠", "video")))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
+  return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("dianping", "大众点评", "bookmark-plus") + btn("video", "链接与视频攻略", "clapperboard") + cap(btn("deals", "直播优惠", "video")))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
 ${describe(t.rhythm) ? `<p>小队偏好 · ${esc(describe(t.rhythm))}</p>` : ""}
 ${cap(row(btn("traffic", "通勤与节奏", "sliders-horizontal", "soft") + btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
 <p>${t.ai ? "当前模型 " + esc(t.model) : "未连接 AI，快速规划使用本地模板。重庆以外需手动补充地点。"} 估价、交通和开放时间需复核。</p>
@@ -1219,7 +1219,15 @@ async function act(a, id) {
         stopForm({
           ...spot,
           d,
-          guide: "攻略来源 · " + note.text.split("\n")[0],
+          guide:
+            "攻略来源 · " +
+            (note.text.startsWith("大众点评")
+              ? note.text.split("\n").slice(0, 2).join("\n")
+              : note.text.split("\n")[0]),
+          cost:
+            t.currency === "CNY" && note.text.startsWith("大众点评")
+              ? Number(spot.note.match(/人均\s*[¥￥](\d{1,5})/)?.[1] || 0)
+              : 0,
         }),
         "edit",
       );

@@ -1,3 +1,4 @@
+import { dianpingPage, readDianping, dianpingGuide } from "./dianping.js";
 import { virtual, createDisplay, authorizeWindow } from "./display.js";
 import { createServer } from "node:http";
 import { connect } from "node:net";
@@ -24,6 +25,7 @@ export function isListing(link) {
   )
     return false;
   return (
+    ["shop", "short"].includes(dianpingPage(u)) ||
     /^(?:hotels?|flights?|mhotel|hotels-m)\./i.test(u.hostname) ||
     /hotel|flight|airticket|jiudian|住宿|酒店|机票/i.test(route)
   );
@@ -49,43 +51,58 @@ export function sourceLink(raw, kind) {
   u.protocol = "https:";
   const h = u.hostname;
   const path = u.pathname;
+  const dp = dianpingPage(u);
+  if (dp) {
+    if (
+      u.hash &&
+      /order|passport|login|profile|wallet|account|payment/i.test(u.hash)
+    )
+      throw Error("请分享点评门店或笔记详情");
+    // Do not forward invitation IDs or session parameters on shared merchant URLs.
+    u.hash = "";
+    for (const key of [...u.searchParams.keys()])
+      if (!/^(checkin|checkout|adult|rooms)$/i.test(key))
+        u.searchParams.delete(key);
+  }
   const source =
-    /^(hk|www)\.trip\.com$/.test(h) &&
-    /^\/(hotels|flights)\//.test(path) &&
-    isListing(u.href)
-      ? "Trip.com"
-      : h === "live.douyin.com" && path === "/category/3_10000_2_2751"
-        ? "旅行直播"
-        : (/^(www\.|m\.)?bilibili\.com$/.test(h) &&
-              /^(\/zh-Hans)?\/video\/(BV[\w]+|av\d+)\/?$/i.test(path)) ||
-            (h === "b23.tv" && /^\/[\w-]+\/?$/.test(path))
-          ? "B站"
-          : (/^(www\.|m\.|www\.ies)?(xiaohongshu|rednote)\.com$/.test(h) &&
-                /^\/(explore|discovery\/item|search_result)\/[a-f0-9]{16,32}\/?$/i.test(
-                  path,
-                )) ||
-              (h === "xhslink.com" && /^\/(?:[a-z]\/)?[\w-]+\/?$/.test(path))
-            ? "小红书"
-            : (/^(www\.|m\.|www\.ies)?douyin\.com$/.test(h) &&
-                  /^\/(share\/)?(video|note)\/\d+\/?$/.test(path)) ||
-                (h === "v.douyin.com" && /^\/[\w-]+\/?$/.test(path))
-              ? "抖音"
-              : h === "live.douyin.com" && /^\/\d+\/?$/.test(path)
-                ? "抖音直播"
-                : /^(hotels|flights|m|t|hotels-m|m\.hotels|hotel)\.ctrip\.com$/.test(
-                      h,
-                    )
-                  ? "携程"
-                  : /^(i|hotel|hotels|m|www|flight|awp|mhotel)\.meituan\.com$/.test(
+    dp && (kind === "guide" || (kind === "price" && dp !== "article"))
+      ? "大众点评"
+      : /^(hk|www)\.trip\.com$/.test(h) &&
+          /^\/(hotels|flights)\//.test(path) &&
+          isListing(u.href)
+        ? "Trip.com"
+        : h === "live.douyin.com" && path === "/category/3_10000_2_2751"
+          ? "旅行直播"
+          : (/^(www\.|m\.)?bilibili\.com$/.test(h) &&
+                /^(\/zh-Hans)?\/video\/(BV[\w]+|av\d+)\/?$/i.test(path)) ||
+              (h === "b23.tv" && /^\/[\w-]+\/?$/.test(path))
+            ? "B站"
+            : (/^(www\.|m\.|www\.ies)?(xiaohongshu|rednote)\.com$/.test(h) &&
+                  /^\/(explore|discovery\/item|search_result)\/[a-f0-9]{16,32}\/?$/i.test(
+                    path,
+                  )) ||
+                (h === "xhslink.com" && /^\/(?:[a-z]\/)?[\w-]+\/?$/.test(path))
+              ? "小红书"
+              : (/^(www\.|m\.|www\.ies)?douyin\.com$/.test(h) &&
+                    /^\/(share\/)?(video|note)\/\d+\/?$/.test(path)) ||
+                  (h === "v.douyin.com" && /^\/[\w-]+\/?$/.test(path))
+                ? "抖音"
+                : h === "live.douyin.com" && /^\/\d+\/?$/.test(path)
+                  ? "抖音直播"
+                  : /^(hotels|flights|m|t|hotels-m|m\.hotels|hotel)\.ctrip\.com$/.test(
                         h,
                       )
-                    ? "美团"
-                    : "";
+                    ? "携程"
+                    : /^(i|hotel|hotels|m|www|flight|awp|mhotel)\.meituan\.com$/.test(
+                          h,
+                        )
+                      ? "美团"
+                      : "";
   const kinds = {
     rooms: ["旅行直播"],
-    guide: ["B站", "小红书", "抖音"],
+    guide: ["大众点评", "B站", "小红书", "抖音"],
     deal: ["抖音直播", "抖音"],
-    price: ["美团", "携程", "Trip.com"],
+    price: ["大众点评", "美团", "携程", "Trip.com"],
   };
   if (
     !kinds[kind]?.includes?.(source) ||
@@ -319,6 +336,7 @@ export async function loginAction(code, p) {
         if (!page || page.isClosed()) throw Error("登录窗口已关闭");
         const url = new URL(page.url());
         const allowed = {
+          dianping: ["dianping.com"],
           ctrip: ["ctrip.com"],
           meituan: ["meituan.com"],
           douyin: ["douyin.com"],
@@ -523,6 +541,32 @@ export async function browse(code, p, scheduled = false) {
       return rooms.length
         ? success({ ...out, rooms })
         : fail("暂无可读旅行直播，试试粘贴具体房间链接");
+    }
+    if (target.source === "大众点评") {
+      const type = dianpingPage(new URL(target.url));
+      if (type === "short")
+        return fail("点评分享链接尚未到达详情页，请在平台打开后再读");
+      const data = await page.evaluate(readDianping, type).catch(() => null);
+      if (
+        !data ||
+        new URL(page.url()).origin + new URL(page.url()).pathname !==
+          target.credit
+      )
+        return fail("点评页面正在跳转，请在详情页加载完成后再读");
+      if (data.reason) return fail(data.reason);
+      out.title = data.title;
+      out.credit = target.credit;
+      if (kind === "guide") {
+        const result = dianpingGuide(data);
+        if (result.reason) return fail(result.reason);
+        return success({ ...out, ...result });
+      }
+      const offers = offersFrom("", kind, data.rooms || []);
+      if (!offers.length)
+        return fail(
+          "没有读到带房型的可订报价。可以先收藏这家店，或展开房型后再读。餐饮人均和团购券不计入房费。",
+        );
+      return success({ ...out, productLink: target.safe, offers });
     }
     let data = await page.evaluate(readDocument, kind).catch(() => null);
     if (

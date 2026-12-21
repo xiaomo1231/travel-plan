@@ -7,7 +7,7 @@ export function listedStops(text) {
     const m = line
       .trim()
       .match(
-        /^(?:(\d{1,2}:\d\d(?::\d\d)?|\d+s)\s*[-—·]?\s*|(?:\d{1,2}(?:\uFE0F?\u20E3|[.、])|🚩|📍|▫️?|🔸|•)\s*)([^（(：:｜|，,。！!]+)(.*)$/u,
+        /^(?:(\d{1,2}:\d\d(?::\d\d)?|\d+s)\s*[-—·]?\s*|(?:\d{1,2}(?:\uFE0F?\u20E3|[.、])|🚩|📍|💁(?:‍♀️)?|🍜|🍲|🏨|▫️?|🔸|•)\s*)([^（(：:｜|，,。！!]+)(.*)$/u,
       );
     if (!m) continue;
     const detail = [
@@ -171,6 +171,7 @@ export function imports(
       throw Error("行程币种为 " + t.currency + "，请切换平台币种后再核对");
     result.currency = q.currency || "CNY";
     const checkDate = (key, index, fallback) => {
+      if (result.source === "大众点评") return "";
       if (q.flightNumber && result.productLink) {
         const date = new URL(result.productLink).searchParams.get("depdate");
         return /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? date : "";
@@ -292,9 +293,24 @@ export function imports(
       );
     if (r.kind === "guide") {
       const frames = r.frames.length;
+      const dp = r.spot
+        ? (r.spot.perPerson
+            ? "<p>按 " +
+              esc(t.size) +
+              " 人估算，这顿约 ¥" +
+              esc(r.spot.perPerson * t.size) +
+              "。实际开销以结账为准。</p>"
+            : "") +
+          (r.spot.lodging
+            ? row(
+                btn("dpLodge", "加入住宿比价", "plus", "soft") +
+                  btn("dpRoom", "查看房型报价", "search", "link"),
+              )
+            : "")
+        : "";
       return modal(
         "核对提取内容",
-        `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${esc(r.scope)}。${esc(r.audioNote || "本次未转写音轨。")}</p>${frames ? `<div class="filmstrip">${join(r.frames, (f) => `<figure><img src="${esc(f.url)}"><figcaption>${f.picture ? "配图 " + esc(f.picture) : esc(f.second) + " 秒"}</figcaption></figure>`)}</div>` : ""}${area("text", "公开内容 · 可删改后再整理", r.text, 'maxlength="45000"')}${t.ai ? choice("ai", "交给队伍模型提取地点、交通与费用", true) + (frames ? choice("frames", "同时发送上方画面，需要视觉模型", !r.frames[0]?.picture) : "") : "<p>未配置 AI，可直接整理为文字笔记。</p>"}${controls(r)}`,
+        `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${esc(r.scope)}${r.source === "大众点评" ? "" : "。" + esc(r.audioNote || "本次未转写音轨。")}</p>${dp}${frames ? `<div class="filmstrip">${join(r.frames, (f) => `<figure><img src="${esc(f.url)}"><figcaption>${f.picture ? "配图 " + esc(f.picture) : esc(f.second) + " 秒"}</figcaption></figure>`)}</div>` : ""}${area("text", "公开内容 · 可删改后再整理", r.text, 'maxlength="45000"')}${t.ai ? choice("ai", "交给队伍模型提取地点、交通与费用", true) + (frames ? choice("frames", "同时发送上方画面，需要视觉模型", !r.frames[0]?.picture) : "") : "<p>未配置 AI，可直接整理为文字笔记。</p>"}${controls(r)}`,
         "organize",
         t.ai ? "整理并预览" : "预览笔记",
       );
@@ -420,6 +436,7 @@ export function imports(
       douyin: [["试读重庆攻略", "dy"]],
       red: [["试读小红书链接", "red"]],
       meituan: [["打开酒店搜索", "meituan"]],
+      dianping: [["导入门店或笔记", "dianping"]],
       bili: [["试读重庆攻略", "bili"]],
     };
     return row(
@@ -568,6 +585,89 @@ export function imports(
     }
   }
   Object.assign(actions, {
+    dianping: (t) => {
+      const topics = ["本地美食", "酒店民宿", "游玩攻略"];
+      const discovery = topics
+        .map(
+          (topic) =>
+            '<a target="_blank" rel="noreferrer" href="https://www.bing.com/search?q=' +
+            encodeURIComponent("site:dianping.com " + t.city + " " + topic) +
+            '">' +
+            topic +
+            "</a>",
+        )
+        .join("　");
+      modal(
+        "大众点评",
+        "<p>在必应查找" +
+          esc(t.city) +
+          "的点评公开页面</p>" +
+          row(discovery) +
+          '<p><a href="https://www.dianping.com/" target="_blank" rel="noreferrer">打开大众点评</a>　选好后复制分享链接。</p>' +
+          cap(
+            link("门店、酒店或笔记 · 可粘贴整段分享文案") +
+              select("mode", "用来做什么", ["收藏门店或攻略", "核对住宿房价"]) +
+              btn("accounts", "平台登录", "key-round", "link") +
+              "<small>先核对内容，再决定是否分享给小队。若平台需要验证，请在官方页面完成。</small>",
+          ) +
+          btn("dpManual", "手动记下店名和推荐理由", "bookmark-plus", "soft"),
+        t.captain ? "readDP" : "",
+        "读取并预览",
+      );
+    },
+    dpManual: () =>
+      modal(
+        "收藏点评门店",
+        field("shop", "店名与分店", "", "text", 'required maxlength="85"') +
+          area(
+            "details",
+            "地址、推荐菜、人均或住宿条件",
+            "",
+            "required maxlength=420",
+          ) +
+          field("url", "大众点评原链接（选填）", "", "url"),
+        "dpNotes",
+        "核对后保存",
+      ),
+    dpRoom: () =>
+      read({ kind: "price", link: result.credit, interactive: true }, "酒店"),
+    dpLodge: () =>
+      modal(
+        "加入住宿比价",
+        field("title", "酒店或民宿", result.spot.name, "text", "required") +
+          grid(
+            field(
+              "night",
+              "每间每晚（核实后）",
+              "",
+              "number",
+              'min="0.01" step="0.01" required',
+            ) +
+              field("rooms", "房间或套数", 1, "number", 'min="1" required') +
+              field(
+                "commute",
+                "每人每天往返费用",
+                "",
+                "number",
+                'min="0" step="0.01" required',
+              ) +
+              field(
+                "minutes",
+                "每日往返分钟",
+                "",
+                "number",
+                'min="0" required',
+              ),
+          ) +
+          area(
+            "note",
+            "报价条件与来源",
+            [result.spot.detail, result.credit].filter(Boolean).join("\n"),
+          ) +
+          btn("backToOffers", "返回门店", "arrow-left", "link"),
+        "lodging",
+        "保存并比较",
+      ),
     fillGuide: (t, d, id) => {
       const input = document.querySelector("dialog [name=link]");
       input.value = t.guideInbox.find((x) => x.id === id).url;
@@ -578,6 +678,7 @@ export function imports(
       actions.video(get().t);
     },
     testPlatform: (t, d, id) => {
+      if (id === "dianping") return actions.dianping(t);
       if (id === "red") return actions.video(t);
       const date = (n) =>
         new Date(Date.now() + 86400000 * n).toISOString().slice(0, 10);
@@ -791,7 +892,7 @@ export function imports(
       modal(
         "浏览器查价",
         select("product", "想查什么", ["酒店", "机票"]) +
-          link("携程、美团或 Trip.com · 酒店或航班链接") +
+          link("携程、美团、Trip.com 或大众点评 · 酒店或航班链接") +
           manualWindow(t) +
           (t.city?.includes("重庆")
             ? row(
@@ -851,7 +952,7 @@ export function imports(
         (t.guideInbox?.length
           ? `<details><summary>聊天里收到的攻略 · ${t.guideInbox.length}</summary><small>仅队长可见。确认来源后再读取，短链接可能跳转。</small>${join(t.guideInbox, (x) => `<section class="option"><b>${esc(x.kind)} · ${esc(x.source)}</b><p>${esc(x.url)}</p>${row(btn("fillGuide", "填入链接", "", "soft", x.id) + btn("dismissGuide", "移出列表", "", "link", x.id))}</section>`)}</details>`
           : "") +
-          link("抖音、小红书或 B 站 · 分享链接") +
+          link("抖音、小红书、B 站或大众点评 · 分享链接") +
           manualWindow(t) +
           btn("accounts", "管理平台登录", "key-round", "link") +
           `<small>${info(t)} 仅读取有权使用的内容，提交前可核对。</small>` +
@@ -865,6 +966,61 @@ export function imports(
         : "",
     async submit(a, p) {
       const { t } = get();
+      if (a === "readDP") {
+        const price = p.mode === "核对住宿房价";
+        const shared = p.link?.match(
+          /https?:\/\/[^\s"'<>【】《》，。！？、（）]+/i,
+        )?.[0];
+        if (
+          !/^https?:\/\/(?:(?:(?:www|m|s)\.)?dianping\.com|dpurl\.cn)\//i.test(
+            shared || "",
+          )
+        )
+          throw Error("请粘贴大众点评的门店或笔记分享链接");
+        await read(
+          { kind: price ? "price" : "guide", link: p.link, interactive: true },
+          price ? "酒店" : "攻略",
+        );
+        return true;
+      }
+      if (a === "dpNotes") {
+        let url = "";
+        if (p.url) {
+          const u = new URL(p.url);
+          if (
+            !/^https?:$/.test(u.protocol) ||
+            !/^(?:(?:www|m|s)\.)?dianping\.com$|^dpurl\.cn$/.test(u.hostname) ||
+            u.port ||
+            u.username ||
+            u.password
+          )
+            throw Error("请使用点评公开链接");
+          if (
+            !(
+              u.hostname === "dpurl.cn"
+                ? /^\/[\w-]{3,64}\/?$/
+                : /^\/(?:shop|shopshare|hotel|discovery|review|note|t|share)\/[\w-]{3,64}\/?$/
+            ).test(u.pathname)
+          )
+            throw Error("请填写门店或笔记链接");
+          url = "https://" + u.hostname + u.pathname;
+        }
+        const shop = p.shop.trim().replace(/[|｜]/g, " ");
+        const note = p.details.trim().replace(/[\n\r|｜]+/g, " ");
+        if (!shop || !note) throw Error("请填写店名和推荐理由");
+        modal(
+          "确认分享给小队",
+          area(
+            "text",
+            "点评资料",
+            ["大众点评 · 手动记录", url, shop, note].filter(Boolean).join("\n"),
+            "required",
+          ) + area("spots", "可加入行程的候选地点", shop + "｜" + note),
+          "note",
+          "保存到攻略",
+        );
+        return true;
+      }
       if (a === "parsePage") {
         const r = {
           ...result,
@@ -964,6 +1120,18 @@ export function imports(
           result.credit,
           ...lines.filter((x) => !spot(x)),
         ].join("\n");
+        const candidates = p.ai
+          ? lines.filter(spot).map((x) => x.slice(3))
+          : listedStops(content);
+        if (
+          result.spot &&
+          !candidates.some((x) => x.split(/[|｜]/)[0] === result.spot.name)
+        )
+          candidates.unshift(
+            [result.spot.name, result.spot.detail]
+              .map((s) => s.replace(/[|｜\n\r]/g, " "))
+              .join("｜"),
+          );
         modal(
           "核对攻略",
           area(
@@ -978,12 +1146,7 @@ export function imports(
               p.ai
                 ? "候选地点 · 每行填 名称｜时码与玩法"
                 : "从列表与时间标记提取的候选地点 · 可删改",
-              !p.ai
-                ? listedStops(content).join("\n")
-                : lines
-                    .filter(spot)
-                    .map((x) => x.slice(3))
-                    .join("\n"),
+              candidates.join("\n"),
             ),
           "note",
           "保存攻略",

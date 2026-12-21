@@ -405,7 +405,7 @@ export function offersFrom(body, kind, cards) {
             detail: c.detail,
             adults: c.adults,
             dates: c.dates,
-            label: c.average ? "每晚均价" : "房型报价",
+            label: c.average ? "每晚均价" : c.from ? "房型起价" : "房型报价",
             snippet: [c.hotel, c.name, c.stay, c.detail]
               .filter(Boolean)
               .join(" · "),

@@ -22,6 +22,7 @@ export const platforms = [
     name: "美团",
     home: "https://passport.meituan.com/useraccount/login?continue=https%3A%2F%2Fi.meituan.com%2Fawp%2Fh5%2Fhotel%2Fsearch%2Fsearch.html",
   },
+  { id: "dianping", name: "大众点评", home: "https://www.dianping.com/" },
   { id: "douyin", name: "抖音", home: "https://www.douyin.com/" },
   { id: "red", name: "小红书", home: "https://www.xiaohongshu.com/explore" },
   { id: "bili", name: "B站", home: "https://www.bilibili.com/" },

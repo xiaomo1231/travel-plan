@@ -9,6 +9,7 @@
 !public/
 !public/**
 !browser.js
+!dianping.js
 !reader.js
 !profiles.js
 !display.js

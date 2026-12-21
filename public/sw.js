@@ -1,4 +1,4 @@
-const cache = "escape-v8";
+const cache = "escape-v9";
 self.onactivate = (e) =>
   e.waitUntil(
     Promise.all([
@@ -9,6 +9,7 @@ self.onactivate = (e) =>
       caches.delete("escape-v5"),
       caches.delete("escape-v6"),
       caches.delete("escape-v7"),
+      caches.delete("escape-v8"),
       self.clients.claim(),
     ]),
   );
