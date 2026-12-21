@@ -1103,3 +1103,18 @@ dialog:has(.remote iframe) {
   display: block;
   border-radius: 10px;
 }
+dialog:has(.browserScreen) {
+  width: min(1140px, 97vw);
+}
+.browserScreen {
+  height: min(64dvh, 740px);
+  width: 100%;
+  background: #183734;
+  overflow: auto;
+  border-radius: 8px;
+  margin: 8px 0;
+}
+.browserScreen canvas {
+  max-width: none;
+  touch-action: none;
+}

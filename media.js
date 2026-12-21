@@ -42,10 +42,18 @@ export async function summarize(t, p, remote, base) {
     },
   ];
   for (let f of p.frames) {
-    if (!/^data:image\/jpeg;base64,/.test(f.url) || !Number.isFinite(f.second))
+    const picture =
+      Number.isInteger(f.picture) && f.picture >= 1 && f.picture <= 6;
+    if (
+      !/^data:image\/jpeg;base64,/.test(f.url) ||
+      (!picture && !Number.isFinite(f.second))
+    )
       throw Error("截图格式无效");
     content.push(
-      { type: "text", text: "视频第 " + f.second + " 秒" },
+      {
+        type: "text",
+        text: picture ? "笔记配图 " + f.picture : "视频第 " + f.second + " 秒",
+      },
       { type: "image_url", image_url: { url: f.url } },
     );
   }

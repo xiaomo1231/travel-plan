@@ -1,3 +1,4 @@
+import { virtual, installViewer } from "./display.js";
 import { rhythm, describe } from "./public/rhythm.js";
 import { platformFor } from "./profiles.js";
 import { offersFrom } from "./reader.js";
@@ -34,6 +35,7 @@ import {
   closeReader,
   logins,
   loginAction,
+  windowTicket,
 } from "./browser.js";
 import { transcribe, summarize } from "./media.js";
 db.exec(
@@ -70,6 +72,7 @@ const desktop = (() => {
 const platformState = (accounts) => ({
   accounts,
   desktop: !!desktop,
+  virtual,
   serverTime: Date.now(),
 });
 if (
@@ -361,6 +364,7 @@ function view(t, me) {
     voice: !!voiceKey,
     browser: captain && enabled,
     window: captain && headed,
+    virtual: captain && virtual,
     prices: !!(priceKey || process.env.SERPAPI_KEY),
     hasImage: !!(imageKey && t.imageModel),
     gateway: captain && bridge.enabled,
@@ -522,6 +526,10 @@ async function api(p, res) {
     );
     return { token };
   }
+  if (a === "windowTicket") {
+    check(cap, "仅队长可使用");
+    return windowTicket(t.code, p);
+  }
   if (a === "desktop") {
     check(cap && desktop, "仅部署者可访问");
     const key = Buffer.from(
@@ -541,6 +549,7 @@ async function api(p, res) {
     check(cap, "仅队长可管理平台登录");
     if (a === "platforms") return platformState(logins(t.code));
     const accounts = await loginAction(t.code, p);
+    if (process.env.TRAVEL_CHECK === "1") console.log("窗口检查", p.id, p.op);
     if (["confirm", "forget", "background"].includes(p.op)) {
       const fresh = read(t.code);
       let changed = false;
@@ -576,7 +585,7 @@ async function api(p, res) {
       check(w);
       return browse(t.code, { kind: w.page, link: t.pageSources[w.id] });
     }
-    return browse(t.code, {
+    const result = await browse(t.code, {
       kind: str(p.kind, 10),
       link: str(p.link, 4096),
       retry: str(p.retry, 50),
@@ -584,7 +593,22 @@ async function api(p, res) {
       start: p.start,
       seconds: p.seconds,
       spread: !!p.spread,
+      interactive: p.interactive === true,
     });
+    if (process.env.TRAVEL_CHECK === "1")
+      console.log(
+        "读取检查",
+        JSON.stringify({
+          site: result.source,
+          session: result.personal,
+          kind: result.kind,
+          offers: result.offers?.length,
+          frames: result.frames?.length,
+          chars: result.text?.length,
+          reason: result.reason,
+        }),
+      );
+    return result;
   }
   if (a === "transcribe") return transcribe(t, p.audio, base);
   if (a === "extractGuide") return summarize(t, p, remote, base);
@@ -1354,6 +1378,20 @@ export const server = createServer(async (req, res) => {
       if (!res.writableEnded) res.end(JSON.stringify(result));
       return;
     }
+    if (
+      virtual &&
+      req.method === "GET" &&
+      /^\/novnc\/(?:(?:core|vendor)\/(?:[\w-]+\/)*[\w.-]+\.js|LICENSE\.txt)$/.test(
+        req.url,
+      )
+    ) {
+      res.setHeader(
+        "Content-Type",
+        req.url.endsWith(".js") ? "text/javascript" : "text/plain",
+      );
+      res.end(readFileSync("node_modules/@novnc/novnc/" + req.url.slice(7)));
+      return;
+    }
     if (!Object.hasOwn(files, req.url)) {
       res.writeHead(404);
       res.end();
@@ -1394,3 +1432,4 @@ export const server = createServer(async (req, res) => {
     console.log("出逃计划已启动 " + this.address().port);
   },
 );
+installViewer(server);

@@ -1,6 +1,6 @@
 @echo off
 cd /d "%~dp0"
-if not exist node_modules\playwright-core\package.json (
+for %%P in (playwright-core ws @novnc\novnc) do if not exist "node_modules\%%P\package.json" (
   call npm.cmd ci --ignore-scripts
   if errorlevel 1 exit /b 1
 )

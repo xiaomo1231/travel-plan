@@ -181,3 +181,21 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     /北广场/,
   );
 });
+
+test("QQ 机器人账号、群和私聊使用不同的会话标识", async () => {
+  const { resolveChat } = await import("./plugins/escape-trip/index.js");
+  const ctx = {
+    channelId: "qqbot",
+    from: "qqbot:group:ABC",
+    accountId: "first",
+    isAuthorizedSender: true,
+  };
+  const a = resolveChat(ctx);
+  assert.equal(a.kind, "QQ群");
+  const b = resolveChat({ ...ctx, from: "qqbot:c2c:ABC" });
+  assert.equal(b.kind, "QQ私聊");
+  assert.notEqual(a.room, b.room);
+  assert.notEqual(a.room, resolveChat({ ...ctx, accountId: "second" }).room);
+  assert.equal(resolveChat({ ...ctx, from: "qqbot:group:ABC:other" }), null);
+  assert.equal(resolveChat({ ...ctx, isAuthorizedSender: false }), null);
+});

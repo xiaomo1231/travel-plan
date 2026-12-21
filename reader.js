@@ -178,6 +178,48 @@ export async function readDocument(kind) {
       }
     }
   }
+  // Only rendered article images readable by the site's own canvas origin policy.
+  // Never fetch an alternative URL, or touch recommendations, avatars and comments.
+  if (
+    !video &&
+    /(?:^|\.)(?:xiaohongshu|rednote|douyin)\.com$/.test(location.hostname)
+  ) {
+    const seen = new Set();
+    for (const img of document.querySelectorAll(
+      '#noteContainer .swiper-slide img, .note-slider-img img, #noteContainer img.note-slider-img, [data-e2e="detail-image"] img, [data-e2e="note-detail"] .swiper-slide img',
+    )) {
+      if (frames.length >= 6) break;
+      if (
+        !img.complete ||
+        !img.getClientRects().length ||
+        img.naturalWidth < 320 ||
+        img.naturalHeight < 240 ||
+        !img.currentSrc ||
+        seen.has(img.currentSrc) ||
+        img.closest(
+          '[class*="comment" i],[class*="avatar" i],[class*="recommend" i]',
+        )
+      )
+        continue;
+      seen.add(img.currentSrc);
+      try {
+        const canvas = document.createElement("canvas"),
+          ratio = Math.min(
+            1,
+            1024 / Math.max(img.naturalWidth, img.naturalHeight),
+          );
+        canvas.width = Math.round(img.naturalWidth * ratio);
+        canvas.height = Math.round(img.naturalHeight * ratio);
+        canvas
+          .getContext("2d")
+          .drawImage(img, 0, 0, canvas.width, canvas.height);
+        frames.push({
+          picture: frames.length + 1,
+          url: canvas.toDataURL("image/jpeg", 0.78),
+        });
+      } catch {}
+    }
+  }
   return {
     title,
     duration: Number.isFinite(video?.duration) ? Math.floor(video.duration) : 0,
@@ -201,7 +243,12 @@ export function guideFrom(data) {
     ["章节", data.chapters],
     ["字幕", data.captions],
   ].filter(([, v]) => v?.trim());
-  if (data.frames?.length) parts.push(["画面", data.frames.length + " 帧"]);
+  if (data.frames?.length)
+    parts.push(
+      data.frames[0].picture
+        ? ["笔记配图", data.frames.length + " 张"]
+        : ["画面", data.frames.length + " 帧"],
+    );
   return {
     scope: parts.map(([k]) => k).join("、"),
     text: parts.length

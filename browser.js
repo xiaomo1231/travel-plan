@@ -1,3 +1,4 @@
+import { virtual, createDisplay, authorizeWindow } from "./display.js";
 import { createServer } from "node:http";
 import { connect } from "node:net";
 import { lookup } from "node:dns/promises";
@@ -165,7 +166,8 @@ async function tunnel() {
 
 const sessions = new Map();
 const active = new Set();
-export const headed = process.env.BROWSER_WINDOW === "1";
+export const windowTicket = (code, p) => authorizeWindow(sessions.get(code), p);
+export const headed = virtual || process.env.BROWSER_WINDOW === "1";
 export const enabled =
   process.env.TRAVEL_BROWSER !== "off" &&
   (!process.env.HOST_KEY || !!process.env.TRAVEL_BROWSER);
@@ -175,6 +177,7 @@ export async function closeReader(code, expectedId) {
   sessions.delete(code);
   clearTimeout(session.timer);
   await session.context.close().catch(() => {});
+  session.display?.close();
   await session.browser?.close().catch(() => {});
   session.proxy.close();
 }
@@ -182,21 +185,42 @@ async function open(code, target, kind, visible, account) {
   await closeReader(code);
   if (sessions.size >= 3) throw Error("浏览器正在使用中，请稍后再试");
   const proxy = await tunnel();
-  let browser, context;
+  let browser, context, display;
   try {
     const channel = process.env.TRAVEL_BROWSER || "chrome";
+    if (virtual && visible) display = await createDisplay();
     const launch = {
-      channel,
+      ...(virtual
+        ? {
+            executablePath:
+              process.env.TRAVEL_CHROMIUM_PATH || "/usr/bin/chromium",
+            env: {
+              PATH: process.env.PATH,
+              HOME: process.env.HOME,
+              LANG: "C.UTF-8",
+              ...display?.env,
+            },
+          }
+        : { channel }),
       headless: !visible,
       chromiumSandbox: true,
       timeout: 15000,
       proxy: { server: proxy.server, bypass: "<-loopback>" },
       args: [
+        ...(display
+          ? [
+              "--window-size=1240,850",
+              "--window-position=0,0",
+              "--ozone-platform=x11",
+              "--disable-session-crashed-bubble",
+            ]
+          : []),
         "--disable-quic",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
       ],
     };
     const options = {
+      ...(display ? { viewport: null } : {}),
       locale: "zh-CN",
       acceptDownloads: false,
       serviceWorkers: "block",
@@ -216,6 +240,7 @@ async function open(code, target, kind, visible, account) {
       context,
       page,
       proxy,
+      display,
       browser,
       kind,
       account,
@@ -233,6 +258,7 @@ async function open(code, target, kind, visible, account) {
     context.once("close", () => {
       if (sessions.get(code) === session) sessions.delete(code);
       clearTimeout(session.timer);
+      display?.close();
       proxy.close();
       if (browser) void browser.close().catch(() => {});
     });
@@ -244,9 +270,12 @@ async function open(code, target, kind, visible, account) {
   } catch {
     proxy.close();
     await context?.close().catch(() => {});
+    display?.close();
     await browser?.close().catch(() => {});
     throw Error(
-      "浏览器启动失败。请在部署机器安装 Chrome，或设置 TRAVEL_BROWSER=msedge 使用 Edge。",
+      virtual
+        ? "内置浏览器未能启动，请检查容器权限和虚拟显示。"
+        : "浏览器启动失败。请在部署机器安装 Chrome，或设置 TRAVEL_BROWSER=msedge 使用 Edge。",
     );
   }
 }
@@ -347,7 +376,8 @@ export async function loginAction(code, p) {
   }
 }
 export async function browse(code, p, scheduled = false) {
-  const visible = headed && !scheduled;
+  const visible =
+    headed && !scheduled && (!virtual || !!p.interactive || !!p.retry);
   if (!enabled) throw Error("请服务器管理员配置 TRAVEL_BROWSER=chrome 后重启");
   if (scheduled && (sessions.has(code) || active.has(code) || active.size >= 3))
     return { busy: true };
@@ -391,6 +421,7 @@ export async function browse(code, p, scheduled = false) {
       credit: session.credit,
       productLink: session.safe,
       retry: visible ? session.id : undefined,
+      windowExpires: session.display ? session.expires : undefined,
       at: Date.now(),
       kind,
     };

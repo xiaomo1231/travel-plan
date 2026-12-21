@@ -4,3 +4,4 @@
 *.cmd text eol=crlf
 *.jpg binary
 *.webp binary
+chromium-seccomp.json text eol=lf

@@ -2,6 +2,18 @@
 
 适合一台 Mac mini 同时运行出逃计划和 OpenClaw。插件独立安装，网页服务无需安装聊天客户端。关闭网关不影响排期、账本、相册。
 
+## 独立运行 QQ 机器人
+
+安装 Node.js 24 的最新安全更新。以下命令在仓库根目录的终端运行。可以在同一台 Mac 上让旅行网页运行于 Docker，聊天网关运行于本机。只需要 QQ 时不安装微信通道。参考[腾讯 QQ 插件文档](https://github.com/tencent-connect/openclaw-qqbot/blob/main/README.zh.md)和 [OpenClaw 的 QQ 接入说明](https://docs.openclaw.ai/channels/qqbot)。
+
+1. 运行 `npm run qq -- init`。首次安装固定版本的 OpenClaw 和腾讯插件，检查两个插件能否加载。需要从 npm 下载依赖。脚本为本项目创建 .travel-qq 目录，保存独立的配置和登录状态。若 .env 还没有 TRIP_GATEWAY_KEY，会自动生成。重启出逃计划使它生效。Docker 部署可重新运行 `sh deploy.sh`。
+2. 准备好自己的 QQ 号之后，运行 `npm run qq -- login`。只在本人终端查看腾讯提供的扫码提示。核实授权对象和机器人，完成手机确认。这里绑定的是 QQ 开放平台机器人，日常聊天账号无需交给旅行服务。平台可能要求创建机器人、开通权限或审核。请勿复制扫码链接、AppSecret 或配置文件到群里。
+3. 运行 `npm run qq -- start`，保留终端。网关仅监听本机，默认连接旅行服务器的 4317 端口。自定义端口时在 .env 中设置 TRIP_URL，例如 `http://127.0.0.1:4321`。另开终端可用 `npm run qq -- health` 查询网关，或用 `npm run qq -- check` 检查本地插件。
+4. 先在授权的 QQ 私聊中发送 `/trip 绑定`，把十分钟内有效的会话码填入旅行页的「更多 → 聊天连接」。随后测试 `/trip 下一站` 和 `/trip 查价`。每个群和私聊要单独绑定。
+5. 新安装默认不放行任何群。群能力开通后，用腾讯机器人对应的群 OpenID 运行 `npm run qq -- allow-group 群OpenID`，重启网关，群内 @ 机器人发送 `/trip 绑定`。群 OpenID 与普通群号码不同。用 `npm run qq -- remove-group 群OpenID` 移出白名单并重启，同时在旅行页解除该会话。保持默认 @ 触发，勿配置通配符。
+
+微信以后要用时可以单独运行 `npm run wechat -- init`、`npm run wechat -- login`、`npm run wechat -- start`。微信使用 .travel-chat 目录，两个网关的本地端口分别为 18795 和 18796。请勿公开端口或分享它们的配置目录。扫码和启动收发是独立步骤。在已有 OpenClaw 里自行装插件的方式见下文。
+
 ## 连接范围
 
 | 通道 | 核对的包 | 本项目支持 |

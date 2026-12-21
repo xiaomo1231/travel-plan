@@ -725,11 +725,11 @@ async function act(a, id) {
     case "chat":
       modal(
         "聊天连接",
-        `<p>在已配置的 QQ 群或微信私聊中发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程、集合点与已记录的报价，提交消费草稿和攻略链接。</p><p>/trip 查价　·　/trip 攻略 作品链接<br>攻略仅在队长检查链接并提交后读取。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
+        `<p>QQ 私聊、已授权的 QQ 群或微信私聊均可绑定。群内先 @机器人，再发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程、集合点与已记录的报价，提交消费草稿和攻略链接。</p><p>/trip 查价　·　/trip 攻略 作品链接<br>攻略仅在队长检查链接并提交后读取。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
           (t.gateway
             ? field("pin", "10 分钟会话码", "", "text", "required") +
               field("label", "备注，例如「重庆出游群」", "", "text", "required")
-            : "<p>服务器尚未启用网关。请按仓库插件文档配置 TRIP_GATEWAY_KEY。</p>"),
+            : "<p>尚未启用网关。可在部署机运行 npm run qq -- init，再按聊天接入文档完成扫码和授权。</p>"),
         t.gateway ? "linkChat" : "",
         "同意连接",
       );
@@ -1553,8 +1553,17 @@ async function init() {
           btn("demo", "体验重庆示例", "map"),
       );
     lucide.createIcons();
-    if (!locked && !location.hash) await enter("create", { demo: true });
+    if (!locked && (!location.hash || location.hash === "#platforms"))
+      await enter("create", { demo: true });
   }
+  const platformsShortcut = () => {
+    if (location.hash !== "#platforms" || !t) return;
+    history.replaceState(null, "", "/");
+    if (t.captain) act("accounts").catch(error);
+    else toast("请先切换到队长身份");
+  };
+  window.addEventListener("hashchange", platformsShortcut);
+  platformsShortcut();
   if (location.hash.length === 33) await act("join");
   setInterval(() => {
     if (!dialog.open && !document.hidden) refresh();

@@ -69,10 +69,14 @@ try {
       )
       .first()
       .click();
-  await p.goto(root);
-  await p.waitForSelector(".legRow");
-  await p.locator('[data-a="settings"]:visible').first().click();
-  await click("accounts");
+  await p.goto(root + "/#platforms");
+  await p.waitForSelector("dialog [data-a=testPlatform]");
+  assert.ok(
+    await p
+      .locator("dialog")
+      .innerText()
+      .then((t) => t.includes("试查重庆酒店")),
+  );
   await click("startAccount");
   await p.locator(".remote summary").click();
   await p.fill("#deskKey", "wrong");

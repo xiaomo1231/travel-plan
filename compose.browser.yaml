@@ -1,0 +1,16 @@
+services:
+  trip:
+    build:
+      context: .
+      target: browser
+    environment:
+      TRAVEL_WINDOW_KEY: ${TRAVEL_WINDOW_KEY:?Run sh deploy.sh to generate a separate browser key}
+    shm_size: '1gb'
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=768m,mode=1777
+    security_opt:
+      - seccomp=./chromium-seccomp.json
+    volumes:
+      - profiles:/app/profiles
+volumes:
+  profiles:

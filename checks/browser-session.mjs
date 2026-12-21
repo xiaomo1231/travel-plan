@@ -39,6 +39,44 @@ chromium.launchPersistentContext = async (dir, options) => {
   });
   return context;
 };
+const { readDocument, guideFrom } = await import("../reader.js");
+const gallery = await chromium.launch({
+  channel: process.env.TRAVEL_BROWSER,
+  headless: true,
+});
+try {
+  const note = await gallery.newPage();
+  await note.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: '<h1>重庆散步</h1><div id="noteContainer"><div class="swiper-slide"><img><img></div><div class="comment"><div class="swiper-slide"><img></div></div></div><div id="detail-desc">黄桷坪 · 从涂鸦街到交通茶馆</div>',
+    }),
+  );
+  await note.goto(
+    "https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa",
+  );
+  await note.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 500;
+    canvas.height = 600;
+    const urls = ["green", "green", "red"];
+    for (const img of document.images) {
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = urls.shift();
+      ctx.fillRect(0, 0, 500, 600);
+      img.src = canvas.toDataURL();
+      await img.decode();
+    }
+  });
+  const doc = await note.evaluate(readDocument, "guide");
+  assert.equal(doc.frames.length, 1);
+  assert.equal(doc.frames[0].picture, 1);
+  assert.match(guideFrom(doc).scope, /笔记配图/);
+  assert.match(guideFrom(doc).text, /交通茶馆/);
+  console.log("模拟笔记通过 · 正文、配图去重、忽略评论区");
+} finally {
+  await gallery.close();
+}
 const { loginAction, browse, logins, closeReader } =
   await import("../browser.js");
 const trip = "isolated-test";

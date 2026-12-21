@@ -11,3 +11,6 @@
 !browser.js
 !reader.js
 !profiles.js
+!display.js
+!checks/
+!checks/window.mjs

@@ -68,11 +68,13 @@ export function imports(
     }
   });
   const info = (t) =>
-    !t.browser
-      ? "管理员需安装 Chrome，在 .env 设置 TRAVEL_BROWSER=chrome 并重启。"
-      : t.window
-        ? "先在「平台登录」保存账号。浏览窗口位于部署机，5 分钟内可调整条件再读。"
-        : "已保存的平台会沿用专用浏览器。需要新登录时，在部署机开启 BROWSER_WINDOW=1 并重启。";
+    t.virtual
+      ? "平台要求登录时，先打开内置浏览器扫码，再重新读取原链接。"
+      : !t.browser
+        ? "管理员需安装 Chrome，在 .env 设置 TRAVEL_BROWSER=chrome 并重启。"
+        : t.window
+          ? "先在「平台登录」保存账号。浏览窗口位于部署机，5 分钟内可调整条件再读。"
+          : "已保存的平台会沿用专用浏览器。需要新登录时，在部署机开启 BROWSER_WINDOW=1 并重启。";
   const link = (label) =>
     area(
       "link",
@@ -87,7 +89,18 @@ export function imports(
       : kind === "deal" || kind === "rooms"
         ? "deals"
         : "webPrice";
+  const manualWindow = (t) =>
+    t.virtual && isSecureContext
+      ? choice("interactive", "保留专用窗口 5 分钟，手动调整后重新读取")
+      : "";
   const controls = (r) =>
+    (r.windowExpires && isSecureContext
+      ? `<details class="remote"><summary>调整页面后重新读取</summary>
+    <label>部署时生成的窗口口令<input type="password" autocomplete="off" id="deskKey" maxlength="512"></label>
+    <span id="deskTime" data-end="${Number(r.windowExpires)}"></span>
+    ${btn("connectDesktop", "查看当前页面", "monitor", "soft", r.platformId || "public")}
+    <div id="desktopView"></div><small>可选择日期、房型、航班或播放视频。限制 5 分钟，不要在这里下单。要保存登录请使用「平台登录」。</small></details>`
+      : "") +
     row(
       (r.reason && r.platformId && get().t.window
         ? btn(
@@ -104,7 +117,8 @@ export function imports(
           ? btn("retryPage", "重新读取当前页", "refresh-cw", "soft") +
             btn("endPage", "关闭浏览窗口", "x")
           : "") +
-        btn(actionFor(r.kind), "换个链接", "link"),
+        btn(actionFor(r.kind), "换个链接", "link") +
+        btn("accounts", "平台登录", "key-round", "link"),
     );
   const display = (o) =>
     (!o.currency || o.currency === "CNY" ? "¥" : esc(o.currency) + " ") +
@@ -249,7 +263,7 @@ export function imports(
       const frames = r.frames.length;
       return modal(
         "核对提取内容",
-        `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${esc(r.scope)}。${esc(r.audioNote || "本次未转写音轨。")}</p>${frames ? `<div class="filmstrip">${join(r.frames, (f) => `<figure><img src="${esc(f.url)}"><figcaption>${esc(f.second)} 秒</figcaption></figure>`)}</div>` : ""}${area("text", "公开内容 · 可删改后再整理", r.text, 'maxlength="45000"')}${t.ai ? choice("ai", "交给队伍模型提取地点、交通与费用", true) + (frames ? choice("frames", "同时发送抽帧画面，需要视觉模型", true) : "") : "<p>未配置 AI，可直接整理为文字笔记。</p>"}${controls(r)}`,
+        `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${esc(r.scope)}。${esc(r.audioNote || "本次未转写音轨。")}</p>${frames ? `<div class="filmstrip">${join(r.frames, (f) => `<figure><img src="${esc(f.url)}"><figcaption>${f.picture ? "配图 " + esc(f.picture) : esc(f.second) + " 秒"}</figcaption></figure>`)}</div>` : ""}${area("text", "公开内容 · 可删改后再整理", r.text, 'maxlength="45000"')}${t.ai ? choice("ai", "交给队伍模型提取地点、交通与费用", true) + (frames ? choice("frames", "同时发送上方画面，需要视觉模型", !r.frames[0]?.picture) : "") : "<p>未配置 AI，可直接整理为文字笔记。</p>"}${controls(r)}`,
         "organize",
         t.ai ? "整理并预览" : "预览笔记",
       );
@@ -297,7 +311,7 @@ export function imports(
         source: r.source,
         type,
         watch,
-        p: { kind: p.kind, link: p.link, id: p.id },
+        p: { kind: p.kind, link: p.link, id: p.id, interactive: p.interactive },
       };
       resumeTimer = setTimeout(clearResume, 12 * 60 * 1000);
     } else if (!r.reason) clearResume();
@@ -366,12 +380,40 @@ export function imports(
       hour: "2-digit",
       minute: "2-digit",
     });
-  function accounts(t, { accounts: list, desktop, serverTime }) {
+  function samples(v) {
+    const tests = {
+      ctrip: [
+        ["试查重庆酒店", "hotel"],
+        ["试查上海飞重庆", "air"],
+      ],
+      douyin: [["试读重庆攻略", "dy"]],
+      red: [["试读小红书链接", "red"]],
+      meituan: [["打开酒店搜索", "meituan"]],
+      bili: [["试读重庆攻略", "bili"]],
+    };
+    return row(
+      join(tests[v.id] || [], ([label, key]) =>
+        btn("testPlatform", label, "search", "link", key),
+      ),
+    );
+  }
+  function accounts(t, { accounts: list, desktop, serverTime, virtual }) {
     const open = list.find((a) => a.open);
     if (open) {
       modal(
         "登录" + esc(open.name),
-        `<p>部署机已打开 ${esc(open.name)}。核对网址，按平台提示扫码或登录，然后回到这里保存。</p>
+        (virtual
+          ? `<p>本次旅行的独立浏览器 · ${esc(open.name)}</p>
+        ${
+          isSecureContext
+            ? `<details open class="remote"><summary>查看官方登录窗口</summary>
+        <label>部署时生成的窗口口令<input type="password" id="deskKey" autocomplete="off" placeholder="TRAVEL_WINDOW_KEY" maxlength="512"></label>
+        ${btn("connectDesktop", "打开专用浏览器", "monitor", "soft", open.id)}
+        <div id="desktopView"></div>
+        <small>核对浏览器地址，用手机扫描平台页面上的二维码。只支持鼠标或触屏，不能输入密码。切到后台将断开画面。</small></details>`
+            : "请用 HTTPS 或在本机访问，才能连接窗口。"
+        }`
+          : `<p>部署机已打开 ${esc(open.name)}。核对网址，按平台提示扫码或登录，然后回到这里保存。</p>
         <details class="remote"><summary>人在外面，查看登录窗口</summary>
         ${desktop && !isSecureContext ? "<p>远程桌面需要通过 HTTPS 打开旅行页。</p>" : ""}
         ${
@@ -382,7 +424,8 @@ export function imports(
             : ""
         }
         <p>已在 Mac 安装 Chrome 远程桌面？<a target="_blank" rel="noopener noreferrer" href="https://remotedesktop.google.com/access/">在新标签打开 Google 远程访问</a>，选择自己的 Mac。</p>
-        <small>需提前在部署机设置远程访问。用另一台设备扫描官方页面的二维码。只在官方窗口完成登录。请勿在旅行页输入平台密码或验证码。</small></details>
+        <small>需提前在部署机设置远程访问。用另一台设备扫描官方页面的二维码。只在官方窗口完成登录。请勿在旅行页输入平台密码或验证码。</small></details>`) +
+          `
         <small id="deskTime" data-end="${open.expires}"></small>
         ${choice("background", "允许这次旅行的定时监控使用该登录", open.saved ? open.background : true)}${row(btn("confirmAccount", "我已登录，保存并关闭窗口", "check", "primary", open.id) + btn("cancelAccount", "取消", "x", "link", open.id))}`,
       );
@@ -396,7 +439,7 @@ export function imports(
         if (
           checking ||
           document.hidden ||
-          !dialog.querySelector("#desktopView iframe")
+          !dialog.querySelector("#desktopView iframe, #desktopView canvas")
         )
           return;
         checking = true;
@@ -457,7 +500,7 @@ export function imports(
             "primary",
           )
         : "") +
-        `<p>${t.browser && t.window ? "打开官方登录窗口后，可在本机操作或连接已配置的远程桌面。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
+        `<p>${t.virtual ? "登录页仅在独立浏览器内打开。准备好部署时生成的窗口口令和扫码手机。" : t.browser && t.window ? "打开官方登录窗口后，可在本机操作或连接已配置的远程桌面。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}${t.browser ? samples(v) : ""}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
     );
   }
   let connecting = false;
@@ -503,6 +546,32 @@ export function imports(
       await mutate("dismissGuide", { id });
       actions.video(get().t);
     },
+    testPlatform: (t, d, id) => {
+      if (id === "red") return actions.video(t);
+      const date = (n) =>
+        new Date(Date.now() + 86400000 * n).toISOString().slice(0, 10);
+      const examples = {
+        hotel: [
+          "酒店",
+          `https://hotels.ctrip.com/hotels/131829373.html?checkin=${date(21)}&checkout=${date(23)}&adult=2&rooms=1`,
+        ],
+        air: [
+          "机票",
+          `https://flights.ctrip.com/online/list/oneway-sha-ckg?depdate=${date(21)}&adult=1`,
+        ],
+        meituan: [
+          "酒店",
+          "https://i.meituan.com/awp/h5/hotel/search/search.html",
+        ],
+        dy: ["攻略", "https://www.douyin.com/video/7359832512425708838"],
+        bili: ["攻略", "https://www.bilibili.com/video/BV1ThXHY2EpQ/"],
+      };
+      const [product, link] = examples[id];
+      return read(
+        { kind: product === "攻略" ? "guide" : "price", link },
+        product,
+      );
+    },
     accounts: (t) => changeAccount(t),
     loginToResume: (t, d, id) => changeAccount(t, "start", id),
     resumeReading: (t) => {
@@ -518,7 +587,15 @@ export function imports(
       const expires = Number(document.querySelector("#deskTime").dataset.end);
       const status = input.closest("dialog").querySelector("[role=alert]");
       status.textContent = "";
-      const r = await request("desktop", { id, key, expires });
+      const RFB = t.virtual
+        ? (await import("/novnc/core/rfb.js")).default
+        : null;
+      const r = await request(t.virtual ? "windowTicket" : "desktop", {
+        id,
+        key,
+        expires,
+        retry: result?.windowExpires === expires ? result.retry : undefined,
+      });
       if (Date.now() >= Number(input.dataset.until)) return;
       if (
         document.hidden ||
@@ -528,6 +605,90 @@ export function imports(
         get().t.code !== t.code
       )
         return;
+      if (RFB) {
+        const { releaseCapture } = await import("/novnc/core/util/events.js");
+        if (!box.isConnected || !box.closest("dialog[open]")) return;
+        box.closest("dialog").addEventListener(
+          "close",
+          () => {
+            box.replaceChildren();
+            input.value = "";
+          },
+          { once: true },
+        );
+        box.innerHTML = `<p role="status">连接中…</p><div class="browserScreen"></div>${row(btn("zoomWindow", "放大查看", "", "soft") + btn("closeDesktop", "断开画面", "x", "link"))}`;
+        const screen = box.querySelector(".browserScreen"),
+          label = box.querySelector("[role=status]");
+        const ws = new WebSocket(
+          (location.protocol === "https:" ? "wss://" : "ws://") +
+            location.host +
+            "/window",
+        );
+        let client;
+        screen.addEventListener(
+          "keydown",
+          (e) => {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            if (e.key === "Escape") screen.closest("dialog")?.close();
+          },
+          true,
+        );
+        screen.addEventListener(
+          "keyup",
+          (e) => e.stopImmediatePropagation(),
+          true,
+        );
+        const cleanup = () => {
+          if (screen.isConnected && dialogOpen() && box.closest("details").open)
+            return;
+          observer.disconnect();
+          releaseCapture();
+          client?.disconnect();
+          ws.close();
+        };
+        function dialogOpen() {
+          return !!box.closest("dialog[open]");
+        }
+        const observer = new MutationObserver(cleanup);
+        observer.observe(box.closest("dialog"), {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ["open"],
+        });
+        ws.addEventListener("open", () => {
+          if (!screen.isConnected) return ws.close();
+          ws.send(r.ticket);
+          client = new RFB(screen, ws, { shared: false });
+          client.scaleViewport = true;
+          client.addEventListener("connect", () => {
+            label.textContent = "已连接 · 仅本次浏览窗口";
+          });
+          box.querySelector("[data-a=zoomWindow]").onclick = (e) => {
+            e.stopPropagation();
+            client.scaleViewport = !client.scaleViewport;
+            client.clipViewport = !client.scaleViewport;
+            client.dragViewport = !client.scaleViewport;
+            e.currentTarget.textContent = client.scaleViewport
+              ? "放大查看"
+              : "适应屏幕";
+          };
+        });
+        ws.addEventListener("close", () => {
+          if (screen.isConnected) releaseCapture();
+          if (screen.isConnected)
+            label.textContent = "画面已断开，可在倒计时结束前重新连接。";
+        });
+        box.closest("details").addEventListener(
+          "toggle",
+          (e) => {
+            if (!e.target.open) box.replaceChildren();
+          },
+          { once: true },
+        );
+        return;
+      }
       const url = new URL(r.url);
       if (
         !isSecureContext ||
@@ -596,6 +757,7 @@ export function imports(
         "浏览器查价",
         select("product", "想查什么", ["酒店", "机票"]) +
           link("携程、美团或 Trip.com · 酒店或航班链接") +
+          manualWindow(t) +
           (t.city?.includes("重庆")
             ? row(
                 btn("sampleHotel", "重庆酒店参考价", "search", "soft") +
@@ -654,6 +816,7 @@ export function imports(
           ? `<details><summary>聊天里收到的攻略 · ${t.guideInbox.length}</summary><small>仅队长可见。确认来源后再读取，短链接可能跳转。</small>${join(t.guideInbox, (x) => `<section class="option"><b>${esc(x.kind)} · ${esc(x.source)}</b><p>${esc(x.url)}</p>${row(btn("fillGuide", "填入链接", "", "soft", x.id) + btn("dismissGuide", "移出列表", "", "link", x.id))}</section>`)}</details>`
           : "") +
           link("抖音、小红书或 B 站 · 分享链接") +
+          manualWindow(t) +
           btn("accounts", "管理平台登录", "key-round", "link") +
           `<small>${info(t)} 仅读取有权使用的内容，提交前可核对。</small>` +
           (t.ai || t.voice
@@ -698,12 +861,17 @@ export function imports(
           start: p.start,
           seconds: p.seconds,
           spread: p.spread,
+          interactive: !!p.interactive,
         });
         return true;
       }
       if (a === "pagePrice" || a === "pageDeal") {
         await read(
-          { kind: a === "pagePrice" ? "price" : "deal", link: p.link },
+          {
+            kind: a === "pagePrice" ? "price" : "deal",
+            link: p.link,
+            interactive: !!p.interactive,
+          },
           p.product || "优惠",
         );
         return true;
