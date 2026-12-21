@@ -1,0 +1,187 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { createMonitor, settings } from "./monitor.js";
+import { makeBridge } from "./bridge.js";
+import { attachPrices, pageWatch } from "./prices.js";
+import { sourceLink } from "./browser.js";
+
+function group(ctx) {
+  const db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  db.exec("CREATE TABLE trips(code TEXT PRIMARY KEY,json TEXT)");
+  const t = {
+    code: "t1",
+    start: "2099-01-01",
+    end: "2099-01-03",
+    currency: "CNY",
+    members: [{ id: "a" }, { id: "b" }],
+    items: [{ id: "s", d: 0, title: "会合处", done: false }],
+    drafts: [{ id: "d1" }],
+  };
+  const read = () => t;
+  const monitor = createMonitor(db, read);
+  const old = process.env.TRIP_GATEWAY_KEY,
+    origin = process.env.TRIP_PUBLIC_URL;
+  process.env.TRIP_GATEWAY_KEY = "fake-test-key-123456789012345";
+  process.env.TRIP_PUBLIC_URL = "https://example.org";
+  const auth = "Bearer " + process.env.TRIP_GATEWAY_KEY;
+  const bridge = makeBridge(db, read, () => monitor.sync(t), monitor);
+  for (const [key, val] of [
+    ["TRIP_GATEWAY_KEY", old],
+    ["TRIP_PUBLIC_URL", origin],
+  ])
+    if (val == null) delete process.env[key];
+    else process.env[key] = val;
+  const chat = {
+    room: "a".repeat(64),
+    kind: "QQ群",
+    channel: "qqbot",
+    push: true,
+    canSubscribe: true,
+  };
+  const send = (q, data = {}) => bridge.message(auth, { ...chat, q, ...data });
+  const pin = send("绑定").match(/[A-F0-9]{12}/)[0];
+  bridge.bind(t, { pin, label: "测试群" });
+  const id = bridge.list(t.code)[0].id;
+  const report = (state = "下雨") => {
+    t.conditions = [
+      { id: "s", d: 0, title: "会合处", state, until: Date.now() + 3600000 },
+    ];
+    monitor.sync(t);
+  };
+  return { db, t, monitor, id, send, bridge, report };
+}
+test("同一提醒只计一次，个人已读独立，普通队员看不到待核对消费", (ctx) => {
+  const { t, monitor, report } = group(ctx);
+  report();
+  report();
+  const captain = monitor.inbox(t, "a", true),
+    member = monitor.inbox(t, "b", true);
+  assert.equal(captain.count, 2);
+  assert.equal(member.count, 1);
+  assert.equal(member.links, undefined);
+  monitor.mark(t, "b", member.top, true);
+  assert.equal(monitor.inbox(t, "b").count, 0);
+  assert.equal(monitor.inbox(t, "a").count, 2);
+  t.items[0].done = true;
+  monitor.sync(t);
+  assert.equal(monitor.inbox(t, "b").count, 0);
+  assert.equal(monitor.inbox(t, "b", true).past.length, 1);
+});
+test("双向订阅、同一消息仅领取一次、变更权限需要重订、解绑清理队列", (ctx) => {
+  const { t, monitor, id, send, bridge, report } = group(ctx);
+  assert.doesNotMatch(send("订阅"), /^已订阅/);
+  monitor.update(t, { id, journey: true });
+  assert.doesNotMatch(send("订阅", { canSubscribe: false }), /^已订阅/);
+  assert.match(send("订阅"), /^已订阅/);
+  report();
+  report();
+  const pull = (p = {}) => send("", { op: "claim", ...p });
+  assert.equal(pull({ room: "f".repeat(64) }).forget, true);
+  assert.equal(pull({ push: false }).claim, undefined);
+  const packet = pull();
+  assert.match(packet.text, /下雨/);
+  assert.doesNotMatch(packet.text, /消费|会合处/);
+  assert.equal(pull().claim, undefined);
+  assert.equal(
+    send("", { op: "ack", claim: packet.claim, ok: false }).ok,
+    true,
+  );
+  assert.equal(pull().claim, undefined);
+  assert.ok(monitor.inbox(t, "a", true).links[0].lastFail);
+  report("临时关闭");
+  monitor.update(t, { id, journey: true, weather: true });
+  assert.equal(pull().forget, true);
+  send("订阅");
+  assert.equal(pull().claim, undefined);
+  report("已恢复");
+  send("退订");
+  assert.equal(pull().forget, true);
+  bridge.remove(t, id);
+  assert.equal(monitor.inbox(t, "a", true).links.length, 0);
+});
+test("晒单需单独授权，每会话只有一个有效链接，撤销后失效", (ctx) => {
+  const { t, monitor, id, send, bridge } = group(ctx);
+  assert.doesNotMatch(send("晒单"), /slip=/);
+  monitor.update(t, { id, slips: true });
+  const ticket = () => send("晒单").split("slip=")[1];
+  const first = ticket(),
+    second = ticket();
+  assert.throws(() => bridge.slip(first, "info"));
+  assert.equal(bridge.slip(second, "scan").code, t.code);
+  assert.throws(() => bridge.slip(second, "scan"));
+  monitor.update(t, { id });
+  assert.throws(() => bridge.slip(second, "info"));
+});
+test("目的地时区与跨午夜免打扰参数", () => {
+  const p = {
+    zone: "America/Vancouver",
+    rain: 70,
+    lead: 20,
+    quietStart: "22:00",
+    quietEnd: "06:30",
+  };
+  assert.equal(settings(p).rain, 70);
+  assert.throws(() => settings({ ...p, zone: "bad/city" }));
+  assert.throws(() => settings({ ...p, quietEnd: "24:55" }));
+});
+test("页面降价只作线索，复查失败保留读数，验证后暂停自动重试", async () => {
+  const t = { currency: "CNY" };
+  const p = {
+    kind: "酒店",
+    query: "假日酒店",
+    match: "大床房",
+    link: "https://hotels.ctrip.com/hotels/1.html?checkin=2099-01-01&checkout=2099-01-03&rooms=1&adult=2",
+    dateIn: "2099-01-01",
+    dateOut: "2099-01-03",
+    adults: 2,
+    hours: 3,
+    target: 900,
+    observe: true,
+  };
+  assert.throws(() => pageWatch(t, { ...p, adults: 3 }));
+  const w = pageWatch(t, p);
+  t.watches = [w];
+  let i = 0;
+  const run = attachPrices(
+    { prepare: () => ({ all: () => [] }) },
+    () => t,
+    () => {},
+    async () => {
+      i++;
+      if (i > 2) return { reason: "需验证", loginRequired: true };
+      return {
+        offers: [
+          {
+            hotel: "假日酒店",
+            name: "大床房",
+            snippet: "假日酒店 大床房",
+            label: "每晚均价",
+            currency: "CNY",
+            price: i === 1 ? 500 : 399,
+          },
+        ],
+      };
+    },
+  );
+  await run("a", w.id, true);
+  await run("a", w.id, true);
+  assert.ok(w.change);
+  assert.equal(w.notice, false);
+  assert.equal(w.history.length, 0);
+  await run("a", w.id, true);
+  w.next = 0;
+  await run("a", w.id);
+  assert.equal(i, 3);
+  assert.equal(w.observations[0].price, 399);
+});
+test("抖音单一作品链接丢弃动态流里的无关参数", () => {
+  assert.equal(
+    sourceLink(
+      "https://www.douyin.com/?modal_id=123456789012345&extra=1",
+      "guide",
+    ).safe,
+    "https://www.douyin.com/video/123456789012345",
+  );
+});

@@ -2,7 +2,7 @@ FROM node:24-bookworm-slim AS base
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && mkdir -p /app/data && chown node:node /app/data
-COPY planner.js trip-actions.js display.js server.js bridge.js profiles.js dianping.js browser.js reader.js media.js prices.js routes.js ./
+COPY planner.js trip-actions.js display.js server.js monitor.js bridge.js profiles.js dianping.js browser.js reader.js media.js prices.js routes.js ./
 COPY public ./public
 USER node
 ENV HOST=0.0.0.0 PORT=4317

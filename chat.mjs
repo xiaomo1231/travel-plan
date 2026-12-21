@@ -30,7 +30,10 @@ const cli = join(modules, "openclaw", "openclaw.mjs"),
 const task = process.argv[3] || "check";
 if (
   !["init", "login", "check", "start", "health"].includes(task) &&
-  !(qq && ["allow-group", "remove-group"].includes(task))
+  !(
+    qq &&
+    ["allow-group", "remove-group", "allow-user", "remove-user"].includes(task)
+  )
 )
   throw Error("请选择 init、login、check、start 或 health");
 process.umask(0o077);
@@ -179,26 +182,43 @@ if (task === "check" || task === "init") {
   }
 } else if (task === "health") {
   run([cli, "health"]);
-} else if (task === "allow-group" || task === "remove-group") {
+} else if (qq && /^(allow|remove)-(user|group)$/.test(task)) {
+  const user = task.endsWith("-user");
   const gid = process.argv[4];
   if (!/^[A-Za-z0-9_-]{8,128}$/.test(gid || "") || /^\d+$/.test(gid))
-    throw Error("需填写腾讯机器人收到的群 OpenID，不能使用群号或通配符");
+    throw Error(
+      "需填写腾讯机器人收到的群或私聊用户 OpenID，不能使用普通号码或通配符",
+    );
   const cfg = JSON.parse(readFileSync(config, "utf8"));
   const bot = cfg.channels.qqbot;
   const ids = new Set(
-    (bot.groupAllowFrom || [])
-      .filter((x) => x !== "*")
+    ((user ? bot.allowFrom : bot.groupAllowFrom) || [])
+      .filter((x) => x !== "*" && x !== "openclaw:approval-disabled")
       .map((x) => x.toUpperCase()),
   );
-  if (task === "allow-group") ids.add(gid.toUpperCase());
+  if (task.startsWith("allow-")) ids.add(gid.toUpperCase());
   else ids.delete(gid.toUpperCase());
-  Object.assign(bot, {
-    groupPolicy: "allowlist",
-    groupAllowFrom: [...ids],
-    defaultRequireMention: true,
-  });
+  Object.assign(
+    bot,
+    user
+      ? {
+          dmPolicy: "allowlist",
+          allowFrom: ["openclaw:approval-disabled", ...ids],
+        }
+      : {
+          groupPolicy: "allowlist",
+          groupAllowFrom: [...ids],
+          defaultRequireMention: true,
+        },
+  );
   writeConfig(cfg);
-  console.log("已更新 QQ 群白名单，共 " + ids.size + " 个群。请重启 QQ 网关。");
+  console.log(
+    "已更新 QQ " +
+      (user ? "私聊" : "群") +
+      "白名单，共 " +
+      ids.size +
+      " 个。请重启 QQ 网关。",
+  );
 } else if (task === "login") {
   if (!process.stdout.isTTY)
     throw Error("请本人在交互终端运行，勿将扫码内容写入日志");
@@ -212,5 +232,10 @@ if (task === "check" || task === "init") {
     process.env.TRIP_URL || settings.TRIP_URL || "http://127.0.0.1:4317";
   if (env.TRIP_GATEWAY_KEY.length < 24)
     throw Error("请在旅行服务 .env 中配置 TRIP_GATEWAY_KEY 并重启旅行服务");
+  env.TRIP_CHAT_PUSH =
+    (process.env.TRIP_CHAT_PUSH ?? settings.TRIP_CHAT_PUSH) === "1" ? "1" : "0";
+  env.TRIP_RELAY_CHANNEL = channel;
+  env.TRIP_RELAY_DIR = join(state, "travel-relay");
+  env.TRIP_CLI = cli;
   run([cli, "gateway", "run"]);
 }

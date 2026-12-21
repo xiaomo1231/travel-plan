@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { service, command } from "./relay.js";
 export function resolveChat(ctx) {
   if (!ctx.isAuthorizedSender) return null;
   const channel = ctx.channelId || ctx.channel;
@@ -24,9 +25,11 @@ export default {
   id: "escape-trip",
   name: "出逃计划",
   register(api) {
+    service(api, resolveChat);
     api.registerCommand({
       name: "trip",
-      description: "出逃计划 · 绑定、集合、下一站、行程、记账、查价、提交攻略",
+      description:
+        "出逃计划 · 绑定、集合、下一站、行程、记账、查价、攻略、晒单与订阅",
       acceptsArgs: true,
       requireAuth: true,
       async handler(ctx) {
@@ -36,26 +39,7 @@ export default {
         const key = process.env.TRIP_GATEWAY_KEY;
         if (!key) return { text: "请管理员配置旅行网关。" };
         try {
-          const url = new URL(process.env.TRIP_URL || "http://127.0.0.1:4317");
-          if (
-            url.protocol !== "https:" &&
-            !(
-              url.protocol === "http:" &&
-              ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
-            )
-          )
-            throw Error();
-          const result = await fetch(new URL("/bridge", url), {
-            method: "POST",
-            redirect: "error",
-            signal: AbortSignal.timeout(7000),
-            headers: {
-              authorization: "Bearer " + key,
-              "content-type": "application/json",
-            },
-            body: JSON.stringify({ ...chat, q: ctx.args || "" }),
-          });
-          if (result.ok) return { text: (await result.json()).text };
+          return { text: await command(chat, ctx) };
         } catch {}
         return { text: "无法连接出逃计划，请检查网关地址和密钥。" };
       },

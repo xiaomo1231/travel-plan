@@ -50,6 +50,17 @@ export function sourceLink(raw, kind) {
     throw Error("链接格式不支持");
   u.protocol = "https:";
   const h = u.hostname;
+  // A shared Douyin feed URL sometimes points at one explicit video via modal_id.
+  if (
+    kind === "guide" &&
+    h === "www.douyin.com" &&
+    /^\d{12,24}$/.test(u.searchParams.get("modal_id") || "") &&
+    /^\/(?:recommend|jingxuan)?\/?$/.test(u.pathname)
+  ) {
+    u.pathname = "/video/" + u.searchParams.get("modal_id");
+    u.search = "";
+    u.hash = "";
+  }
   const path = u.pathname;
   const dp = dianpingPage(u);
   if (dp) {
@@ -567,6 +578,40 @@ export async function browse(code, p, scheduled = false) {
           "没有读到带房型的可订报价。可以先收藏这家店，或展开房型后再读。餐饮人均和团购券不计入房费。",
         );
       return success({ ...out, productLink: target.safe, offers });
+    }
+    if (
+      kind === "guide" &&
+      !p.retry &&
+      ["小红书", "抖音", "B站"].includes(target.source)
+    ) {
+      // Wait for hydration without navigating, clicking a consent wall or reading cookies.
+      await page
+        .waitForFunction(
+          () => {
+            if (
+              /登录后|验证码|滑块|安全验证|访问过于频繁/.test(
+                document.body?.innerText?.slice(0, 2600) || "",
+              )
+            )
+              return true;
+            const node = document.querySelector(
+              '#detail-desc,.video-desc-container,[data-e2e="video-desc"],[data-e2e="detail-video-desc"],.note-content .desc',
+            );
+            const video = document.querySelector("video");
+            return video
+              ? video.readyState >= 2 && video.videoWidth > 0
+              : (node?.innerText?.trim().length || 0) > 8;
+          },
+          undefined,
+          { timeout: 6500, polling: 400 },
+        )
+        .catch(() => {});
+      if (page.url() !== target.url)
+        return fail(
+          /login|passport|verify|captcha/i.test(page.url())
+            ? "平台要求登录或验证"
+            : "页面发生跳转，请确认正在查看的作品再重读",
+        );
     }
     let data = await page.evaluate(readDocument, kind).catch(() => null);
     if (

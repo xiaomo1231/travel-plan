@@ -2,6 +2,23 @@ import { coords } from "./public/map.js";
 import { browse, sourceLink } from "./browser.js";
 import { randomUUID } from "node:crypto";
 const airport = /^[A-Z]{3}$/;
+// A city-code search can cover several airports. Matching the URL alone
+// never proves a specific airport pair for an eligible fare.
+function covers(city, code) {
+  city = city.toUpperCase();
+  const airports = {
+    SHA: ["PVG"],
+    BJS: ["PEK", "PKX"],
+    CTU: ["TFU"],
+    TYO: ["HND", "NRT"],
+    OSA: ["KIX", "ITM"],
+    NYC: ["JFK", "LGA", "EWR"],
+    LON: ["LHR", "LGW", "STN", "LTN", "LCY"],
+    YTO: ["YYZ", "YTZ"],
+    PAR: ["CDG", "ORY"],
+  };
+  return city === code || !!airports[city]?.includes(code);
+}
 const clean = (x) =>
   String(x || "")
     .trim()
@@ -93,6 +110,37 @@ export function pageWatch(t, p) {
   w.currency = currency;
   w.page = kind;
   w.platform = target.source;
+  const u = new URL(target.safe);
+  if (target.source === "携程") {
+    const check = (key, value) => {
+      if (u.searchParams.has(key) && u.searchParams.get(key) !== String(value))
+        throw Error("携程链接的日期、人数或房间数不一致，请按实际条件重新查询");
+    };
+    check("adult", w.adults);
+    check("adults", w.adults);
+    if (w.hotel) {
+      check("rooms", 1);
+      check("checkin", w.date);
+      check("checkout", w.end);
+    } else {
+      check("depdate", w.date);
+      const route = u.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
+      if (route && (!covers(route[1], w.from) || !covers(route[2], w.to)))
+        throw Error("航线与链接不一致，请核对查询使用的城市三字码");
+    }
+  }
+  if (p.observe === true) {
+    if (
+      kind !== "price" ||
+      !["携程", "美团", "大众点评"].includes(target.source)
+    )
+      throw Error("请选择支持的报价页面");
+    w.observing = true;
+    w.active = true;
+    w.next = Date.now();
+    (t.pageSources ??= {})[w.id] = target.safe;
+    return w;
+  }
   w.active = !!p.auto;
   w.next = Date.now() + w.hours * 3600000;
   w.checked = Date.now();
@@ -127,6 +175,10 @@ export function confirmPrice(t, w, p) {
     loc,
     link: sourceLink(t.pageSources[w.id], w.page).credit,
   };
+  delete w.observing;
+  delete w.change;
+  w.failures = 0;
+  w.lastSuccess = q.at;
   w.history = [q, ...w.history].slice(0, 60);
   w.error = "";
   delete w.loginRequired;
@@ -143,6 +195,34 @@ export function filterPage(w, data) {
       .toLowerCase()
       .replace(/\s+/g, "");
   const found = [];
+  if (data.productLink && w.platform === "携程") {
+    const u = new URL(data.productLink);
+    const pairs = [
+      ["adult", w.adults],
+      ["adults", w.adults],
+      ...(w.hotel
+        ? [
+            ["checkin", w.date],
+            ["checkout", w.end],
+            ["rooms", 1],
+          ]
+        : [["depdate", w.date]]),
+    ];
+    const route = u.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
+    if (
+      !w.hotel &&
+      route &&
+      (!covers(route[1], w.from) || !covers(route[2], w.to))
+    )
+      throw Error("页面航线已变更，请重新查价");
+    if (
+      pairs.some(
+        ([k, v]) =>
+          u.searchParams.has(k) && u.searchParams.get(k) !== String(v),
+      )
+    )
+      throw Error("页面查询条件已变化，请重新查价");
+  }
   for (const o of data.offers) {
     if ((o.currency || "CNY") !== (w.currency || "CNY")) continue;
     if (w.reference) {
@@ -156,13 +236,25 @@ export function filterPage(w, data) {
     }
     const info = compact(o.snippet);
     const name = compact([data.title, o.snippet].join(" "));
-    if (!info.includes(compact(w.match))) continue;
+    if (o.flightNumber && compact(w.match) !== compact(o.flightNumber))
+      continue;
+    if (o.hotel && w.hotel && !compact(o.hotel).includes(compact(w.query)))
+      continue;
+    if (
+      !info.includes(compact(w.match)) &&
+      compact(o.flightNumber) !== compact(w.match)
+    )
+      continue;
     if (!w.hotel && w.page === "price") {
       const numbers =
         String(o.snippet)
           .toLowerCase()
           .match(/\b[a-z0-9]{2}\s*\d{3,4}[a-z]?\b/g) || [];
-      if (!numbers.some((n) => compact(n) === compact(w.match))) continue;
+      if (
+        !o.flightNumber &&
+        !numbers.some((n) => compact(n) === compact(w.match))
+      )
+        continue;
     }
     if (w.page === "deal") {
       found.push({ ...o, eligible: false, check: "核对使用门店与有效期" });
@@ -327,6 +419,46 @@ export async function quote(w, t) {
   if (json.error) throw Error("报价请求失败，请检查日期、参数与服务额度");
   return parseQuote(w, json);
 }
+// A page trend is private and never becomes a booked or verified total.
+function observePage(w, offers) {
+  if (!offers?.length || w.reference || w.coupon) return;
+  const grouped = new Map();
+  for (const o of offers) {
+    if (!((o.hotel && o.name) || o.flightNumber || o.eligible)) continue;
+    const identity = [
+      o.hotel || "",
+      o.name || o.flightNumber || w.match,
+      o.currency,
+      o.label,
+      o.snippet.replace(moneyPattern(), "金额").replace(/\s+/g, " "),
+    ].join("|");
+    const old = grouped.get(identity);
+    if (!old || old.price > o.price)
+      grouped.set(identity, { identity, label: o.label, price: o.price });
+  }
+  const current = [...grouped.values()].sort((a, b) => a.price - b.price)[0];
+  if (!current) return;
+  const prev = w.observations?.[0];
+  w.observations = [
+    { ...current, at: w.checked },
+    ...(w.observations || []),
+  ].slice(0, 30);
+  if (prev?.identity !== current.identity || prev.price < current.price)
+    delete w.change;
+  else if (prev.price > current.price)
+    w.change = {
+      at: w.checked,
+      note:
+        current.label +
+        " · " +
+        w.currency +
+        " " +
+        prev.price +
+        " → " +
+        current.price +
+        "，需核对库存、税费及限制。",
+    };
+}
 export function attachPrices(db, read, save, readPage = browse) {
   const pending = new Set();
   async function run(code, id, manual = false) {
@@ -334,7 +466,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       w = t.watches?.find((x) => x.id === id);
     if (
       !w ||
-      pending.has(id) ||
+      pending.has(code + ":" + id) ||
       (!manual && (!w.active || w.loginRequired || w.next > Date.now()))
     )
       return;
@@ -346,7 +478,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       save(t);
       return;
     }
-    pending.add(id);
+    pending.add(code + ":" + id);
     try {
       let result,
         loginRequired = false,
@@ -375,12 +507,19 @@ export function attachPrices(db, read, save, readPage = browse) {
         now = fresh.watches.find((x) => x.id === id);
       if (!now || now.version !== w.version) return;
       now.checked = Date.now();
-      now.next = now.checked + w.hours * 3600000;
+      now.failures = error ? (now.failures || 0) + 1 : 0;
+      if (!error) now.lastSuccess = now.checked;
+      const base = w.hours * 3600000;
+      const interval = error
+        ? Math.min(base, 900000 * 2 ** Math.min(6, now.failures - 1))
+        : base;
+      now.next = now.checked + interval;
       now.error = error;
       if (w.page) {
         now.loginRequired = loginRequired;
         now.personal = personal;
         now.candidates = result || [];
+        observePage(now, result);
         if (w.reference && result?.length) {
           const price = Math.min(...result.map((x) => x.price));
           now.samples = [
@@ -403,25 +542,54 @@ export function attachPrices(db, read, save, readPage = browse) {
       }
       save(fresh);
     } finally {
-      pending.delete(id);
+      pending.delete(code + ":" + id);
     }
   }
+  const heartbeat = { started: 0, finished: 0, failed: 0 };
+  run.status = () => ({ ...heartbeat, busy: pending.size });
   let polling = false;
   async function tick() {
     if (polling) return;
     polling = true;
+    heartbeat.started = Date.now();
     try {
-      for (const { code } of db
+      const queues = db
         .prepare(
           "SELECT code FROM trips WHERE json_array_length(json,'$.watches')>0",
         )
-        .all()) {
-        for (const w of read(code).watches) if (w.active) await run(code, w.id);
+        .all()
+        .map(({ code }) => {
+          const due = read(code)
+            .watches.filter(
+              (w) => w.active && !w.loginRequired && !(w.next > Date.now()),
+            )
+            .sort((a, b) => (a.next || 0) - (b.next || 0));
+          return { code, due };
+        })
+        .filter((x) => x.due.length);
+      // Round robin, with at most two simultaneous teams and one browser per team.
+      async function worker() {
+        while (queues.length) {
+          const q = queues.shift();
+          const w = q.due.shift();
+          try {
+            await run(q.code, w.id);
+          } catch {
+            heartbeat.failed = Date.now();
+            console.warn("单项监控跳过，本轮继续");
+          }
+          if (q.due.length) queues.push(q);
+        }
       }
+      await Promise.all([worker(), worker()]);
+      heartbeat.finished = Date.now();
     } finally {
       polling = false;
     }
   }
-  setInterval(tick, 60000).unref();
+  setInterval(
+    () => tick().catch(() => console.warn("价格轮询暂时中断，下轮继续")),
+    60000,
+  ).unref();
   return run;
 }

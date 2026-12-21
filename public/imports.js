@@ -150,7 +150,7 @@ export function imports(
         : "")
     );
   }
-  function saveOffer(t, i, w) {
+  function saveOffer(t, i, w, observe = false) {
     const deal = product === "优惠",
       hotel = product === "酒店",
       q = result.offers[i];
@@ -184,6 +184,8 @@ export function imports(
         ? d
         : "";
     };
+    const url = result.productLink ? new URL(result.productLink) : null;
+    const route = url?.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
     const anchor = hotel
       ? `<label>酒店附近地标，供行李路线估算<select name="anchor"><option value="">${w?.history[0]?.loc ? "保留上次位置" : "暂不定位"}</option>${join(
           t.items.filter((x) => coords(x, t)),
@@ -191,13 +193,15 @@ export function imports(
         )}</select></label>`
       : "";
     modal(
-      w
-        ? deal
-          ? "更新优惠条件"
-          : "更新已核实报价"
-        : deal
-          ? "收藏直播优惠"
-          : "核对" + product + "报价",
+      observe
+        ? "跟踪页面金额"
+        : w
+          ? deal
+            ? "更新优惠条件"
+            : "更新已核实报价"
+          : deal
+            ? "收藏直播优惠"
+            : "核对" + product + "报价",
       `<p>${esc(result.source)} · ${esc(q.label)} ${display(q)}</p><small>${esc(q.snippet)}</small>` +
         (w
           ? `<p>${esc(w.query || w.from + " → " + w.to)} · ${esc(w.date)} ${esc(w.end)} · ${w.adults} 成人</p>`
@@ -210,8 +214,20 @@ export function imports(
                   "required",
                 )
               : grid(
-                  field("from", "出发机场三字码", "", "text", "required") +
-                    field("to", "到达机场三字码", "", "text", "required"),
+                  field(
+                    "from",
+                    "出发城市或机场三字码",
+                    route?.[1].toUpperCase() || "",
+                    "text",
+                    "required",
+                  ) +
+                    field(
+                      "to",
+                      "到达城市或机场三字码",
+                      route?.[2].toUpperCase() || "",
+                      "text",
+                      "required",
+                    ),
                 )) +
             field(
               "match",
@@ -244,7 +260,9 @@ export function imports(
                 : field(
                     "adults",
                     "成人数",
-                    q.hotel ? q.adults || "" : 1,
+                    q.hotel
+                      ? q.adults || ""
+                      : url?.searchParams.get("adult") || 1,
                     "number",
                     'required min="1" max="9"',
                   )) +
@@ -256,22 +274,28 @@ export function imports(
                   'required min="0.01" step="0.01"',
                 ),
             )) +
-        anchor +
-        quoteFields(
-          t,
-          deal,
-          deal ? q.price : "",
-          q.hotel
-            ? [q.name, q.detail].filter(Boolean).join(" · ").slice(0, 120)
-            : "",
-        ) +
-        (w
+        (observe
           ? ""
-          : `<details><summary>定时复查</summary>${choice("auto", "自动复查网页，提醒候选金额")}${select("hours", "每隔多少小时", ["12", "24", "6", "3"])}<p>部署机需保持运行。开启平台后台授权后，复查沿用已保存的登录。价格、日期或房型变化后需要重新核实。</p></details>`) +
-        `<p>${deal ? "优惠不会计入房价或行程预算。" : "酒店按一间全程，机票按所有人单程。"}保存后小队可见。</p>` +
+          : anchor +
+            quoteFields(
+              t,
+              deal,
+              deal ? q.price : "",
+              q.hotel
+                ? [q.name, q.detail].filter(Boolean).join(" · ").slice(0, 120)
+                : "",
+            )) +
+        (observe
+          ? select("hours", "复查间隔（小时）", ["12", "24", "6", "3"])
+          : w
+            ? ""
+            : `<details><summary>定时复查</summary>${choice("auto", "自动复查网页，提醒候选金额")}${select("hours", "每隔多少小时", ["12", "24", "6", "3"])}<p>部署机需保持运行。开启平台后台授权后，复查沿用已保存的登录。价格、日期或房型变化后需要重新核实。</p></details>`) +
+        (observe
+          ? "<p>跟踪相同房型或航班的页面金额。每晚均价、起价和未含税机票只作为线索。达到目标的完整报价仍需队长核实后才计入预算。</p>"
+          : `<p>${deal ? "优惠不会计入房价或行程预算。" : "酒店按一间全程，机票按所有人单程。"}保存后小队可见。</p>`) +
         btn("backToOffers", "返回报价列表", "arrow-left", "link"),
-      w ? "updateWeb" : "saveWeb",
-      deal ? "收藏线索" : "保存已核实报价",
+      observe ? "observeWeb" : w ? "updateWeb" : "saveWeb",
+      observe ? "开始跟踪" : deal ? "收藏线索" : "保存已核实报价",
     );
   }
   function show(r) {
@@ -317,7 +341,7 @@ export function imports(
     }
     modal(
       product === "优惠" ? "直播间里的优惠" : "核对页面金额",
-      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>${display(o)}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${o.check ? `<small>${esc(o.check)}</small>` : ""}${btn("saveOffer", o.reference ? (r.watch ? "查看说明" : "跟踪参考价") : "核对这一项", "check", "soft", i)}</section>`)}${controls(r)}`,
+      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>${display(o)}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${o.check ? `<small>${esc(o.check)}</small>` : ""}${btn("saveOffer", o.reference ? (r.watch ? "查看说明" : "跟踪参考价") : "核对这一项", "check", "soft", i)}${!r.watch && r.kind === "price" && r.productLink && !o.reference && ["携程", "美团", "大众点评"].includes(r.source) ? btn("observeOffer", "只跟踪价格", "", "link", i) : ""}</section>`)}${controls(r)}`,
     );
   }
   async function read(p, type, watch) {
@@ -430,14 +454,17 @@ export function imports(
   function samples(v) {
     const tests = {
       ctrip: [
-        ["试查重庆酒店", "hotel"],
-        ["试查上海飞重庆", "air"],
+        ["按日期查酒店", "hotel"],
+        ["按航线查机票", "air"],
       ],
-      douyin: [["试读重庆攻略", "dy"]],
-      red: [["试读小红书链接", "red"]],
+      douyin: [
+        ["导入作品", "guide"],
+        ["查看直播优惠", "live"],
+      ],
+      red: [["导入笔记或视频", "guide"]],
       meituan: [["打开酒店搜索", "meituan"]],
       dianping: [["导入门店或笔记", "dianping"]],
-      bili: [["试读重庆攻略", "bili"]],
+      bili: [["导入视频", "guide"]],
     };
     return row(
       join(tests[v.id] || [], ([label, key]) =>
@@ -537,6 +564,58 @@ export function imports(
       );
       return;
     }
+    const affected = (v) =>
+      (t.watches || []).filter(
+        (w) =>
+          w.active &&
+          (w.platform === v.name ||
+            (v.id === "douyin" && w.platform === "抖音直播")),
+      );
+    const blocked = (v) =>
+      v.blocked || affected(v).some((w) => w.loginRequired);
+    list.sort(
+      (a, b) =>
+        Number(!!blocked(b)) - Number(!!blocked(a)) ||
+        Number(b.saved) - Number(a.saved),
+    );
+    function account(v) {
+      const busy = affected(v);
+      const summary = blocked(v)
+        ? "等待验证"
+        : v.saved
+          ? v.background
+            ? "已保存 · 允许后台"
+            : "已保存 · 仅手动"
+          : v.exists
+            ? "待确认"
+            : "未连接";
+      const prompt = v.saved
+        ? blocked(v)
+          ? "去验证"
+          : "重新登录"
+        : "扫码登录";
+      const login =
+        t.browser && t.window
+          ? btn(
+              "startAccount",
+              prompt,
+              "external-link",
+              v.saved && !blocked(v) ? "link" : "soft",
+              v.id,
+            )
+          : "";
+      return `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${blocked(v) ? "warn" : ""}">${summary}</small></div>
+      ${busy.length ? `<small>${busy.length} 项复查${busy.some((w) => w.loginRequired) ? " · 验证并允许后台后可恢复" : ""}</small>` : ""}
+      ${row((!v.saved || blocked(v) ? login : "") + (t.browser ? samples(v) : ""))}
+      ${
+        v.exists
+          ? `<details><summary>登录记录与授权</summary>
+      ${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}
+      ${row((v.saved && !blocked(v) ? login : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + btn("forgetAccount", "清除登录", "", "link", v.id))}</details>`
+          : ""
+      }
+      </section>`;
+    }
     modal(
       "平台登录",
       (resume?.code === t.code &&
@@ -548,7 +627,7 @@ export function imports(
             "primary",
           )
         : "") +
-        `<p>${t.virtual ? "登录页仅在独立浏览器内打开。准备好部署时生成的窗口口令和扫码手机。" : t.browser && t.window ? "打开官方登录窗口后，可在本机操作或连接已配置的远程桌面。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}${t.browser ? samples(v) : ""}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
+        `<p>${t.virtual ? "登录页仅在独立浏览器内打开。准备好部署时生成的窗口口令和扫码手机。" : t.browser && t.window ? "打开官方登录窗口后，可在本机操作或连接已配置的远程桌面。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p><div class="accountList">${join(list, account)}</div><small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
     );
   }
   let connecting = false;
@@ -677,26 +756,75 @@ export function imports(
       await mutate("dismissGuide", { id });
       actions.video(get().t);
     },
+    observeOffer: (t, d, i) => saveOffer(t, i, null, true),
     testPlatform: (t, d, id) => {
+      if (id === "hotel" || id === "air") {
+        const hotel = id === "hotel";
+        const out =
+          t.end > t.start
+            ? t.end
+            : new Date(Date.parse(t.start) + 86400000)
+                .toISOString()
+                .slice(0, 10);
+        return modal(
+          hotel ? "携程酒店" : "携程单程票",
+          (hotel
+            ? field(
+                "hotel",
+                "携程酒店编号或详情链接",
+                "",
+                "text",
+                'required maxlength="1024" placeholder="例如，详情页中 .html 前的数字"',
+              )
+            : grid(
+                field(
+                  "from",
+                  "出发城市三字码",
+                  "",
+                  "text",
+                  'required maxlength="3" placeholder="SHA"',
+                ) +
+                  field(
+                    "to",
+                    "到达城市三字码",
+                    "",
+                    "text",
+                    'required maxlength="3" placeholder="CKG"',
+                  ),
+              )) +
+            grid(
+              field(
+                "dateIn",
+                hotel ? "入住" : "出发",
+                t.start,
+                "date",
+                "required",
+              ) +
+                (hotel
+                  ? field("dateOut", "退房", out, "date", "required")
+                  : ""),
+            ) +
+            field(
+              "adults",
+              hotel ? "一间房的成人数" : "成人数",
+              hotel ? 2 : Math.min(9, t.size),
+              "number",
+              'min="1" max="9" required',
+            ) +
+            manualWindow(t) +
+            "<p>直接在部署机浏览器打开携程。请核对页面实际采用的日期、人数与币种。</p>",
+          hotel ? "findHotel" : "findFlight",
+          "查询页面报价",
+        );
+      }
       if (id === "dianping") return actions.dianping(t);
-      if (id === "red") return actions.video(t);
-      const date = (n) =>
-        new Date(Date.now() + 86400000 * n).toISOString().slice(0, 10);
+      if (id === "guide" || id === "red") return actions.video(t);
+      if (id === "live") return actions.deals(t);
       const examples = {
-        hotel: [
-          "酒店",
-          `https://hotels.ctrip.com/hotels/131829373.html?checkin=${date(21)}&checkout=${date(23)}&adult=2&rooms=1`,
-        ],
-        air: [
-          "机票",
-          `https://flights.ctrip.com/online/list/oneway-sha-ckg?depdate=${date(21)}&adult=1`,
-        ],
         meituan: [
           "酒店",
           "https://i.meituan.com/awp/h5/hotel/search/search.html",
         ],
-        dy: ["攻略", "https://www.douyin.com/video/7359832512425708838"],
-        bili: ["攻略", "https://www.bilibili.com/video/BV1ThXHY2EpQ/"],
       };
       const [product, link] = examples[id];
       return read(
@@ -891,7 +1019,14 @@ export function imports(
     webPrice: (t) =>
       modal(
         "浏览器查价",
-        select("product", "想查什么", ["酒店", "机票"]) +
+        row(
+          btn("testPlatform", "携程酒店", "bed", "soft", "hotel") +
+            btn("testPlatform", "携程机票", "plane", "soft", "air") +
+            btn("testPlatform", "美团酒店", "search", "link", "meituan") +
+            btn("dianping", "大众点评", "", "link"),
+        ) +
+          "<h3>已有页面链接</h3>" +
+          select("product", "想查什么", ["酒店", "机票"]) +
           link("携程、美团、Trip.com 或大众点评 · 酒店或航班链接") +
           manualWindow(t) +
           (t.city?.includes("重庆")
@@ -940,7 +1075,7 @@ export function imports(
     reopenPage: (t, d, id) => {
       const w = t.watches.find((x) => x.id === id);
       return read(
-        { id },
+        { id, interactive: !!t.virtual && isSecureContext },
         w.page === "deal" ? "优惠" : w.hotel ? "酒店" : "机票",
         w,
       );
@@ -966,6 +1101,31 @@ export function imports(
         : "",
     async submit(a, p) {
       const { t } = get();
+      if (a === "findHotel" || a === "findFlight") {
+        const hotel = a === "findHotel";
+        let link;
+        if (hotel) {
+          const id = p.hotel
+            .trim()
+            .match(
+              /^(?:https:\/\/hotels\.ctrip\.com\/hotels\/(\d{1,18})\.html(?:[?#].*)?|(\d{1,18}))$/i,
+            );
+          if (!id || p.dateOut <= p.dateIn)
+            throw Error("请核对酒店编号和退房日期");
+          link = `https://hotels.ctrip.com/hotels/${id[1] || id[2]}.html?checkin=${p.dateIn}&checkout=${p.dateOut}&adult=${p.adults}&rooms=1`;
+        } else {
+          const from = p.from.toLowerCase(),
+            to = p.to.toLowerCase();
+          if (!/^[a-z]{3}$/.test(from) || !/^[a-z]{3}$/.test(to) || from === to)
+            throw Error("请填两个不同的三字码");
+          link = `https://flights.ctrip.com/online/list/oneway-${from}-${to}?depdate=${p.dateIn}&adult=${p.adults}`;
+        }
+        await read(
+          { kind: "price", link, interactive: !!p.interactive },
+          hotel ? "酒店" : "机票",
+        );
+        return true;
+      }
       if (a === "readDP") {
         const price = p.mode === "核对住宿房价";
         const shared = p.link?.match(
@@ -1084,7 +1244,7 @@ export function imports(
         if (!document.querySelector("dialog[open]")) actions.watches(get().t);
         return true;
       }
-      if (a === "saveWeb" || a === "updateWeb") {
+      if (a === "saveWeb" || a === "updateWeb" || a === "observeWeb") {
         if (a === "updateWeb")
           await mutate("confirmPrice", {
             ...p,
@@ -1096,6 +1256,7 @@ export function imports(
             ...p,
             kind: product,
             currency: result.currency,
+            observe: a === "observeWeb",
             link: result.productLink || result.credit,
             adults: p.adults || 1,
           });
@@ -1118,6 +1279,9 @@ export function imports(
         const note = [
           result.source + " · " + result.scope,
           result.credit,
+          ...(result.text?.includes("可能涉及推广")
+            ? ["原文包含可能的推广内容，请交叉核对。"]
+            : []),
           ...lines.filter((x) => !spot(x)),
         ].join("\n");
         const candidates = p.ai

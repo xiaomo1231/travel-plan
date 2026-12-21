@@ -3,7 +3,33 @@ import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
 import { day } from "./public/core.js";
-export function makeBridge(db, read, save) {
+export function makeBridge(db, read, save, monitor) {
+  const tickets = new Map();
+  const scans = new Map();
+  let origin = "";
+  try {
+    const u = new URL(process.env.TRIP_PUBLIC_URL);
+    if (
+      u.protocol === "https:" &&
+      !u.username &&
+      !u.password &&
+      !u.search &&
+      !u.hash &&
+      u.pathname === "/"
+    )
+      origin = u.origin;
+  } catch {}
+  function revoke(id) {
+    for (const [k, v] of tickets)
+      if (v.link === id || v.exp <= Date.now()) tickets.delete(k);
+  }
+  function allowed(id) {
+    return !!db
+      .prepare(
+        "SELECT link FROM prefs JOIN links ON id=link WHERE link=? AND slips=1",
+      )
+      .get(id);
+  }
   const pending = new Map();
   db.exec(
     "CREATE TABLE IF NOT EXISTS links (room TEXT PRIMARY KEY, code TEXT NOT NULL, kind TEXT NOT NULL, label TEXT NOT NULL, id TEXT UNIQUE)",
@@ -12,6 +38,25 @@ export function makeBridge(db, read, save) {
   const enabled = Boolean(key && key.length >= 24);
   return {
     enabled,
+    slips: enabled && !!origin,
+    revoke,
+    slip(token, action) {
+      const pass = tickets.get(token);
+      if (!enabled || !pass || pass.exp <= Date.now() || !allowed(pass.link))
+        throw Error("链接已使用或过期，请重新发送 /trip 晒单");
+      if (action === "scan") {
+        if (pass.scanned) throw Error("每个链接只能识别一次，请手动核对");
+        const now = Date.now();
+        for (const [k, v] of scans) if (v.at <= now - 3600000) scans.delete(k);
+        const recent = scans.get(pass.code) || { at: now, count: 0 };
+        if (recent.count >= 12)
+          throw Error("本队这一小时的晒单识别次数已用完，请手动填写");
+        recent.count++;
+        scans.set(pass.code, recent);
+        pass.scanned = true;
+      }
+      return pass;
+    },
     list(code) {
       return db
         .prepare("SELECT kind,label,id FROM links WHERE code=?")
@@ -33,19 +78,27 @@ export function makeBridge(db, read, save) {
       pending.delete(ticket);
     },
     remove(t, id) {
-      db.prepare("DELETE FROM links WHERE code=? AND id=?").run(t.code, id);
-    },
-    message(auth, { room, kind, q }) {
       if (
-        !enabled ||
-        auth !== "Bearer " + key ||
+        db.prepare("DELETE FROM links WHERE code=? AND id=?").run(t.code, id)
+          .changes
+      ) {
+        revoke(id);
+        monitor?.unlink(id);
+      }
+    },
+    message(auth, p) {
+      let { room, kind, q } = p;
+      if (!enabled || auth !== "Bearer " + key) throw Error("未获授权");
+      if (monitor && ["pulse", "claim", "ack"].includes(p.op))
+        return monitor.relay(p);
+      if (
         !/^[0-9a-f]{64}$/.test(room) ||
         !["QQ群", "QQ私聊", "微信私聊"].includes(kind) ||
         typeof q !== "string"
       )
         throw Error("未获授权");
       let link = db
-        .prepare("SELECT code,kind FROM links WHERE room=?")
+        .prepare("SELECT code,kind,id FROM links WHERE room=?")
         .get(room);
       q = q.trim().slice(0, /^攻略/.test(q.trim()) ? 4096 : 160);
       if (!link) {
@@ -57,6 +110,26 @@ export function makeBridge(db, read, save) {
         return `请队长在「聊天连接」输入会话码 ${pin}，10 分钟内有效。`;
       }
       if (link.kind !== kind) throw Error("会话不匹配");
+      const answer = monitor?.incoming(link, q, p.canSubscribe === true);
+      if (answer) return answer;
+      if (q === "晒单") {
+        if (!origin || !monitor || !allowed(link.id))
+          return "请部署者配置 HTTPS 访问地址，并由队长为这个会话开启晒单。";
+        revoke(link.id);
+        const token = randomBytes(32).toString("hex");
+        tickets.set(token, {
+          link: link.id,
+          code: link.code,
+          kind,
+          exp: Date.now() + 600000,
+        });
+        return (
+          "仅供本次提交消费草稿，10 分钟有效，请勿转发。新申请会替换旧链接。\n" +
+          origin +
+          "/#slip=" +
+          token
+        );
+      }
       const t = read(link.code);
       if (q === "绑定") return "已绑定 " + t.title;
       if (/^攻略(?:\s|$)/.test(q)) {
@@ -291,7 +364,7 @@ export function makeBridge(db, read, save) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 攻略 链接 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

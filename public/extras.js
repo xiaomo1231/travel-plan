@@ -47,6 +47,28 @@ export function extras({
     bagForm;
   const number = (k, l, v, min = 0, max = 180) =>
     field(k, l, v, "number", `required min="${min}" max="${max}"`);
+  function status(w) {
+    const next = !w.active
+      ? "已暂停"
+      : w.loginRequired
+        ? "等待登录验证"
+        : w.next > Date.now()
+          ? (w.failures ? "重试 " : "下次 ") + time(w.next)
+          : "等待后台复查";
+    const notes = [
+      next,
+      w.lastSuccess ? "最近读到报价 " + time(w.lastSuccess) : "",
+      w.failures ? "连续失败 " + w.failures + " 次" : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return (
+      `<div class="watchStatus"><small>${notes}</small>${cap(btn("editWatch", "调整", "", "link", w.id))}</div>` +
+      (w.observations?.length
+        ? `<details><summary>${esc(w.observations[0].label)} · ${w.observations[0].price} ${esc(w.currency)}${w.change ? " · 有降价" : ""}</summary><small>仅队长可见，页面金额与已核实总价分开记录。</small>${join(w.observations, (x) => `<p>${time(x.at)}　${x.price}　${esc(x.label)}</p>`)}</details>`
+        : "")
+    );
+  }
   const subtitle = (l) =>
     l.choice
       ? names[l.choice.mode] +
@@ -222,25 +244,64 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
         )}${field("voiceModel", "转写模型", t.voiceModel || "whisper-1")}<p>未设置语音密钥时使用聊天接口和聊天密钥。仅在手动提取时调用。</p>`,
         "services",
       ),
+    editWatch: (t, d, id) => {
+      const w = t.watches.find((x) => x.id === id);
+      modal(
+        "调整监控",
+        hidden(id) +
+          `<p>${esc(w.query || w.from + " → " + w.to)} · ${esc(w.date)}</p>` +
+          (w.reference
+            ? ""
+            : field(
+                "target",
+                "目标金额 · " + esc(w.currency || t.currency),
+                w.target,
+                "number",
+                'required min="0.01" step="0.01"',
+              )) +
+          select(
+            "hours",
+            "复查间隔（小时）",
+            ["3", "6", "12", "24"],
+            String(w.hours),
+          ) +
+          "<p>从上次复查开始计算。修改不会恢复已暂停的任务。</p>",
+        "adjustWatch",
+        "保存监控",
+      );
+    },
     watches: (t) =>
       modal(
         "酒店与机票",
-        `${cap(row(btn("webPrice", "浏览器查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft") + btn("accounts", "平台登录", "key-round", "link")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
-${cap(row(btn("hotelWatch", "监控酒店", "bed", "primary") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings")))}
+        `${cap(
+          row(
+            btn("webPrice", "浏览器查价", "search", "primary") +
+              btn("deals", "抖音直播优惠", "video", "soft") +
+              btn("accounts", "平台登录", "key-round", "link"),
+          ) +
+            `<details class="dispatchHelp"><summary>用 SerpApi 监控酒店或机票</summary><p>按 ${esc(t.currency)} 查询，定时刷新会消耗接口额度。浏览器查价可单独使用。</p>${row(btn("hotelWatch", "监控酒店", "bed", "soft") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings", "link"))}</details>`,
+        )}
+${t.watches?.length ? `<div class="line"><h3>正在监控 ${t.watches.filter((w) => w.active).length} 项</h3>${btn("inbox", "旅行提醒", "bell", "link")}</div><small>部署机在线时定时复查，时间按当前设备显示。价格仅供参考，不会自动预订。</small>` : ""}
 ${
-  join(t.watches || [], (w) =>
-    w.reference
-      ? `<section class="option"><b>${esc(w.query)} · 参考价</b><p>Trip.com · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} · 跟踪到 ${esc(w.date)}</p><small>推荐卡最低金额，适用日期可能不同，不计入行程总价。</small>
-    ${w.error ? `<p class="warn">${esc(w.error)}</p>` : ""}
+  join(
+    [...(t.watches || [])].sort(
+      (a, b) =>
+        Number(b.active) - Number(a.active) ||
+        Number(!!b.loginRequired) - Number(!!a.loginRequired),
+    ),
+    (w) =>
+      w.reference
+        ? `<section class="option"><b>${esc(w.query)} · 参考价</b><p>Trip.com · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} · 跟踪到 ${esc(w.date)}</p><small>推荐卡最低金额，适用日期可能不同，不计入行程总价。</small>
+    ${status(w)}${w.error ? `<p class="warn">${esc(w.error)}</p>` : ""}
     ${w.samples?.length ? `<h3>${esc(w.currency)} ${w.samples[0].price}</h3><details><summary>参考记录 · ${w.samples.length}</summary>${join(w.samples, (q) => `<p>${time(q.at)}　${esc(w.currency)} ${q.price}</p>`)}</details>` : "<p>等待首次复查</p>"}
     ${cap(row(btn("checkPrice", "复查网页", "refresh-cw", "link", w.id) + (w.candidates?.length ? btn("reviewPage", "查看推荐", "", "link", w.id) : "") + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + btn("removeWatch", "删除", "", "link", w.id)))}</section>`
-      : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
-${web.watch(w)}
+        : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
+${status(w)}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
 ${w.alert && !w.error && !w.candidates?.length ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${w.history.length > 1 ? "较上次 " + (w.history[0].price - w.history[1].price).toFixed(2) : ""}</p>` : ""}
 ${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
 <details><summary>报价记录 · ${w.history.length}</summary>${join(w.history, (q) => `<p>${time(q.at)}　${q.price}　${esc(q.name)} ${/^https:\/\/(www\.)?google\.com\//.test(q.link) ? `<a target="_blank" rel="noreferrer" href="${esc(q.link)}">复核</a>` : ""}</p>`)}</details>
-${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
+${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice || w.change ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
   ) ||
   "<p>还没设置监控。酒店按一间房整个入住期的报价比较；机票按指定人数的单程查询返回价比较。未指定名称时最低价可能来自不同产品。</p>"
 }`,
@@ -501,10 +562,12 @@ ${cap(!v.above && !v.uncertain && !v.stationLate && v.getAt + 10 <= v.deadline &
         );
         return true;
       }
-      if (["route", "newWatch", "traffic", "services"].includes(a)) {
+      if (
+        ["route", "newWatch", "traffic", "services", "adjustWatch"].includes(a)
+      ) {
         await mutate(a, p);
         if (a === "route") actions.leg(get().t, d, p.id);
-        if (a === "newWatch") actions.watches(get().t);
+        if (a === "newWatch" || a === "adjustWatch") actions.watches(get().t);
         if (a === "traffic" && plan(get().t, d).legs.length)
           actions.journey(get().t, d);
         return true;

@@ -1195,3 +1195,139 @@ dialog:has(.browserScreen) {
   color: #22544b;
   font-weight: 600;
 }
+/* Reminders share the trip masthead and the paper list used in settings. */
+.noteBell {
+  color: var(--ink);
+  gap: 4px;
+  min-width: 40px;
+  min-height: 40px;
+  justify-content: center;
+  padding: 6px;
+}
+.noteBell b,
+.dispatchItem em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--red);
+}
+.dispatchItem em {
+  margin-right: 8px;
+}
+.dispatch,
+.dispatchItem {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.dispatch,
+.dispatchRow,
+.dispatchItem,
+.dispatchHelp {
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.dispatchItem {
+  flex-wrap: nowrap;
+  width: 100%;
+  border-radius: 0;
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+  line-height: 1.6;
+}
+.dispatchItem span {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dispatchItem strong {
+  font-size: 16px;
+}
+.dispatchList,
+.dispatchHelp,
+.slip form {
+  margin-top: 18px;
+}
+.dispatchList > p {
+  padding: 16px 0;
+  border-block: 1px solid var(--line);
+}
+.dispatchRow small,
+.dispatch small,
+.dispatchItem small {
+  color: #55615b;
+  font-variant-numeric: tabular-nums;
+}
+.dispatchItem:hover,
+.noteBell:hover {
+  background: #f7f3eb;
+}
+.dispatchHelp summary,
+.slip summary {
+  cursor: pointer;
+}
+.dispatchHelp p,
+.slip p {
+  margin-top: 10px;
+}
+main.slip {
+  width: min(100%, 480px);
+  height: auto;
+  padding: 10vh 24px 50px;
+  margin: auto;
+  overflow: auto;
+}
+.slip details {
+  margin: 24px 0 20px;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+.slip button {
+  margin-top: 14px;
+}
+@media (max-width: 480px) {
+  .mast .line:first-child {
+    gap: 4px;
+  }
+  .mast h1 {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .mast .simple {
+    flex-shrink: 0;
+  }
+  .noteBell {
+    flex-shrink: 0;
+  }
+  .dispatchItem {
+    min-height: 72px;
+  }
+}
+.watchStatus {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.watchStatus button {
+  flex-shrink: 0;
+}
+dialog:has(.watchStatus) .option,
+dialog:has(.accountList) .option {
+  border-radius: 0;
+  background: none;
+  border: 0;
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+  margin: 0;
+}
+.watchStatus small {
+  line-height: 1.65;
+  color: #425c55;
+}

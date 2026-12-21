@@ -1,0 +1,562 @@
+import { randomUUID } from "node:crypto";
+import { days } from "./public/core.js";
+import { plan, clock } from "./public/legs.js";
+
+const hour = 3600000;
+const types = ["weather", "journey", "price"];
+export function settings(p) {
+  const zone = String(p.zone || "")
+    .trim()
+    .slice(0, 64);
+  try {
+    new Intl.DateTimeFormat("zh-CN", { timeZone: zone }).format();
+  } catch {
+    throw Error("请填写有效时区，例如 Asia/Shanghai");
+  }
+  const rain = +p.rain,
+    lead = +p.lead;
+  if (
+    !Number.isInteger(rain) ||
+    rain < 10 ||
+    rain > 100 ||
+    ![0, 10, 20, 30, 60].includes(lead)
+  )
+    throw Error("请核对降水阈值和提前时间");
+  for (const v of [p.quietStart, p.quietEnd])
+    if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw Error("请核对免打扰时间");
+  return {
+    zone,
+    rain,
+    lead,
+    quietStart: p.quietStart,
+    quietEnd: p.quietEnd,
+    heat: !!p.heat,
+  };
+}
+function local(zone, now) {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(now)
+      .map((x) => [x.type, x.value]),
+  );
+  return {
+    date: parts.year + "-" + parts.month + "-" + parts.day,
+    hm: parts.hour + ":" + parts.minute,
+    min: +parts.hour * 60 + Number(parts.minute),
+  };
+}
+function muted(cfg, now) {
+  if (!cfg) return false;
+  const { quietStart: a, quietEnd: b } = cfg,
+    { hm } = local(cfg.zone, now);
+  return a < b ? hm >= a && hm < b : a !== b && (hm >= a || hm < b);
+}
+function collect(t, now) {
+  const cfg = t.monitor;
+  const here = local(cfg?.zone || t.weather?.zone || "Asia/Shanghai", now);
+  const entries = [];
+  const put = (
+    key,
+    topic,
+    title,
+    detail,
+    action,
+    ref = "",
+    duration = 24 * hour,
+    stamp = title,
+    send = "",
+  ) =>
+    entries.push({
+      key,
+      topic,
+      title,
+      detail,
+      action,
+      ref,
+      stamp,
+      send,
+      expires: now + duration,
+    });
+  for (const w of t.watches || []) {
+    const label =
+      w.hotel || w.coupon || w.reference ? w.query : w.from + " → " + w.to;
+    if (!w.active || w.date < here.date) continue;
+    if (w.loginRequired) {
+      put(
+        "auth:" + w.id,
+        "private",
+        w.platform + " 需重新验证",
+        label + " · 已暂停该项复查，完成验证后恢复。",
+        "accounts",
+        w.id,
+        7 * 24 * hour,
+      );
+      continue;
+    }
+    if (w.error) {
+      if (w.failures >= 2)
+        put(
+          "error:" + w.id,
+          "private",
+          label + " 连续复查失败",
+          w.error,
+          "watches",
+          w.id,
+        );
+      continue;
+    }
+    if (w.change && now - w.change.at < 24 * hour) {
+      put(
+        "change:" + w.id,
+        "private",
+        label + " · 页面金额下降",
+        w.change.note,
+        "watches",
+        w.id,
+        24 * hour,
+        String(w.change.at),
+      );
+    }
+    if (w.notice) {
+      put(
+        "review:" + w.id,
+        "private",
+        label + " · 有报价待核实",
+        "网页出现目标金额，请先核对人数、日期和税费。",
+        "watches",
+        w.id,
+      );
+    }
+    if (w.alert && !w.candidates?.length && now - w.alert.at < w.hours * hour) {
+      const value = w.alert.price + " " + (w.currency || t.currency);
+      const text = (w.hotel ? "住宿" : "机票") + "达到目标价 · " + value;
+      put(
+        "price:" + w.id,
+        "price",
+        text,
+        label + " · " + w.date + " · 下单前请核对实时库存",
+        "watches",
+        w.id,
+        w.alert.at + w.hours * hour - now,
+        String(w.alert.at),
+        text + "，请打开旅行页复核。",
+      );
+    }
+  }
+  if (t.weather?.error && here.date <= t.end)
+    put(
+      "forecast-error",
+      "private",
+      "天气更新失败",
+      "正在保留上一次预报，稍后自动重试。",
+      "watch",
+    );
+  if (t.weather && !t.weather.error && now - t.weather.date < 3 * hour) {
+    for (const f of t.weather.forecast) {
+      if (
+        f.date < here.date ||
+        f.date < t.start ||
+        f.date > t.end ||
+        Date.parse(f.date) - Date.parse(here.date) > 2 * 86400000
+      )
+        continue;
+      const d = (Date.parse(f.date) - Date.parse(t.start)) / 86400000;
+      const rain = f.rain >= (cfg?.rain ?? 50),
+        hot = cfg?.heat && f.high >= 35;
+      if (!rain && !hot) continue;
+      const text =
+        f.date +
+        " · " +
+        [
+          rain ? "降水概率 " + f.rain + "%" : "",
+          hot ? "最高 " + f.high + "°C" : "",
+        ]
+          .filter(Boolean)
+          .join("，");
+      const options = (t.variants || []).filter((x) => x.d === d).length;
+      put(
+        "weather:" + f.date,
+        "weather",
+        text,
+        t.weather.place +
+          " · " +
+          (options ? "当天已有 " + options + " 条备选" : "可提前准备室内备选"),
+        "day",
+        String(d),
+        12 * hour,
+        [rain, hot, t.weather.city].join("-"),
+        text + "，请留意当天安排。",
+      );
+    }
+  }
+  for (const x of t.conditions || []) {
+    if (
+      x.until <= now ||
+      !t.items.some(
+        (s) => s.id === x.id && s.d === x.d && s.title === x.title && !s.done,
+      )
+    )
+      continue;
+    const title = "第 " + (x.d + 1) + " 天 · " + x.state;
+    put(
+      "spot:" + x.id,
+      "journey",
+      title,
+      x.title + " · 队友现场报告",
+      "day",
+      String(x.d),
+      x.until - now,
+      x.state,
+      title + "，队友刚更新了现场情况。",
+    );
+  }
+  if (t.drafts?.length)
+    put(
+      "draft",
+      "private",
+      "有消费草稿待核对",
+      t.drafts.length + " 笔 · 尚未计入账本",
+      "tab",
+      "3",
+      7 * 24 * hour,
+      t.drafts.at(-1).id,
+    );
+  if (t.guideInbox?.length)
+    put(
+      "inbox",
+      "private",
+      "聊天里收到了攻略",
+      t.guideInbox.length + " 条 · 选择链接后才会打开平台",
+      "video",
+      "",
+      7 * 24 * hour,
+      t.guideInbox[0].id,
+    );
+  const d = (Date.parse(here.date) - Date.parse(t.start)) / 86400000;
+  if (cfg?.lead && d >= 0 && d < days(t)) {
+    const route = plan(t, d),
+      next = route.items.find((x) => !x.done);
+    if (next) {
+      const inbound = route.legs.find((l) => l.b.id === next.id)?.choice;
+      const target =
+        inbound?.latest ??
+        +next.time.slice(0, 2) * 60 + Number(next.time.slice(-2));
+      const diff = target - here.min;
+      if (diff >= 0 && diff <= cfg.lead) {
+        const title = (inbound ? "建议出发 " : "下一站 ") + clock(target);
+        put(
+          "next:" + next.id,
+          "journey",
+          title,
+          next.title +
+            " · " +
+            (inbound ? "按已有路线估算" : "按计划开始时间提醒"),
+          "day",
+          String(d),
+          (diff + 1) * 60000,
+          title,
+          title + "，请核对下一站与交通。",
+        );
+      }
+    }
+    for (const g of t.groups || []) {
+      if (g.d !== d) continue;
+      const diff =
+        +g.until.slice(0, 2) * 60 + Number(g.until.slice(3)) - here.min;
+      if (diff >= 0 && diff <= cfg.lead)
+        put(
+          "group:" + g.id,
+          "journey",
+          "分组即将汇合",
+          g.until + " · " + g.meet,
+          "day",
+          String(d),
+          (diff + 1) * 60000,
+          g.until,
+          "请在 " + g.until + " 按计划汇合。",
+        );
+    }
+  }
+  return entries;
+}
+export function createMonitor(db, read) {
+  db.exec(`
+ CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,tag TEXT NOT NULL,stamp TEXT NOT NULL,topic TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,action TEXT NOT NULL,ref TEXT NOT NULL,send TEXT NOT NULL,at INTEGER NOT NULL,expires INTEGER NOT NULL,live INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS notices_trip ON notices(code,live,seq);
+ CREATE TABLE IF NOT EXISTS seen(code TEXT,person TEXT,seq INTEGER,PRIMARY KEY(code,person));
+ CREATE TABLE IF NOT EXISTS notice_reads(person TEXT,seq INTEGER,PRIMARY KEY(person,seq));
+ CREATE TABLE IF NOT EXISTS prefs(link TEXT PRIMARY KEY,topics TEXT NOT NULL DEFAULT '',subscribed INTEGER DEFAULT 0,slips INTEGER DEFAULT 0,lastIn INTEGER,lastOut INTEGER,lastFail INTEGER);
+ CREATE TABLE IF NOT EXISTS pushq(link TEXT,seq INTEGER,status TEXT,claim TEXT,claimed INTEGER,PRIMARY KEY(link,seq));
+ `);
+  const pulses = new Map();
+  const get = (sql, ...args) => db.prepare(sql).get(...args);
+  const run = (sql, ...args) => db.prepare(sql).run(...args);
+  const all = (sql, ...args) => db.prepare(sql).all(...args);
+  function sync(t, now = Date.now()) {
+    const latest = collect(t, now);
+    const map = new Map(latest.map((x) => [x.key, x]));
+    for (const row of all(
+      "SELECT seq,tag,stamp,expires,detail,title,ref,send FROM notices WHERE code=? AND live=1",
+      t.code,
+    )) {
+      const x = map.get(row.tag);
+      if (!x || x.stamp !== row.stamp)
+        run("UPDATE notices SET live=0 WHERE seq=?", row.seq);
+      else {
+        if (
+          x.title !== row.title ||
+          x.detail !== row.detail ||
+          x.ref !== row.ref ||
+          x.send !== row.send ||
+          Math.abs(row.expires - x.expires) > 1800000
+        )
+          run(
+            "UPDATE notices SET title=?,detail=?,send=?,expires=?,ref=? WHERE seq=?",
+            x.title,
+            x.detail,
+            x.send,
+            x.expires,
+            x.ref,
+            row.seq,
+          );
+        map.delete(row.tag);
+      }
+    }
+    for (const x of map.values()) {
+      const seq = run(
+        "INSERT INTO notices(code,tag,stamp,topic,title,detail,action,ref,send,at,expires,live) VALUES(?,?,?,?,?,?,?,?,?,?,?,1)",
+        t.code,
+        x.key,
+        x.stamp,
+        x.topic,
+        x.title,
+        x.detail,
+        x.action,
+        x.ref,
+        x.send,
+        now,
+        x.expires,
+      ).lastInsertRowid;
+      if (x.send)
+        for (const row of all(
+          "SELECT id,topics FROM links JOIN prefs ON links.id=prefs.link WHERE code=? AND subscribed=1",
+          t.code,
+        )) {
+          if (row.topics.split(",").includes(x.topic))
+            run(
+              "INSERT OR IGNORE INTO pushq(link,seq,status) VALUES(?,?,'ready')",
+              row.id,
+              seq,
+            );
+        }
+    }
+    run(
+      "DELETE FROM notices WHERE code=? AND live=0 AND seq NOT IN(SELECT seq FROM notices WHERE code=? ORDER BY seq DESC LIMIT 100)",
+      t.code,
+      t.code,
+    );
+  }
+  function inbox(t, person, full = false) {
+    const captain = t.members[0].id === person;
+    const last =
+      get("SELECT seq FROM seen WHERE code=? AND person=?", t.code, person)
+        ?.seq || 0;
+    const rows = all(
+      "SELECT seq,topic,title,detail,action,ref,at,expires,live,send,(seq>? AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.seq=notices.seq AND r.person=?)) AS unread FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND live=1 AND expires>? ORDER BY seq DESC",
+      last,
+      person,
+      t.code,
+      +captain,
+      Date.now(),
+    );
+    const result = {
+      count: rows.filter((x) => x.unread).length,
+      last,
+      top: rows[0]?.seq || 0,
+    };
+    if (full) {
+      result.rows = rows;
+      result.past = all(
+        "SELECT seq,title,detail,at FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND live=0 ORDER BY seq DESC LIMIT 20",
+        t.code,
+        +captain,
+      );
+      if (captain) {
+        result.links = all(
+          "SELECT l.id,l.kind,l.label,topics,subscribed,slips,lastIn,lastOut,lastFail FROM links l LEFT JOIN prefs p ON p.link=l.id WHERE l.code=?",
+          t.code,
+        );
+        result.pulses = Object.fromEntries(pulses);
+      }
+    }
+    return result;
+  }
+  function mark(t, person, seq, one = false) {
+    if (one) {
+      if (inbox(t, person, true).rows.some((x) => x.seq === seq && x.unread))
+        run("INSERT OR IGNORE INTO notice_reads VALUES(?,?)", person, seq);
+      return;
+    }
+    const max = inbox(t, person).top;
+    if (Number.isSafeInteger(seq) && seq > 0 && seq <= max)
+      run(
+        "INSERT INTO seen VALUES(?,?,?) ON CONFLICT(code,person) DO UPDATE SET seq=max(excluded.seq,seen.seq)",
+        t.code,
+        person,
+        seq,
+      );
+  }
+  function update(t, p) {
+    const link = get(
+      "SELECT id FROM links WHERE id=? AND code=?",
+      p.id,
+      t.code,
+    );
+    if (!link) throw Error("会话已解除");
+    const prior = get("SELECT topics FROM prefs WHERE link=?", link.id)?.topics;
+    const topics = types.filter((x) => p[x]).join(",");
+    run(
+      "INSERT INTO prefs(link,topics,slips) VALUES(?,?,?) ON CONFLICT(link) DO UPDATE SET topics=excluded.topics,slips=excluded.slips",
+      link.id,
+      topics,
+      +!!p.slips,
+    );
+    if (prior !== topics)
+      run("DELETE FROM pushq WHERE link=? AND status='ready'", link.id);
+    if (!topics || prior !== topics)
+      run("UPDATE prefs SET subscribed=0 WHERE link=?", link.id);
+  }
+  function unlink(id) {
+    run("DELETE FROM pushq WHERE link=?", id);
+    run("DELETE FROM prefs WHERE link=?", id);
+  }
+  function incoming(link, q, canSubscribe) {
+    run(
+      "INSERT INTO prefs(link,lastIn) VALUES(?,?) ON CONFLICT(link) DO UPDATE SET lastIn=excluded.lastIn",
+      link.id,
+      Date.now(),
+    );
+    const p = get("SELECT * FROM prefs WHERE link=?", link.id);
+    if (q === "订阅") {
+      if (!canSubscribe)
+        return "此网关未打开主动提醒。可发送 /trip 提醒 查询。";
+      if (!p.topics) return "请队长先在聊天连接里选择允许推送的内容。";
+      run("UPDATE prefs SET subscribed=1 WHERE link=?", link.id);
+      return "已订阅本会话后续提醒，发送 /trip 退订 可关闭。";
+    }
+    if (q === "退订") {
+      run("UPDATE prefs SET subscribed=0 WHERE link=?", link.id);
+      run("DELETE FROM pushq WHERE link=?", link.id);
+      return "已关闭本会话的主动提醒。";
+    }
+    if (q === "提醒") {
+      const notes = all(
+        "SELECT topic,send FROM notices WHERE code=? AND live=1 AND expires>? AND send<>'' ORDER BY seq DESC LIMIT 50",
+        link.code,
+        Date.now(),
+      );
+      return (
+        notes
+          .filter((x) => p.topics.split(",").includes(x.topic))
+          .slice(0, 8)
+          .map((x) => x.send)
+          .join("\n") || "暂无可分享的提醒。"
+      );
+    }
+  }
+  function relay(p) {
+    if (!["qqbot", "openclaw-weixin"].includes(p.channel))
+      throw Error("未知网关");
+    const now = Date.now();
+    pulses.set(p.channel, { at: now, push: p.push === true });
+    if (p.op === "pulse") return { ok: true };
+    if (!/^[a-f0-9]{64}$/.test(p.room)) throw Error("会话格式不正确");
+    const link = get(
+      "SELECT l.id,l.kind,l.code,subscribed,topics FROM links l LEFT JOIN prefs p ON p.link=l.id WHERE room=?",
+      p.room,
+    );
+    if (
+      !link ||
+      !link.subscribed ||
+      link.kind !== p.kind ||
+      (link.kind === "微信私聊") !== (p.channel === "openclaw-weixin")
+    )
+      return { forget: true };
+    if (p.op === "ack") {
+      const accepted = run(
+        "UPDATE pushq SET status=? WHERE link=? AND claim=? AND status='claimed'",
+        p.ok === true ? "sent" : "failed",
+        link.id,
+        String(p.claim || ""),
+      ).changes;
+      if (accepted)
+        run(
+          p.ok === true
+            ? "UPDATE prefs SET lastOut=? WHERE link=?"
+            : "UPDATE prefs SET lastFail=? WHERE link=?",
+          now,
+          link.id,
+        );
+      return { ok: !!accepted };
+    }
+    if (
+      p.op !== "claim" ||
+      p.push !== true ||
+      muted(read(link.code).monitor, now)
+    )
+      return {};
+    sync(read(link.code), now);
+    const rows = all(
+      "SELECT q.seq,n.send,n.topic FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND q.status='ready' AND n.live=1 AND n.expires>? ORDER BY q.seq LIMIT 5",
+      link.id,
+      link.code,
+      now,
+    ).filter((x) => link.topics.split(",").includes(x.topic));
+    if (!rows.length) return {};
+    const claim = randomUUID();
+    for (const r of rows)
+      run(
+        "UPDATE pushq SET status='claimed',claim=?,claimed=? WHERE link=? AND seq=?",
+        claim,
+        now,
+        link.id,
+        r.seq,
+      );
+    return { claim, text: "出逃计划\n" + rows.map((x) => x.send).join("\n") };
+  }
+  function tick() {
+    for (const { code } of all(
+      "SELECT code FROM trips WHERE json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
+    )) {
+      try {
+        sync(read(code));
+      } catch {
+        console.warn("一趟旅行的提醒暂时无法更新");
+      }
+    }
+    run(
+      "DELETE FROM notice_reads WHERE NOT EXISTS(SELECT 1 FROM notices n WHERE n.seq=notice_reads.seq AND n.live=1)",
+    );
+    run(
+      "DELETE FROM pushq WHERE NOT EXISTS(SELECT 1 FROM notices n WHERE n.seq=pushq.seq AND n.live=1)",
+    );
+    run(
+      "UPDATE prefs SET lastFail=? WHERE link IN(SELECT link FROM pushq WHERE status='claimed' AND claimed<?)",
+      Date.now(),
+      Date.now() - 120000,
+    );
+    run(
+      "UPDATE pushq SET status='unknown' WHERE status='claimed' AND claimed<?",
+      Date.now() - 120000,
+    );
+  }
+  return { sync, inbox, mark, update, unlink, incoming, relay, tick };
+}

@@ -1,3 +1,4 @@
+import { inboxUI, slip } from "./inbox.js";
 import { companion } from "./companion.js";
 import {
   describe,
@@ -90,6 +91,17 @@ function cache(x) {
   try {
     ls["trip" + session.code] = JSON.stringify({
       ...shared,
+      watches: shared.watches?.map(
+        ({
+          observations,
+          change,
+          candidates,
+          personal,
+          loginRequired,
+          notice,
+          ...w
+        }) => w,
+      ),
       privateNotes: [],
       drafts: [],
       links: [],
@@ -119,7 +131,7 @@ async function refresh(force = false) {
   try {
     let x = await request(
       "get",
-      !force && !offline && t ? { ifRev: t.rev } : {},
+      !force && !offline && t ? { ifRev: t.rev, inbox: t.inbox } : {},
     );
     if (x.unchanged) return;
     if (
@@ -128,7 +140,13 @@ async function refresh(force = false) {
       (!force && (dialog.open || busy))
     )
       return;
-    if (force || offline || x.rev !== t.rev) {
+    if (
+      force ||
+      offline ||
+      x.rev !== t.rev ||
+      x.inbox?.top !== t.inbox?.top ||
+      x.inbox?.count !== t.inbox?.count
+    ) {
       cache(x);
       render();
     }
@@ -271,7 +289,7 @@ function render() {
 
   $("header").innerHTML =
     `<div class="bar"><button class="brand" type="button" data-a="trips" aria-label="我的旅行"><b>${icon("send")}</b>出逃计划${icon("chevron-down")}</button><nav>${join(tabs, ([l, n], i) => tab(i, l, n))}</nav><div class="tools">${offline ? "<small>离线 · 可暂存</small>" : btn("ask", "问助手", "message-circle", "ask")}${btn("bill", "记一笔", "plus", "primary")}${btn("settings", "更多", "menu", "iconOnly")}</div></div>`;
-  const panel = `<div class="mast"><div class="line"><h1>${esc(t.title)}</h1>${t.demo ? '<small class="demo">示例</small>' : ""}<span class="fill"></span>${btn("invite", "邀请", "user-plus", "simple")}</div>
+  const panel = `<div class="mast"><div class="line"><h1>${esc(t.title)}</h1>${t.demo ? '<small class="demo">示例</small>' : ""}<span class="fill"></span>${offline ? "" : notices.bell(t)}${btn("invite", "邀请", "user-plus", "simple")}</div>
 <div class="line"><span>${t.start.replaceAll("-", ".")} — ${t.end.slice(5).replace("-", ".")}　·　${days(t)} 天</span><button class="crew" data-a="tab" data-id="2">${join(t.members.slice(0, 4), (m) => `<b>${esc(m.name[0])}</b>`)}<small>${t.members.length} 人</small></button></div></div>`;
   $("main").className =
     (agenda ? "workspace" : "sectionPage") + (showMap ? " showing" : "");
@@ -315,7 +333,7 @@ function render() {
 function forecast(date) {
   const w = t.weather,
     f = w?.forecast.find((x) => x.date === date);
-  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${f?.rain >= 50 ? `<p>可能下雨，户外安排可先保留。${btn("ask", "找室内备选", "umbrella", "link")}</p>` : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
+  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${!w.error && f?.rain >= (t.monitor?.rain ?? 50) ? `<p>可能下雨，户外安排可先保留。${btn("ask", "找室内备选", "umbrella", "link")}</p>` : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
 }
 function timeline() {
   const list = listToday(),
@@ -567,7 +585,23 @@ function dayImage(text) {
   );
   return canvas.toDataURL("image/png");
 }
+const notices = inboxUI({
+  get: () => t,
+  esc,
+  btn,
+  row,
+  grid,
+  field,
+  choice,
+  select,
+  modal,
+  mutate,
+  request,
+  act,
+  dialog,
+});
 async function act(a, id) {
+  if (await notices.run(a, id)) return;
   if (await kit.run(a, id)) return;
   if (await extra.run(a, id)) return;
   let x = t?.items.find((i) => i.id === id);
@@ -696,6 +730,7 @@ async function act(a, id) {
         btn("trips", "我的旅行", "folder", "wide") +
           btn("create", "新建旅行", "plus", "wide") +
           btn("profile", "我的出行需求", "sliders-horizontal", "wide") +
+          btn("inbox", "旅行提醒与监控", "bell", "wide") +
           btn("offlineSettings", "离线与本机偏好", "download", "wide") +
           cap(
             btn("accounts", "平台登录", "key-round", "wide") +
@@ -763,20 +798,11 @@ async function act(a, id) {
       placing = "";
       render();
       return;
-    case "chat":
-      modal(
-        "聊天连接",
-        `<p>QQ 私聊、已授权的 QQ 群或微信私聊均可绑定。群内先 @机器人，再发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程、集合点与已记录的报价，提交消费草稿和攻略链接。</p><p>/trip 查价　·　/trip 攻略 作品链接<br>攻略仅在队长检查链接并提交后读取。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
-          (t.gateway
-            ? field("pin", "10 分钟会话码", "", "text", "required") +
-              field("label", "备注，例如「重庆出游群」", "", "text", "required")
-            : "<p>尚未启用网关。可在部署机运行 npm run qq -- init，再按聊天接入文档完成扫码和授权。</p>"),
-        t.gateway ? "linkChat" : "",
-        "同意连接",
-      );
-      return;
     case "unlinkChat":
-      if (confirm("要取消这个会话的查询权限吗？")) await mutate(a, { id });
+      if (confirm("解除后，该会话将停止查询和提醒。确认解除？")) {
+        await mutate(a, { id });
+        await act("chat");
+      }
       return;
     case "draft": {
       const value = t.drafts.find((x) => x.id === id);
@@ -1033,7 +1059,8 @@ async function act(a, id) {
       modal(
         "天气提醒",
         field("city", "城市", t.weather?.city || t.city, "text", "required") +
-          "<p>把城市名发送给 Open-Meteo。服务运行时每小时左右更新，行程页标出降水概率达到 50% 的日期。不会自动改动主线。</p>",
+          "<p>把城市名发送给 Open-Meteo。服务运行时每小时左右更新，按提醒设置中的降水阈值标记行程。主线需自行确认修改。</p>" +
+          btn("remind", "设置提醒条件", "settings", "link"),
         "watch",
         "查询并持续更新",
       );
@@ -1544,6 +1571,7 @@ async function mutate(a, p) {
       showMap = false;
     }
     render();
+    if (a === "seen") return true;
     toast(
       a === "profile" && !t.profile?.zone && !t.meetChanged && leave(t.profile)
         ? "建议出门 " + leave(t.profile)
@@ -1632,6 +1660,7 @@ document.onsubmit = async (e) => {
     if (a === "bill") kit.collectBill(t, p);
     if (a === "task" && ["行李", "出门前"].includes(p.group))
       p.title = p.group + " · " + p.title;
+    if (await notices.submit(a, p)) return;
     if (await kit.submit(a, p)) return;
     if (await extra.submit(a, p, form)) return;
     if (a === "upload") {
@@ -1712,6 +1741,7 @@ document.onsubmit = async (e) => {
 };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 async function init() {
+  if (location.hash.startsWith("#slip=")) return slip(location.hash.slice(6));
   if (location.hash.startsWith("#day=")) {
     const share = location.hash.slice(5);
     const update = async () => {

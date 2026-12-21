@@ -262,7 +262,7 @@ export function companion({
     const counts = [...t.members].filter(
       (m) => t.roll?.[m.id]?.d === d && t.roll[m.id].meet === t.meet,
     );
-    return `<details class="tripDrawer" ${groups.length || (rain >= 50 && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => t.roll[m.id].state === "已到达").length + " 人" : ""}</summary>
+    return `<details class="tripDrawer" ${groups.length || (!t.weather?.error && rain >= (t.monitor?.rain ?? 50) && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => t.roll[m.id].state === "已到达").length + " 人" : ""}</summary>
   ${row(btn("mix", "拼一条路线", "layers", "soft") + btn("rollForm", "报个到", "users", "soft") + cap(btn("breakout", "新建分组", "plus", "link")))}
   ${counts.length ? join(counts, (m) => `<p>${esc(m.name)} · ${esc(t.roll[m.id].state)}　${esc(t.roll[m.id].detail)} <small>${new Date(t.roll[m.id].at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></p>`) : ""}
   ${join(
