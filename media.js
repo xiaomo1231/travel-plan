@@ -3,12 +3,44 @@ export async function transcribe(t, audio, base) {
   if (!key) throw Error("请配置语音密钥或兼容的聊天密钥");
   if (typeof audio !== "string" || !audio.startsWith("UklG"))
     throw Error("需要 WAV 音频");
+  return uploadAudio(t, base, Buffer.from(audio, "base64"), "wav");
+}
+
+// Called only with a short recording from the dedicated page reader, never with a remote URL.
+export async function transcribeClip(t, clip, base) {
+  if (
+    !Number.isInteger(clip?.from) ||
+    !Number.isInteger(clip?.to) ||
+    clip.from < 0 ||
+    clip.to <= clip.from ||
+    clip.to - clip.from > 92
+  )
+    throw Error("未取得有效音频区间");
+  const prefix = "data:audio/webm;base64,";
+  if (
+    typeof clip.data !== "string" ||
+    !clip.data.startsWith(prefix) ||
+    clip.data.length > 2400040
+  )
+    throw Error("音频片段不可用");
+  const bytes = Buffer.from(clip.data.slice(prefix.length), "base64");
+  if (
+    bytes.length < 1200 ||
+    bytes.length > 1800000 ||
+    bytes.readUInt32BE(0) !== 0x1a45dfa3
+  )
+    throw Error("音频片段不可用");
+  return uploadAudio(t, base, bytes, "webm");
+}
+async function uploadAudio(t, base, bytes, type) {
+  const key = t.voiceKey || t.key;
+  if (!key) throw Error("请先设置语音服务");
   const data = new FormData();
   data.append("model", t.voiceModel || "whisper-1");
   data.append(
     "file",
-    new Blob([Buffer.from(audio, "base64")], { type: "audio/wav" }),
-    "guide.wav",
+    new Blob([bytes], { type: "audio/" + type }),
+    "guide." + type,
   );
   const url =
     (t.voiceKey ? process.env.VOICE_BASE || base : base).replace(/\/$/, "") +

@@ -1,8 +1,16 @@
+import { weatherSummary, weatherWindows } from "./public/weather.js";
+import { activeStay } from "./public/stay.js";
 import { quoteState, movement, lodgingInputs } from "./public/quotes.js";
-import { meetFor, rolls, dueList, commitment } from "./public/field.js";
+import {
+  meetFor,
+  rolls,
+  dueList,
+  accessTime,
+  delaySummary,
+} from "./public/field.js";
 import { randomUUID } from "node:crypto";
 import { days } from "./public/core.js";
-import { plan, clock } from "./public/legs.js";
+import { plan, clock, leaveBy } from "./public/legs.js";
 
 const hour = 3600000;
 const types = ["weather", "journey", "price", "team"];
@@ -325,18 +333,26 @@ function collect(t, now, job, batch) {
           .filter(Boolean)
           .join("，");
       const options = (t.variants || []).filter((x) => x.d === d).length;
+      const byTime = rain ? weatherSummary(t, d, now) : "";
+      const wet = rain ? weatherWindows(t, d, now).affected : [];
       put(
         "weather:" + f.date,
         "weather",
         text,
         t.weather.place +
           " · " +
-          (options ? "当天已有 " + options + " 条备选" : "可提前准备室内备选"),
-        "day",
+          (byTime ||
+            (options
+              ? "当天已有 " + options + " 条备选"
+              : "可提前准备室内备选")),
+        "forecastDay",
         String(d),
         12 * hour,
         [rain, hot, t.weather.city].join("-"),
-        text + "，请留意当天安排。",
+        text +
+          (wet.length
+            ? "，有 " + wet.length + " 站可能受影响。"
+            : "，请留意当天安排。"),
       );
     }
   }
@@ -384,27 +400,92 @@ function collect(t, now, job, batch) {
       t.guideInbox[0].id,
     );
   const d = (Date.parse(here.date) - Date.parse(t.start)) / 86400000;
-  if (d >= 0 && d < days(t)) {
-    for (const r of dueList(t, d)) {
+  for (const index of [d, d + 1]) {
+    if (index < 0 || index >= days(t)) continue;
+    const localMinute = here.min - 1440 * (index - d);
+    for (const r of dueList(t, index)) {
       if (r.done) continue;
-      const { by, due, risk } = commitment(t, r);
-      const diff = due - here.min;
-      const late = here.min - (due + r.buffer);
-      if (diff > 30 || late > 30) continue;
+      const remaining =
+        +r.time.slice(0, 2) * 60 + Number(r.time.slice(-2)) - localMinute;
+      if (remaining < -30 || remaining > r.buffer + 1440) continue;
+      const v = accessTime(t, r);
+      const suffix = [r.title, r.place, v.risk].filter(Boolean).join(" · ");
+      const stamp = [r.updated, v.leave, v.due].join("/");
+      const leaveIn = v.leave == null ? Infinity : v.leave - localMinute;
+      if (!v.arrived && leaveIn <= 30 && localMinute < v.due) {
+        const crossed = v.leave < 0;
+        const when = clock(v.leave).slice(-5);
+        const title =
+          r.kind +
+          " · " +
+          (leaveIn < 0 ? "已过建议出发时间" : when + " 前出发");
+        put(
+          "toBooking:" + r.id,
+          "journey",
+          title,
+          [r.date, v.hint, v.by + " 前到场", suffix].join(" · "),
+          "booking",
+          r.id,
+          (v.due - localMinute) * 60000,
+          stamp,
+          r.date +
+            " " +
+            r.kind +
+            " · " +
+            (crossed ? "前一天 " : "") +
+            when +
+            " 前出发，" +
+            v.by +
+            " 前到场，请复核路程。",
+        );
+        continue;
+      }
+      if (v.due - localMinute > 30) continue;
       const title =
-        r.kind + " · " + (late > 0 ? "请确认是否完成" : by + " 前到场");
+        r.kind + " · " + (remaining < 0 ? "请确认是否完成" : v.by + " 前到场");
       put(
         "reserve:" + r.id,
         "journey",
         title,
-        [r.title, r.place, risk].filter(Boolean).join(" · "),
+        r.date + " · " + suffix,
         "booking",
         r.id,
-        (31 - late) * 60000,
-        String(r.updated),
-        r.kind + "安排，请在 " + by + " 前到场。请查看随身夹。",
+        (remaining + 31) * 60000,
+        stamp,
+        r.date +
+          " " +
+          r.kind +
+          (remaining < 0
+            ? "，请确认是否完成。"
+            : "，请在 " + v.by + " 前到场。请查看随身夹。"),
       );
     }
+  }
+  if (d >= 0 && d < days(t)) {
+    const delay = delaySummary(t, d);
+    if (
+      delay.count &&
+      now -
+        Math.max(
+          ...Object.values(rolls(t, d))
+            .filter((x) => x.state === "可能迟到" || x.state === "已出发")
+            .map((x) => x.at),
+        ) <
+        3 * hour
+    )
+      put(
+        "delay:" + d,
+        "journey",
+        delay.count + " 人可能迟到",
+        delay.latest
+          ? "预计最晚 " + delay.latest + " 到，核对集合和预约。"
+          : "请确认集合时间与后续安排。",
+        "gather",
+        String(d),
+        3 * hour,
+        meetFor(t, d).key + "-" + delay.count,
+        "集合进度有变化，请查看小队报到。",
+      );
   }
   if (cfg?.lead && d >= 0 && d < days(t)) {
     const meeting = meetFor(t, d);
@@ -436,19 +517,35 @@ function collect(t, now, job, batch) {
       next = route.items.find((x) => !x.done);
     if (next) {
       const inbound = route.legs.find((l) => l.b.id === next.id)?.choice;
-      const target =
-        inbound?.latest ??
-        +next.time.slice(0, 2) * 60 + Number(next.time.slice(-2));
+      const stay = route.items[0] === next ? activeStay(t, d)?.out : null;
+      const target = inbound?.latest ?? stay?.leave ?? leaveBy(t, next);
       const diff = target - here.min;
-      if (diff >= 0 && diff <= cfg.lead) {
-        const title = (inbound ? "建议出发 " : "下一站 ") + clock(target);
+      if (
+        diff >= 0 &&
+        diff <= cfg.lead &&
+        !entries.some(
+          (x) =>
+            x.action === "booking" &&
+            t.reservations?.find((r) => r.id === x.ref)?.stop === next.id,
+        )
+      ) {
+        const title =
+          (stay?.leave != null
+            ? "从住处出发 "
+            : inbound
+              ? "建议出发 "
+              : "下一站 ") + clock(target);
         put(
           "next:" + next.id,
           "journey",
           title,
           next.title +
             " · " +
-            (inbound ? "按已有路线估算" : "按计划开始时间提醒"),
+            (stay?.leave != null
+              ? "按计划住处估算，请复核交通"
+              : inbound
+                ? "按已有路线估算"
+                : "按计划开始时间提醒"),
           "day",
           String(d),
           (diff + 1) * 60000,
@@ -494,7 +591,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     const latest = collect(t, now, job(t), batches(t));
     const map = new Map(latest.map((x) => [x.key, x]));
     for (const row of all(
-      "SELECT seq,tag,stamp,expires,detail,title,ref,send FROM notices WHERE code=? AND live=1",
+      "SELECT seq,tag,stamp,expires,detail,title,ref,send,action FROM notices WHERE code=? AND live=1",
       t.code,
     )) {
       const x = map.get(row.tag);
@@ -504,17 +601,19 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
         if (
           x.title !== row.title ||
           x.detail !== row.detail ||
+          x.action !== row.action ||
           x.ref !== row.ref ||
           x.send !== row.send ||
           Math.abs(row.expires - x.expires) > 1800000
         )
           run(
-            "UPDATE notices SET title=?,detail=?,send=?,expires=?,ref=? WHERE seq=?",
+            "UPDATE notices SET title=?,detail=?,send=?,expires=?,ref=?,action=? WHERE seq=?",
             x.title,
             x.detail,
             x.send,
             x.expires,
             x.ref,
+            x.action,
             row.seq,
           );
         map.delete(row.tag);
@@ -724,7 +823,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
+      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
     )) {
       try {
         sync(read(code));

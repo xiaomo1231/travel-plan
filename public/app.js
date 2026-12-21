@@ -1,17 +1,14 @@
+import { weatherPanel, exposures } from "./weather.js";
 import { dailyBrief } from "./brief.js";
 import { sharing } from "./access.js";
 import { workshop } from "./studio.js";
-import { quoteState, lodgingInputs } from "./quotes.js";
+import { stayUI, stayStrip } from "./stay-ui.js";
+import { quoteState } from "./quotes.js";
 import { onRoad } from "./onroad.js";
 import { meetFor, tripClock } from "./field.js";
 import { inboxUI, slip } from "./inbox.js";
 import { companion } from "./companion.js";
-import {
-  describe,
-  rankLodging,
-  rhythmFields,
-  paceTemplates,
-} from "./rhythm.js";
+import { describe, rhythmFields, paceTemplates } from "./rhythm.js";
 import { bagResult } from "./bags.js";
 import { extras } from "./extras.js";
 import { plan, clock, names } from "./legs.js";
@@ -439,7 +436,11 @@ function render() {
         $("#map"),
         t,
         list,
-        (id) => act("stop", id),
+        (id) =>
+          (id === "stayBase"
+            ? act("stayToday", t.stayId)
+            : act("stop", id)
+          ).catch(error),
         async (loc) => {
           if (!placing) return;
           const id = placing;
@@ -467,7 +468,7 @@ function render() {
 function forecast(date) {
   const w = t.weather,
     f = w?.forecast.find((x) => x.date === date);
-  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${!w.error && f?.rain >= (t.monitor?.rain ?? 50) ? `<p>可能下雨，户外安排可先保留。${btn("ask", "找室内备选", "umbrella", "link")}</p>` : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
+  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${f ? weatherPanel(t, d, esc, btn) : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
 }
 function timeline() {
   const list = listToday(),
@@ -477,7 +478,7 @@ function timeline() {
     found = list.filter((x) => x.done).length;
   return `<div class="days">${join(Array.from({ length: days(t) }), (_, i) => `<button data-a="day" data-id="${i}" class="${i === d ? "chosen" : ""}"><b>第 ${i + 1} 天</b><small>${day(t, i).slice(5).replace("-", "/")} 周${"日一二三四五六"[new Date(day(t, i)).getUTCDay()]}</small></button>`)}</div>
 <div class="daily"><div class="line"><b>${list.length} 站　<small>已完成 ${found}</small></b><span class="fill"></span>${btn("gather", "集合", "users", "simple")}${btn("shareDay", "复制当天行程", "copy", "iconOnly")}${cap(btn("history", "历史版本", "history", "iconOnly"))}${btn("tab", "规划路线", "route", "simple", 1)}</div>
-${extra.summary(t, d)}${kit.schedule(t, d)}<div id="fieldReports">${kit.reports(t, d)}</div>${t.weather ? forecast(current) : ""}
+${stayStrip(t, d, btn)}${extra.summary(t, d)}${kit.schedule(t, d)}<div id="fieldReports">${kit.reports(t, d)}</div>${t.weather ? forecast(current) : ""}
 ${
   join(
     list,
@@ -490,13 +491,23 @@ ${
 }
 ${cap(btn("edit", "添加安排", "plus", "wide"))}</div>`;
 }
-function lodging() {
-  const offers = rankLodging(t),
-    excluded = lodgingInputs(t).filter((x) => x.stale);
-  const cheapest = offers.slice().sort((a, b) => a.total - b.total)[0];
-  const limit = t.rhythm?.roundTrip;
-  return `<details data-fold="lodging" open><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>${limit ? "优先每天往返不超过 " + limit + " 分钟的住处。" : ""}总价含全队房费和每天往返交通，按同一币种估算。</p>${cap(btn("lodging", "添加报价", "plus", "soft") + btn("traffic", "通勤要求", "sliders-horizontal", "link"))}${join(excluded, (x) => `<p class="warn">${esc(x.title)} · ${esc(x.stale)}，已暂停排名${cap(btn("dropOffer", "移除", "", "link", x.id))}</p>`)}${join(offers, (x, i) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.nightlyCents != null ? x.rooms + " 间或套 · 合计 " + money(x.nightlyCents) : x.rooms + " 间 × " + money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)}</p><p class="${x.over ? "warn" : ""}">每天往返 ${x.minutes} 分钟${x.over ? "，超出 " + x.over + " 分钟" : limit ? "，符合偏好" : ""}</p><small>${x === cheapest ? "全队总价最低" : "比最低价多 " + money((x.total - cheapest.total) * 100) + " · 每天" + (x.minutes === cheapest.minutes ? "通勤相同" : (x.minutes < cheapest.minutes ? "少走 " : "多走 ") + Math.abs(cheapest.minutes - x.minutes) + " 分钟")}</small>${x.watch ? `<p>${esc(x.source)} · ${new Date(x.quoteAt).toLocaleString()} · 每间全程 ${money(x.quoteTotal * 100)}<br>${esc(x.detail)}</p>` : ""}<p>${esc(x.note)}${cap(btn("dropOffer", "移除", "", "link", x.id))}</p></div>`)}</details>`;
-}
+const stays = stayUI({
+  get: () => ({ t, d, offline }),
+  btn,
+  icon,
+  esc,
+  money,
+  grid,
+  join,
+  field,
+  cap,
+  modal,
+  row,
+  dialog,
+  mutate,
+  request,
+  refresh,
+});
 const bench = workshop({
   get: () => ({ t }),
   esc,
@@ -514,7 +525,7 @@ const bench = workshop({
   request,
   act,
   render,
-  lodging,
+  lodging: stays.lodging,
   art,
   name,
 });
@@ -566,6 +577,7 @@ function stopForm(x = {}) {
       ) + field("time", "开始时间", x.time || "12:00", "time", "required"),
     ) +
     field("title", "地点或活动", x.title, "text", "required") +
+    select("exposure", "天气对这站的影响", exposures, x.exposure || "未标注") +
     field(
       "stay",
       "预计停留（分钟）",
@@ -748,6 +760,7 @@ const shareControls = sharing({
 });
 async function act(a, id) {
   if (await shareControls(a, id)) return;
+  if (await stays.run(a, id)) return;
   if (await bench.run(a, id)) return;
   if (await road.run(a, id)) return;
   if (await notices.run(a, id)) return;
@@ -1243,16 +1256,9 @@ async function act(a, id) {
               Math.ceil(t.size / w.adults),
               "number",
               "required min=1 max=100",
-            ) +
-              field("minutes", "每天往返分钟", "", "number", "required min=0") +
-              field(
-                "commute",
-                "每人每天往返费用",
-                "",
-                "number",
-                "required min=0 step=0.01",
-              ),
+            ),
           ) +
+          stays.manual() +
           area("note", "房型、周边与通勤说明", w.match),
         "lodging",
         "加入比价",
@@ -1270,23 +1276,9 @@ async function act(a, id) {
               "",
               "number",
               'min="0" step=".01" required',
-            ) +
-              field("rooms", "房间或套数", 1, "number", 'min="1" required') +
-              field(
-                "commute",
-                "每人每天往返费用",
-                0,
-                "number",
-                'min="0" step=".01" required',
-              ) +
-              field(
-                "minutes",
-                "每日往返分钟",
-                "",
-                "number",
-                'min="0" required',
-              ),
+            ) + field("rooms", "房间或套数", 1, "number", 'min="1" required'),
           ) +
+          stays.manual() +
           area("note", "房型、分房、评分、周边与查询日期"),
         "lodging",
       );
@@ -1799,7 +1791,7 @@ async function mutate(a, p) {
       bench.select(1);
       page = 1;
     }
-    if (a === "lodging") {
+    if (a === "lodging" || a === "roomQuote") {
       page = 1;
       bench.select(2);
     }

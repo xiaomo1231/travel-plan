@@ -1,6 +1,15 @@
+import { weatherSummary } from "./weather.js";
+import { activeStay, stayLine } from "./stay.js";
 import { day, days } from "./core.js";
 import { plan, names, clock } from "./legs.js";
-import { meetFor, rolls, tripClock, dueList, commitment } from "./field.js";
+import {
+  meetFor,
+  rolls,
+  tripClock,
+  dueList,
+  accessTime,
+  delaySummary,
+} from "./field.js";
 
 // Only shared, structured fields. Free-form reservation, member and expense notes stay out.
 export function dailyBrief(t, d, now = Date.now()) {
@@ -31,6 +40,8 @@ export function dailyBrief(t, d, now = Date.now()) {
         [m.time, m.place].filter(Boolean).join(" ") +
         (count ? " · 已到 " + count + " 人" : ""),
     );
+  const stay = activeStay(t, d);
+  if (stay?.out && next === v.items[0]) lines.push(stayLine(stay.out));
   if (next) {
     lines.push("下一站　" + next.time + " " + next.title);
     const inbound = v.legs.find((x) => x.b === next);
@@ -52,6 +63,7 @@ export function dailyBrief(t, d, now = Date.now()) {
       else lines.push("上一站到这里的路程待核实");
     }
   } else lines.push(v.items.length ? "当天已全部打卡" : "当天还没有安排");
+  if (stay?.back) lines.push(stayLine(stay.back));
   const f =
     t.weather &&
     !t.weather.error &&
@@ -65,12 +77,27 @@ export function dailyBrief(t, d, now = Date.now()) {
         "%" +
         (f.high != null ? "，最高 " + f.high + "°C" : ""),
     );
+  if (f?.rain >= (t.monitor?.rain ?? 50)) {
+    const detail = weatherSummary(t, d, now);
+    if (detail) lines.push("按停留时间　" + detail);
+  }
+  const delay = delaySummary(t, d);
+  if (delay.count) lines.push(delay.summary);
   const bookings = dueList(t, d).filter((r) => !r.done);
   if (bookings.length)
     lines.push(
       "到场提醒　" +
         bookings
-          .map((x) => x.kind + " " + commitment(t, x).by + " 前")
+          .map((x) => {
+            const v = accessTime(t, x);
+            return (
+              x.kind +
+              " " +
+              (v.hint && !v.arrived ? v.hint + "，" : "") +
+              v.by +
+              " 前"
+            );
+          })
           .join("、"),
     );
   for (const g of t.groups || [])

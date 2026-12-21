@@ -462,3 +462,200 @@ dialog:has(.routeSheet) {
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+.stayOffer,
+.staySheet section {
+  border-top: 1px solid var(--line);
+  padding-block: 18px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.stayOffer > div:first-child,
+.stayHead,
+.stayKey,
+.stayLeg,
+.stayStrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.stayOffer > div:first-child,
+.stayKey {
+  flex-wrap: wrap;
+}
+.stayOffer b,
+.stayHead b {
+  font-size: 17px;
+}
+.stayOffer b svg {
+  vertical-align: middle;
+  margin-right: 6px;
+  color: var(--pine);
+}
+.stayOffer strong,
+.stayHead span {
+  color: #246052;
+  white-space: nowrap;
+}
+.stayOffer strong {
+  font: 700 21px/1.35 system-ui;
+}
+.stayKey {
+  margin: 14px 0 8px;
+  color: var(--muted);
+  justify-content: flex-start;
+  font-size: 13px;
+  gap: 14px;
+}
+.stayKey .link {
+  margin-inline-start: auto;
+}
+.stayKey span:before {
+  content: "";
+  display: inline-block;
+  background: #377568;
+  width: 13px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 6px;
+}
+.stayKey span + span:before,
+.stayScale i + i {
+  background: #cd6240;
+}
+.stayScale {
+  display: flex;
+  height: 8px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: #eeeae2;
+  margin: 12px 0 6px;
+}
+.stayScale i {
+  background: #377568;
+}
+.staySheet p,
+.stayLeg p {
+  margin: 4px 0;
+}
+.stayLeg {
+  padding: 13px 0 8px;
+}
+.stayLeg + .stayLeg {
+  border-top: 1px dashed var(--line);
+}
+.stayLeg .iconOnly {
+  background: #edf4ee;
+  color: #246052;
+  flex: none;
+  min-width: 44px;
+  min-height: 44px;
+}
+.stayStrip {
+  background: #edf4ee;
+  border-radius: 10px;
+  margin: 10px 0 14px;
+  padding: 3px 9px;
+  gap: 4px;
+}
+.stayStrip .link,
+.stayStrip .simple {
+  color: #235647;
+  font-size: 14px;
+  min-height: 44px;
+  text-align: left;
+  padding: 6px 4px;
+  white-space: normal;
+}
+.stayStrip .simple {
+  flex: none;
+}
+.stayHint {
+  color: #235647;
+  font-size: 14px;
+}
+#stayMatches .wide {
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+}
+.stayPage button:focus-visible,
+.stayStrip button:focus-visible,
+.staySheet button:focus-visible {
+  outline: 3px solid #246052;
+  outline-offset: 3px;
+}
+@media (max-width: 650px) {
+  .stayOffer button,
+  .stayKey button,
+  .staySheet button {
+    min-height: 44px;
+  }
+  .stayOffer strong {
+    font-size: 18px;
+  }
+  .stayStrip .simple svg {
+    display: none;
+  }
+  .stayLeg small {
+    display: block;
+  }
+}
+.delayNotice {
+  padding: 13px 16px;
+  background: #fff4eb;
+  color: #66301c;
+  border-radius: 10px;
+  margin: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.delayNotice p {
+  margin: 4px 0;
+}
+.delayNotice .link {
+  color: #82301e;
+}
+.delayNotice button {
+  min-height: 44px;
+}
+.hourlyStops {
+  border: 0;
+  padding: 8px 0;
+  margin: 0;
+  color: var(--ink);
+  background: none;
+}
+.hourlyStops summary {
+  font-size: 14px;
+  color: #28584c;
+  padding: 8px 0;
+}
+.hourlyStops > div {
+  display: grid;
+  grid-template-columns: 3.5em minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.hourlyStops small {
+  display: block;
+  color: #565f59;
+  line-height: 1.6;
+}
+.hourlyStops .soft {
+  margin-top: 12px;
+  min-height: 44px;
+}
+.pin.stayPin {
+  background: #235647;
+  border-radius: 8px;
+  color: white;
+  font-size: 14px;
+}
+.pin.stayPin:focus-visible {
+  outline: 3px solid #21292a;
+  outline-offset: 2px;
+}

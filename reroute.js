@@ -1,11 +1,6 @@
 import { day, days } from "./public/core.js";
-import { dayList, plan } from "./public/legs.js";
-import {
-  meetFor,
-  dueList,
-  tripClock,
-  bookingWarnings,
-} from "./public/field.js";
+import { dayList } from "./public/legs.js";
+import { meetFor, dueList, tripClock, variantReview } from "./public/field.js";
 
 export function remaining(t, p) {
   const d = Number(p.d);
@@ -60,7 +55,12 @@ export function normalizeOptions(t, part, options, make) {
       const existing = open.filter((y) => y.title === x.title.trim());
       stops.push(
         make(
-          { ...x, d, loc: existing.length === 1 ? existing[0].loc : null },
+          {
+            ...x,
+            d,
+            exposure: existing.length === 1 ? existing[0].exposure : x.exposure,
+            loc: existing.length === 1 ? existing[0].loc : null,
+          },
           t,
         ),
       );
@@ -79,22 +79,12 @@ export function normalizeOptions(t, part, options, make) {
       out.some((x) => signature(x.stops) === signature(stops))
     )
       continue;
-    const route = plan(
-      {
-        ...t,
-        items: [...t.items.filter((x) => x.done && x.d === d), ...stops],
-      },
-      d,
-    );
+    const route = variantReview(t, d, stops);
     const issues = [
       ...route.warnings,
-      ...bookingWarnings(t, d, stops),
       ...stops
         .filter((x) => x.time < earliest)
         .map((x) => x.title + " 计划时间已过，请先确认"),
-      ...route.legs
-        .filter((x) => x.late)
-        .map((x) => x.b.title + " 可能晚 " + x.late + " 分钟"),
     ];
     out.push({
       title: String(v.name || "临时备选").slice(0, 60),
@@ -105,7 +95,7 @@ export function normalizeOptions(t, part, options, make) {
         .map((x) => x.title),
       warnings: [...new Set(issues)],
       minutes: route.minutes,
-      missing: route.legs.filter((l) => !l.choice).length,
+      missing: route.missing,
     });
   }
   if (!out.length)

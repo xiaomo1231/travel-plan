@@ -1,6 +1,8 @@
+import { weatherSummary, timely } from "./public/weather.js";
+import { activeStay, stayLine } from "./public/stay.js";
 import { dailyBrief } from "./public/brief.js";
 import { compareQuotes, quoteState } from "./public/quotes.js";
-import { sourceLink } from "./browser.js";
+import { linksFrom, guideProgress } from "./guide-queue.js";
 import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
@@ -9,10 +11,11 @@ import {
   tripClock,
   rolls,
   dueList,
-  commitment,
+  accessTime,
+  delaySummary,
 } from "./public/field.js";
 import { day, days } from "./public/core.js";
-export function makeBridge(db, read, save, monitor) {
+export function makeBridge(db, read, save, monitor, guides) {
   const tickets = new Map();
   const scans = new Map();
   let origin = "";
@@ -141,31 +144,37 @@ export function makeBridge(db, read, save, monitor) {
       }
       const t = read(link.code);
       if (q === "绑定") return "已绑定 " + t.title;
+      if (q === "攻略进度")
+        return guideProgress(t, link.id, guides?.summary(t.code) || []);
       if (/^攻略(?:\s|$)/.test(q)) {
-        let source, url;
+        let entries;
         try {
-          const item = sourceLink(q.slice(2), "guide");
-          source = item.source;
-          const u = new URL(item.credit);
-          const part = new URL(item.safe).searchParams.get("p");
-          if (source === "B站" && /^[1-9]\d{0,3}$/.test(part))
-            u.searchParams.set("p", part);
-          url = u.href;
+          entries = linksFrom(q.slice(2));
         } catch {
-          return "请发送 /trip 攻略 加上大众点评门店、笔记或抖音、小红书、B 站作品链接。";
+          return "请发送 /trip 攻略 加 1 至 6 条大众点评、抖音、小红书或 B 站分享链接。";
         }
         const inbox = (t.guideInbox ??= []);
-        if (inbox.some((x) => x.url === url))
-          return "这条攻略已经在队长的待处理列表里。";
-        if (inbox.length >= 20) return "请队长先处理待提取的攻略。";
-        inbox.unshift({
-          id: randomBytes(12).toString("hex"),
-          kind,
-          source,
-          url,
-        });
+        const fresh = entries.filter(
+          (x) => !inbox.some((y) => y.url === x.link),
+        );
+        if (!fresh.length) return "这些攻略已经在队长的待处理列表里。";
+        if (inbox.length + fresh.length > 20)
+          return "请队长先处理待提取的攻略，收件箱最多放 20 条。";
+        inbox.unshift(
+          ...fresh.map((x) => ({
+            id: randomBytes(12).toString("hex"),
+            kind,
+            receipt: link.id,
+            source: x.source,
+            url: x.link,
+          })),
+        );
         save(t);
-        return "已送交队长。进入「链接与视频攻略」确认链接后再读取。";
+        return (
+          "已送交队长 " +
+          fresh.length +
+          " 条攻略。确认后再读取，发 /trip 攻略进度 可查本会话处理情况。"
+        );
       }
       if (/^(方案|投票|规划进度)$/.test(q)) {
         if (!t.round) return "还没有发起候选投票。";
@@ -241,6 +250,19 @@ export function makeBridge(db, read, save, monitor) {
       const number = q.includes("明天")
         ? local.index + 1
         : Number(q.match(/\d+/)?.[0] || on + 1) - 1;
+      if (/^(住宿|回住处|回酒店|酒店通勤)/.test(q)) {
+        if (!Number.isInteger(number) || number < 0 || number >= days(t))
+          return "请核对行程天数";
+        const stay = activeStay(t, number);
+        if (!stay) return "请队长在住宿比价里标记并选定计划住处。";
+        return [
+          day(t, number),
+          ...stay.edges.map(stayLine),
+          stay.edges.length
+            ? "请在旅行页核对入口与实时班次。"
+            : "当天没有首末站，暂时算不了通勤。",
+        ].join("\n");
+      }
       if (/^(简报|早报|晚报|今天安排|明天安排|明天行程)/.test(q))
         return dailyBrief(t, number);
       if (/^备选/.test(q)) {
@@ -270,15 +292,18 @@ export function makeBridge(db, read, save, monitor) {
         return (
           dueList(t, number)
             .filter((x) => !x.done)
-            .map(
-              (x) =>
+            .map((x) => {
+              const v = accessTime(t, x);
+              return (
                 x.kind +
                 " · " +
                 x.time +
                 "，" +
-                commitment(t, x).by +
-                " 前到场，请在网页核对详情。",
-            )
+                (v.hint && !v.arrived ? v.hint + "，" : "") +
+                v.by +
+                " 前到场，请在网页核对详情。"
+              );
+            })
             .join("\n")
             .slice(0, 900) || "当天没有待办的预约。"
         );
@@ -304,7 +329,8 @@ export function makeBridge(db, read, save, monitor) {
               .join("\n")
               .slice(0, 1300) || "当天没有分组安排。"
           );
-        const w = t.weather?.forecast?.find((x) => x.date === day(t, d));
+        const w =
+          timely(t) && t.weather.forecast?.find((x) => x.date === day(t, d));
         const reports = (t.conditions || []).filter(
           (x) =>
             x.until > Date.now() &&
@@ -324,6 +350,11 @@ export function makeBridge(db, read, save, monitor) {
                 (w.rain ?? "待查") +
                 "%"
               : "",
+            w
+              ? weatherSummary(t, d)
+              : t.weather
+                ? "预报待更新，请在旅行页复核。"
+                : "",
             ...reports.map(
               (x) => x.title + " · 队友报告" + x.state + "（一小时内）",
             ),
@@ -345,6 +376,7 @@ export function makeBridge(db, read, save, monitor) {
             (m.place || "待定"),
           day(t, number) + " " + m.time,
           "已报到 " + arrived + "/" + t.members.length + " 人",
+          delaySummary(t, number).summary,
           first && bagResult(t, first)?.title,
         ]
           .filter(Boolean)
@@ -366,15 +398,18 @@ export function makeBridge(db, read, save, monitor) {
         const d = number;
         const v = plan(t, d);
         if (!v.items.length) return "当天暂无安排。";
+        const hotel = activeStay(t, d);
         const longest = v.legs
           .filter((l) => l.choice)
           .sort((a, b) => b.choice.minutes - a.choice.minutes)[0];
         return [
           day(t, d) +
-            " · 已排路程 " +
-            v.minutes +
+            (hotel ? " · 含住处已知路程 " : " · 已排路程 ") +
+            (hotel?.combined ?? v.minutes) +
             " 分钟" +
-            (v.legs.some((l) => !l.choice) ? "，部分路段待查" : ""),
+            (hotel?.missing || v.legs.some((l) => !l.choice)
+              ? "，部分路段待查"
+              : ""),
           longest &&
             "最长一段 " +
               longest.a.title +
@@ -396,6 +431,10 @@ export function makeBridge(db, read, save, monitor) {
         const legs = plan(t, next.d).legs;
         const l = legs.find((x) => x.b.id === next.id),
           c = l?.choice;
+        if (!l) {
+          const e = activeStay(t, next.d)?.out;
+          if (e) return stayLine(e) + "，请核对当天交通。";
+        }
         if (!c) return "这段还没有核实的路线，请先查看地图。";
         return [
           l.a.title + " → " + l.b.title,
@@ -446,7 +485,7 @@ export function makeBridge(db, read, save, monitor) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 方案 · /trip 比价 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

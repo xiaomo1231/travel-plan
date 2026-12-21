@@ -2,7 +2,7 @@ import { day, days, settle, billParts, balances, leave } from "./core.js";
 import { expense } from "./expenses.js";
 import { rooms } from "./rooms.js";
 import { plan, clock, mins } from "./legs.js";
-import { bookingWarnings, meetFor, tripClock, rolls } from "./field.js";
+import { variantReview, meetFor, tripClock, rolls } from "./field.js";
 import { coords } from "./map.js";
 
 const allDates = (t) => Array.from({ length: days(t) }, (_, i) => day(t, i));
@@ -278,10 +278,10 @@ export function companion({
   ${row((g.picks[t.me] != null ? btn("pickGroup", "退出分组", "", "link", g.id + "-exit") : "") + cap(btn("endGroup", "结束分组", "", "link", g.id)))}</section>`,
   )}
   ${join(variants, (v) => {
-    const route = plan({ ...t, items: v.items }, d);
+    const route = variantReview(t, d, v.items);
     return `<section class="entry"><b>${esc(v.title)}</b> <small>${name(v.by)} 提出</small>
     ${join(v.items, (x) => `<p>${x.time}　${esc(x.title)} ${x.cost ? money(x.cost * 100) + "/人" : ""}</p>`)}
-    <small>已知交通 ${route.minutes} 分钟${route.unknown ? " · 有路段待查" : ""}　${esc(route.warnings.join(" · "))}</small>
+    <small>已知交通 ${route.minutes} 分钟${t.stayId ? " · 含计划住处" : ""}　${esc(route.warnings.join(" · "))}</small>
     ${row(btn("support", "赞同 " + v.votes.length, "thumbs-up", v.votes.includes(t.me) ? "soft" : "link", v.id) + cap(btn("useVariant", "换到当天主线", "", "primary", v.id)) + (v.by === t.me || t.captain ? btn("removeVariant", "移除", "", "link", v.id) : ""))}</section>`;
   })}
   </details>`;
@@ -348,6 +348,7 @@ export function companion({
     guide: x.guide || "",
     time,
     stay: x.stay ?? 45,
+    exposure: x.exposure,
     loc: x.loc || null,
   });
   function buildRoute(t, d, p) {
@@ -370,28 +371,18 @@ export function companion({
     if (t.items.some((x) => x.d === d && x.done && x.time >= stops[0].time))
       throw Error("请选择最后一处已打卡地点之后的时间");
     preview = { code: t.code, d, stops, title: p.title };
-    const v = plan(
-      {
-        ...t,
-        items: [
-          ...t.items.filter((x) => x.done && x.d === d),
-          ...stops.map((x, i) => ({ ...x, d, id: "preview" + i })),
-        ],
-      },
-      d,
-    );
+    const v = variantReview(t, d, stops);
     modal(
       "核对当天安排",
-      join(
-        bookingWarnings(t, d, stops),
-        (s) => '<p class="warn">' + esc(s) + "</p>",
-      ) +
+      join(v.warnings, (s) => '<p class="warn">' + esc(s) + "</p>") +
         join(v.items, (x, i) => {
           const leg = v.legs[i];
           return `<div class="entry"><b>${x.time}　${esc(x.title)}</b> ${x.done ? "已完成" : ""}<p>${esc(x.note)}</p>${leg ? `<small>${leg.choice ? leg.choice.minutes + " 分钟" + (leg.late ? " · 可能迟到 " + leg.late + " 分钟" : "") : "交通待查"}</small>` : ""}</div>`;
         }) +
         "<p>" +
-        esc(v.warnings.join(" · ")) +
+        "全天已知路程 " +
+        v.minutes +
+        " 分钟" +
         "</p>" +
         btn("reviseRoute", "继续调整", "edit", "soft"),
       "postRoute",
@@ -485,16 +476,17 @@ export function companion({
             "每人每日往返费用",
             dining?.commute ?? "",
             "number",
-            'min="0" step="0.01" required',
+            'min="0" step="0.01"',
           ) +
             field(
               "minutes",
               "每日往返分钟",
               dining?.minutes ?? "",
               "number",
-              'min="0" max="1440" required',
+              'min="0" max="1440"',
             ),
         ) +
+        "<small>不清楚通勤时可以两项都不填，加入比价后再算路。</small>" +
         area("note", "报价日期、门店和其他限制", dining?.note || ""),
       "roomPreview",
       "算算怎么住",
@@ -688,12 +680,18 @@ export function companion({
         ) +
         field(
           "detail",
-          "发给全队的备注，如出口或预计到达时间",
+          "发给全队的备注，如出口或接头提示",
           s?.d === d ? s.detail : "",
           "text",
           'maxlength="100"',
         ) +
-        "<small>只分享本次填写的内容，不公开个人出发地与私人需求。</small>",
+        field(
+          "eta",
+          "预计到达 · 当天当地时间（已出发或迟到时可填）",
+          s?.eta || "",
+          "time",
+        ) +
+        "<small>预计时间对小队可见，简报会显示迟到人数和最晚预计时间。不公开个人出发地与私人需求。</small>",
       "roll",
       "更新报到",
     );
@@ -889,7 +887,7 @@ export function companion({
       "保存选中的位置",
     );
   }
-  function shift(t, d) {
+  function shift(t, d, eta) {
     const v = plan(t, d);
     const remain = v.items.filter((x) => !x.done);
     if (!remain.length) throw Error("当天已全部打卡");
@@ -899,7 +897,9 @@ export function companion({
         field(
           "time",
           "下一站「" + esc(remain[0].title) + "」最早几点开始",
-          remain[0].time,
+          /^\d\d:\d\d$/.test(eta) && eta > remain[0].time
+            ? eta
+            : remain[0].time,
           "time",
           "required",
         ) +
@@ -1060,7 +1060,7 @@ export function companion({
     },
     async useVariant(t, d, id) {
       const option = t.variants.find((x) => x.id === id);
-      const warn = bookingWarnings(t, option.d, option.items);
+      const warn = variantReview(t, option.d, option.items).warnings;
       if (
         !confirm(
           [
@@ -1288,6 +1288,8 @@ export function companion({
         return true;
       }
       if (a === "roomPreview") {
+        if ((p.minutes === "") !== (p.commute === ""))
+          throw Error("往返时间与费用请同时填写或同时留空");
         const options = rooms(t, p);
         dining = { ...p, code: t.code };
         modal(
@@ -1295,7 +1297,7 @@ export function companion({
           join(
             options,
             (o, i) =>
-              `<section class="entry"><b>${o.type} · ${o.units} 间或套</b><p>${o.detail}</p><p>每晚合计 ${money(o.nightly)} · ${days(t) - 1} 晚房费 ${money(o.nightly * (days(t) - 1))}</p><p>含全队每日往返约 ${money(o.nightly * (days(t) - 1) + Math.round(+p.commute * 100) * days(t) * t.size)}</p>${btn("quoteLayout", "加入住宿比价", "plus", "soft", i)}</section>`,
+              `<section class="entry"><b>${o.type} · ${o.units} 间或套</b><p>${o.detail}</p><p>每晚合计 ${money(o.nightly)} · ${days(t) - 1} 晚房费 ${money(o.nightly * (days(t) - 1))}</p>${p.minutes === "" ? "" : `<p>含全队每日往返约 ${money(o.nightly * (days(t) - 1) + Math.round(+p.commute * 100) * days(t) * t.size)}</p>`}${btn("quoteLayout", "加入住宿比价", "plus", "soft", i)}</section>`,
           ) + btn("roomForm", "调整条件", "edit", "link"),
         );
       } else if (a === "buildRoute") buildRoute(t, d, p);

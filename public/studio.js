@@ -104,6 +104,7 @@ export function workshop({
         .filter(({ x }) => x.d === z.d)
         .sort((a, b) => a.x.time.localeCompare(b.x.time));
       return `<section class="routeDay"><div class="line"><b>${day(t, z.d).slice(5)}　第 ${z.d + 1} 天</b><small>${z.minutes} 分钟在路上${score?.days[z.d] ? " · " + score.days[z.d] + " 人偏爱这天" : ""}</small></div>
+      ${join(z.hotel, (s) => `<p class="stayHint">${esc(s)}</p>`)}
       ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
       ${join(items, ({ x, i }, n) => {
         const leg = z.routes[n - 1];
@@ -158,8 +159,19 @@ export function workshop({
     const spots = venueNotes(t);
     const support = new Map((t.hearts || []).map((x) => [x.title, x]));
     const batch = t.guideBatch || [];
+    const chat = (t.guideInbox || []).filter(
+      (x) => !batch.some((y) => y.original === x.url || y.link === x.url),
+    );
+    const failed = batch.filter((x) => x.state === "failed");
     return `${row(btn("video", "链接与视频", "clapperboard", "soft") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
-   ${batch.length ? `<div class="workHeading"><h3>待处理的攻略</h3><small>仅队长可见</small></div>${join(batch, (x) => `<div class="sourceRow"><div><b>${esc(x.source)} · ${esc(x.title || x.link)}</b><p>${x.state === "ready" ? x.count + " 个地点 · " + esc(x.scope) : x.state === "waiting" ? "排队中" : x.state === "reading" ? "正在读取" : esc(x.reason)}</p></div>${btn("guideReview", x.state === "ready" ? "核对" : "查看", "chevron-right", "link", x.id)}</div>`)}` : ""}
+   ${
+     chat.length
+       ? `<div class="workHeading"><h3>群聊与私聊 · ${chat.length} 条待处理</h3>${btn("video", "查看全部", "inbox", "link")}</div>
+   <p>${esc([...new Set(chat.map((x) => x.source))].join("、"))} · 仅队长可见，选好链接后再读取。</p>${t.browser ? btn("chatBatch", "核对收到的链接", "layers", "soft") : ""}`
+       : ""
+   }
+   ${failed.length && t.browser ? btn("retryBatch", "重试未成功的 " + Math.min(failed.length, 6) + " 条", "refresh-cw", "link") : ""}
+   ${batch.length ? `<div class="workHeading"><h3>待处理的攻略</h3><small>仅队长可见</small></div>${join(batch, (x) => `<div class="sourceRow"><div><b>${esc(x.source)} · ${esc(x.title || x.link)}</b><p>${x.state === "ready" ? x.count + " 个地点 · " + esc(x.scope) : x.state === "waiting" ? "排队中" : x.state === "reading" ? esc(x.stage || "正在读取") : esc(x.reason)}</p></div>${btn("guideReview", x.state === "ready" ? "核对" : "查看", "chevron-right", "link", x.id)}</div>`)}` : ""}
    <div class="workHeading"><h3>收藏地点</h3><small>${spots.length} 个</small></div>
    ${
      spots.length
@@ -255,7 +267,7 @@ export function workshop({
      t.ai
        ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
    <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + "<small>认真最多 3 次、深度最多 6 次，仅检索团队目的地、日期和公开路线要求。</small>" : "<small>未接入搜索，将使用已有资料。</small>"}
-   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
+   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），候选与计划住处坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
    <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
        : ""
    }
@@ -511,7 +523,7 @@ export function workshop({
         modal(
           "审阅规划草稿",
           `<div class="studio"><p>仅队长可见。发起讨论会替换上一轮候选和投票，主线保持不变。请检查草稿中是否有个人信息。</p>
-       ${stages(j)}${join(j.plans, (p, k) => itinerary({ ...t, legs: { ...t.legs, ...j.legs } }, p, k, j.catalog, true) + (j.changed ? "" : row(choice("plan" + k, "分享方案 " + (k + 1), true) + btn("refineDraft", "从这套继续规划", "edit", "link", k))))}
+       ${stages(j)}${join(j.plans, (p, k) => itinerary({ ...t, checkLinks: j.hotelLinks || {}, legs: { ...t.legs, ...j.legs } }, p, k, j.catalog, true) + (j.changed ? "" : row(choice("plan" + k, "分享方案 " + (k + 1), true) + btn("refineDraft", "从这套继续规划", "edit", "link", k))))}
        ${details("catalog", "资料目录 · " + j.catalog.length, join(j.catalog, ref) || "<p>没有引用资料。</p>")}
        ${j.changed ? '<p class="warn">队伍要求或主线已更新，请重新规划。</p>' : hide("id", id)}</div>`,
           j.changed ? "" : "sharePlan",
@@ -519,16 +531,37 @@ export function workshop({
         );
         return true;
       }
+      case "chatBatch":
+      case "retryBatch":
+      case "retryOne":
       case "batchForm": {
+        const fresh = (t.guideInbox || []).filter(
+          (x) =>
+            !(t.guideBatch || []).some(
+              (y) => y.original === x.url || y.link === x.url,
+            ),
+        );
+        const retry = (t.guideBatch || []).filter(
+          (x) => x.state === "failed" && (a !== "retryOne" || x.id === id),
+        );
+        const links = (
+          a === "chatBatch"
+            ? fresh.map((x) => x.url)
+            : a === "batchForm"
+              ? []
+              : retry.map((x) => x.original)
+        )
+          .slice(0, 6)
+          .join("\n");
         modal(
           "批量收集攻略",
           area(
             "links",
-            "粘贴 1 至 6 条分享链接",
-            "",
+            "核对 1 至 6 条分享链接，删去暂时不读的",
+            links,
             "maxlength=24576 required",
           ) +
-            (t.guideInbox?.length
+            (fresh.length && a === "batchForm"
               ? btn(
                   "pasteInbox",
                   "填入聊天里最近的 6 条",
@@ -543,9 +576,13 @@ export function workshop({
                   "pictures",
                   "提取时附带最多 6 张可读画面（需支持图片）",
                 ) +
-                "<small>每条最多调用一次模型。批量模式不转写音频。</small>"
+                "<small>每条最多调用一次聊天模型。</small>"
               : "") +
-            "<p>结果保存在队长草稿，核对后再分享。可以离开此页。</p>",
+            (t.ai || t.voice
+              ? choice("audio", "抽听视频开头、中间和结尾的讲解") +
+                "<small>可播放的视频每段约 15 秒，短视频最多 45 秒。将可读取的 WebM 片段交给配置的转写服务，每条最多 3 次，可能产生费用。只保存转写文字。</small>"
+              : "") +
+            "<p>结果放在队长草稿。失败后可用原链接重试，登录或验证需本人完成。若分享参数已过期，请重新粘贴完整链接。</p>",
           "batchRead",
           "开始读取",
         );
@@ -553,6 +590,12 @@ export function workshop({
       }
       case "pasteInbox":
         dialog.querySelector("[name=links]").value = t.guideInbox
+          .filter(
+            (x) =>
+              !t.guideBatch.some(
+                (y) => y.original === x.url || y.link === x.url,
+              ),
+          )
           .slice(0, 6)
           .map((x) => x.url)
           .join("\n");
@@ -565,9 +608,9 @@ export function workshop({
           ref({ url: x.link, title: x.title, at: x.at, ad: x.ad }) +
             hide("id", id) +
             (x.state === "ready"
-              ? `<p>${esc(x.scope)} · ${x.summarized ? "模型已整理，附图 " + x.frames + " 张" : "原文提取"}${x.personal ? " · 使用专用账号" : ""}</p><p>${esc(x.warning)}</p>
+              ? `<p>${esc(x.scope)} · ${x.summarized ? "模型已整理，附图 " + x.frames + " 张" : "原文提取"}${x.personal ? " · 使用专用账号" : ""}</p><p>${esc(x.warning)}</p>${x.transcript ? `<details><summary>核对讲解时段</summary><p class="sourceCopy">${esc(x.transcript)}</p></details>` : ""}
        ${area("text", "分享给小队的内容", x.text, "required maxlength=5000")}${area("spots", "每行一个地点，格式为 名称｜玩法", x.spots.join("\n"), "maxlength=6000")}`
-              : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
+              : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? (t.browser ? btn("retryOne", "重新读取", "refresh-cw", "soft", x.id) : "") + btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
             btn("dropGuide", "移除草稿", "", "link", id),
           x.state === "ready" ? "shareGuide" : "",
           "保存到小队攻略",

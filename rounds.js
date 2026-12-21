@@ -1,3 +1,4 @@
+import { stayEdges } from "./public/stay.js";
 import { priceWarning } from "./public/quotes.js";
 import { randomUUID, createHash } from "node:crypto";
 import { days } from "./public/core.js";
@@ -38,6 +39,8 @@ export function basis(t) {
     reservations,
     items,
     lodging,
+    stayId,
+    stayRoutes,
     notes,
     members,
     groups,
@@ -65,6 +68,8 @@ export function basis(t) {
     reservations,
     items,
     lodging,
+    stayId,
+    stayRoutes,
     notes,
     members,
     groups,
@@ -215,6 +220,17 @@ export function publish(t, p, make) {
     if (match.length === 1) r.stop = match[0].id;
   }
   t.items = next;
+  const chosen =
+    t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
+  const hotel = t.round?.report?.hotelLinks;
+  if (chosen && hotel) {
+    const cache = ((t.stayRoutes ??= {})[chosen.id] ??= {});
+    for (let d = 0; d < days(t); d++)
+      for (const e of stayEdges(t, chosen, d)) {
+        if (cache[e.id]?.key !== e.key && hotel[e.key])
+          cache[e.id] = hotel[e.key];
+      }
+  }
   if (t.round) {
     t.round.closed = Date.now();
     t.round.picks = p.picks;

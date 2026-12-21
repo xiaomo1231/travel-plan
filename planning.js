@@ -1,3 +1,5 @@
+import { stayEdges } from "./public/stay.js";
+import { compact } from "./stays.js";
 import { priceSnapshot, priceWarning } from "./public/quotes.js";
 import { randomUUID } from "node:crypto";
 import { basis, openRound, results } from "./rounds.js";
@@ -135,6 +137,7 @@ export function planningQueue({
       data.q = j.q;
       data.plans = j.plans;
       data.legs = j.legs;
+      data.hotelLinks = j.hotelLinks;
       data.sources = j.found;
       data.catalog = j.catalog;
     }
@@ -394,7 +397,11 @@ export function planningQueue({
       j.revised ??= [];
       const original = j.plans[0];
       const before = audit(
-        { ...publicTrip, legs: { ...t.legs, ...j.legs } },
+        {
+          ...publicTrip,
+          checkLinks: j.hotelLinks || {},
+          legs: { ...t.legs, ...j.legs },
+        },
         original.items,
       );
       for (
@@ -446,7 +453,14 @@ export function planningQueue({
       }
       const alt = mergeParts(j.revised, original.name + " · 复核稿");
       await enrich(j, t, [alt], step, fresh);
-      const after = audit({ ...t, legs: { ...t.legs, ...j.legs } }, alt.items);
+      const after = audit(
+        {
+          ...t,
+          checkLinks: j.hotelLinks || {},
+          legs: { ...t.legs, ...j.legs },
+        },
+        alt.items,
+      );
       j.notes.push(
         "复核前 " +
           before.count +
@@ -515,7 +529,37 @@ export function planningQueue({
         }
       }
       for (let d = 0; d < days(t); d++) {
-        const list = dayList({ ...t, items: plan.items }, d);
+        const candidate = { ...t, items: plan.items };
+        const list = dayList(candidate, d);
+        const base =
+          t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
+        if (j.network && base) {
+          j.hotelLinks ??= {};
+          for (const e of stayEdges(candidate, base, d)) {
+            if (
+              !e.pinned ||
+              e.same ||
+              t.stayRoutes?.[base.id]?.[e.id]?.key === e.key ||
+              e.key in j.hotelLinks ||
+              j.checks >= 12
+            )
+              continue;
+            fresh();
+            j.checks++;
+            let result = null;
+            try {
+              const v = await lookup(t, e.a, e.b, t.city);
+              result = {
+                key: e.key,
+                data: compact(v.data),
+                checked: v.checked,
+              };
+            } catch {}
+            fresh();
+            j.hotelLinks[e.key] = result;
+            step();
+          }
+        }
         for (let i = 1; i < list.length; i++) {
           const a = list[i - 1],
             b = list[i],
@@ -585,7 +629,18 @@ export function planningQueue({
       }
     }
     t.sources = [...urls.values()];
+    const hotelLinks = {};
+    const base =
+      t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
+    if (base && j.hotelLinks)
+      for (const v of plans)
+        for (let d = 0; d < days(t); d++) {
+          for (const e of stayEdges({ ...t, items: v.items }, base, d)) {
+            if (j.hotelLinks[e.key]) hotelLinks[e.key] = j.hotelLinks[e.key];
+          }
+        }
     openRound(t, plans, j.depth, {
+      hotelLinks,
       at: j.updated,
       prices: j.prices,
       calls: j.calls,

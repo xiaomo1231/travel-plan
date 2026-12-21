@@ -57,7 +57,7 @@ export function inboxUI({
        <small>${v.kind} · ${v.subscribed ? "已订阅" : v.topics ? "等待订阅" : "仅查询"}${v.slips ? " · 可晒单" : ""}<br>${v.lastIn ? "最近指令 " + stamp(v.lastIn) : "绑定后还没收到指令"}${v.lastOut ? " · 网关已提交 " + stamp(v.lastOut) : ""}</small>${v.lastFail > (v.lastOut || 0) ? `<p class="warn">${stamp(v.lastFail)} 投递未确认，可发 /trip 提醒 查询。</p>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 查价<br>/trip 攻略 分享链接<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(

@@ -128,10 +128,23 @@ export function tripAction(
         Number.isInteger(buffer) &&
           buffer >= 0 &&
           buffer <= 360 &&
-          mins(p.time) >= buffer,
-        "请核对提前量，跨日准备请另建前一天的提醒",
+          (mins(p.time) >= buffer || !!p.previousDay),
+        "提前到场时间落在前一天，请确认跨日提醒",
+      );
+      const approach = Number(p.approach || 0);
+      check(
+        Number.isInteger(approach) && approach >= 0 && approach <= 720,
+        "请核对前往预约地点的路程",
+      );
+      check(
+        mins(p.time) >= buffer + approach || !!p.previousDay,
+        "出发时间在前一天，请勾选允许跨日提醒",
       );
       const stop = t.items.find((x) => x.d === d && x.id === p.stop);
+      check(
+        !stop || mins(p.time) >= buffer,
+        "需要前一天到场，请取消关联当天地点并填入前往时间",
+      );
       check(!p.stop || stop, "地点已变更，请重新选择");
       const list = (t.reservations ??= []);
       const prior = p.id ? locate(list) : null;
@@ -148,6 +161,7 @@ export function tripAction(
           .trim()
           .slice(0, 300),
         buffer,
+        approach,
         stop: stop?.id || "",
         stopTitle: stop?.title || "",
         done: false,
@@ -178,8 +192,16 @@ export function tripAction(
         !p.meetKey || p.meetKey === meet.key,
         "集合安排有变，请核对后重新报到",
       );
+      const eta = ["可能迟到", "已出发"].includes(p.state)
+        ? String(p.eta || "")
+        : "";
+      check(
+        !eta || /^([01]\d|2[0-3]):[0-5]\d$/.test(eta),
+        "请核对当天预计到达时间",
+      );
       const result = {
         state: p.state,
+        eta,
         detail: String(p.detail || "")
           .trim()
           .slice(0, 100),
@@ -388,15 +410,18 @@ export function tripAction(
       check(match, "报价不足或房型不可用");
       const minutes = Number(p.minutes),
         commute = Number(p.commute);
+      const pending = p.minutes === "" && p.commute === "";
+      check((t.lodging || []).length < 40, "住宿方案已满，请先移除不用的方案");
       check(
-        p.minutes !== "" &&
-          p.commute !== "" &&
-          Number.isInteger(minutes) &&
-          minutes >= 0 &&
-          minutes <= 1440 &&
-          Number.isFinite(commute) &&
-          commute >= 0 &&
-          commute < 1e7,
+        pending ||
+          (p.minutes !== "" &&
+            p.commute !== "" &&
+            Number.isInteger(minutes) &&
+            minutes >= 0 &&
+            minutes <= 1440 &&
+            Number.isFinite(commute) &&
+            commute >= 0 &&
+            commute < 1e7),
       );
       (t.lodging ??= []).push({
         title: required(p.title, 80) + " · " + match.type,
@@ -404,6 +429,7 @@ export function tripAction(
         night: match.nightly / match.units / 100,
         rooms: match.units,
         nightlyCents: match.nightly,
+        pending,
         minutes,
         commute,
         note: match.detail + " · " + String(p.note || "").slice(0, 200),

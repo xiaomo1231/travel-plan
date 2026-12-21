@@ -340,7 +340,19 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
         "提取并预览",
       ),
     bagsForm: (t, d) => {
+      const stay =
+        d === 0 && t.lodging?.find((x) => x.id === t.stayId && x.base);
       const prev = t.bagAdvice?.[d]?.input;
+      const planned = stay
+        ? [
+            [
+              "stay-" + stay.id,
+              "计划住处 · " +
+                stay.title +
+                (stay.base.nearby ? "（附近地标）" : ""),
+            ],
+          ]
+        : [];
       const hotels = (t.watches || [])
         .filter((w) => w.hotel && w.date === day(t, d) && w.history[0]?.loc)
         .map((w) => [
@@ -358,14 +370,14 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
       const anchors = t.items
         .filter((x) => coords(x, t))
         .map((x) => [x.id, x.title + " 附近（以地标估算）"]);
-      const opts = [...hotels, ...anchors];
+      const opts = [...planned, ...hotels, ...anchors];
       if (plan(t, d).items.length < 2)
         throw Error("请先安排当天的集合点和下一站");
       if (!opts.length)
         throw Error("先标记酒店或附近地点，或添加酒店查价任务。");
       modal(
         "先去酒店，还是存车站？",
-        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${(prev && opts.some(([key]) => key === prev.hotel) ? prev.hotel === id : !hotels.length && i === 1) ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名", prev?.hotelName)}${hotels.length ? cap(choice("fresh", "接口酒店先查最新价（付费，网页报价请手动复核）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", prev?.manualPrice || "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", prev?.manualTarget || "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"], prev?.early)}${grid(field("checkin", "最早办理入住", prev?.checkin || "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", prev?.deadline || "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", prev?.meetMinutes || 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}${cap((t.ai ? choice("useAI", "请 AI 复核可行路线（只发送时长与费用等数据）", true) : "") + "<small>计算后小队会看到首站建议。确认加入行程后才会增减站点。</small>")}`,
+        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${(prev && opts.some(([key]) => key === prev.hotel) ? prev.hotel === id : !planned.length && !hotels.length && i === 1) ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名", prev?.hotelName)}${hotels.length || stay?.watch ? cap(choice("fresh", "接口酒店先查最新价（付费，网页报价请手动复核）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", prev?.manualPrice || "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", prev?.manualTarget || "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"], prev?.early)}${grid(field("checkin", "最早办理入住", prev?.checkin || "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", prev?.deadline || "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", prev?.meetMinutes || 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}${cap((t.ai ? choice("useAI", "请 AI 复核可行路线（只发送时长与费用等数据）", true) : "") + "<small>计算后小队会看到首站建议。确认加入行程后才会增减站点。</small>")}`,
         "compareBags",
         "生成行李建议",
       );
@@ -500,11 +512,13 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
         )
           return true;
         bagForm = { ...p, d };
-        if (p.fresh && t.watches?.some((w) => w.id === p.hotel && !w.page)) {
-          await mutate("checkPrice", { id: p.hotel });
+        const watchId =
+          t.lodging?.find((x) => "stay-" + x.id === p.hotel)?.watch || p.hotel;
+        if (p.fresh && t.watches?.some((w) => w.id === watchId && !w.page)) {
+          await mutate("checkPrice", { id: watchId });
         }
         const reviewed = get().t;
-        const actual = reviewed.watches?.find((w) => w.id === p.hotel)
+        const actual = reviewed.watches?.find((w) => w.id === watchId)
           ?.history[0];
         if (actual) bagForm.reviewed = actual.at;
         let v = baggage(reviewed, bagForm);

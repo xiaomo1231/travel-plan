@@ -1,3 +1,4 @@
+import { day } from "./core.js";
 import { routePenalty, fitDay, warnings } from "./rhythm.js";
 import roads from "./sample-roads.js";
 import { coords } from "./map.js";
@@ -46,6 +47,35 @@ export function fare(m, time) {
         10,
     ) / 10
   );
+}
+// Never give a later departure on the day card than the one required by
+// a confirmed meeting or linked ticket. The original timetable stays intact.
+export function leaveBy(t, stop, travel = null) {
+  const need = travel ?? 0;
+  let latest = mins(stop.time) - need;
+  const m = t.meetings?.[stop.d];
+  if (
+    m?.time &&
+    m.place === stop.title &&
+    m.date === day(t, stop.d) &&
+    dayList(t, stop.d)[0]?.id === stop.id
+  )
+    latest = Math.min(latest, mins(m.time) - need);
+  for (const r of t.reservations || []) {
+    if (
+      r.done ||
+      !r.stop ||
+      stop.d !== r.d ||
+      stop.id !== r.stop ||
+      stop.title !== r.stopTitle ||
+      stop.done ||
+      r.date !== day(t, r.d)
+    )
+      continue;
+    const due = mins(r.time) - r.buffer;
+    latest = Math.min(latest, due - (r.approach || need));
+  }
+  return latest;
 }
 export function leg(t, a, b) {
   const start = coords(a, t),
@@ -137,7 +167,7 @@ export function leg(t, a, b) {
       slack,
       factor,
       score,
-      latest: mins(b.time) - minutes - pref.buffer,
+      latest: leaveBy(t, b, minutes + pref.buffer),
     });
   }
   options.sort((a, b) => a.score - b.score);

@@ -27,7 +27,44 @@ const clean = (s) =>
   String(s || "")
     .replace(/https?:\/\/\S+/g, "")
     .trim();
-export function guideQueue({ db, browse, read, extract, notify }) {
+export function finishInbox(t, match, state) {
+  const list = t.guideInbox || [];
+  for (const item of list.filter(match))
+    if (item.receipt) {
+      (t.guideLog ??= []).unshift({
+        receipt: item.receipt,
+        source: item.source,
+        state,
+        at: Date.now(),
+      });
+      t.guideLog = t.guideLog.slice(0, 50);
+    }
+  t.guideInbox = list.filter((x) => !match(x));
+}
+export function guideProgress(t, receipt, queue) {
+  const byStatus = new Map();
+  const count = (state) => byStatus.set(state, (byStatus.get(state) || 0) + 1);
+  for (const x of t.guideInbox || []) {
+    if (x.receipt !== receipt) continue;
+    const entry = queue.find((r) => r.original === x.url || r.link === x.url);
+    count(
+      {
+        ready: "等待核对",
+        reading: "正在读取",
+        failed: "需队长处理",
+        waiting: "已排队",
+      }[entry?.state] || "等待队长确认读取",
+    );
+  }
+  for (const x of t.guideLog || [])
+    if (x.receipt === receipt && Date.now() - x.at < 7 * 86400000)
+      count(x.state);
+  return byStatus.size
+    ? "本会话待处理及最近 7 天处理记录（最多保留全队最近 50 条）\n" +
+        [...byStatus].map(([state, n]) => state + " " + n + " 条").join("，")
+    : "本会话暂无待处理或近期处理记录。";
+}
+export function guideQueue({ db, browse, read, extract, listen, notify }) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS guide_queue(code TEXT NOT NULL,id TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);CREATE INDEX IF NOT EXISTS guide_queue_code ON guide_queue(code)",
   );
@@ -73,7 +110,7 @@ export function guideQueue({ db, browse, read, extract, notify }) {
     db.prepare("DELETE FROM guide_queue WHERE code=? AND id=?").run(code, id);
   }
   function summary(code) {
-    return list(code).map(({ text, spots, ...x }) => ({
+    return list(code).map(({ text, spots, transcript, ...x }) => ({
       ...x,
       count: spots?.length || 0,
     }));
@@ -82,16 +119,31 @@ export function guideQueue({ db, browse, read, extract, notify }) {
     const code = t.code;
     if (running.has(code)) throw Error("请等这一批读取完再添加");
     const saved = list(code);
-    const incoming = linksFrom(p.links).filter(
-      (x) => !saved.some((r) => r.link === x.link || r.original === x.link),
-    );
+    const retry = new Map();
+    const incoming = linksFrom(p.links).filter((x) => {
+      const dupe = saved.filter(
+        (r) => r.link === x.link || r.original === x.link,
+      );
+      if (!dupe.length) return true;
+      if (
+        dupe.length === 1 &&
+        dupe[0].state === "failed" &&
+        ![...retry.values()].includes(dupe[0].id)
+      ) {
+        retry.set(x.link, dupe[0].id);
+        return true;
+      }
+      return false;
+    });
     if (!incoming.length) throw Error("这些链接已经在待处理列表中");
-    if (saved.length + incoming.length > 20)
+    if (saved.length + incoming.length - retry.size > 20)
       throw Error("请先处理已有草稿，最多保留 20 条");
     if (p.useAI && !t.key) throw Error("请先配置模型");
+    if (p.audio && (!listen || !(t.voiceKey || t.key)))
+      throw Error("请先配置语音服务");
     const rows = incoming.map(({ source, link, url }) => {
       const row = {
-        id: randomUUID(),
+        id: retry.get(link) || randomUUID(),
         state: "waiting",
         source,
         link,
@@ -99,6 +151,7 @@ export function guideQueue({ db, browse, read, extract, notify }) {
         created: Date.now(),
         model: p.useAI ? t.model : "",
         pictures: !!(p.useAI && p.pictures),
+        audio: !!p.audio && source !== "大众点评",
       };
       write(code, row);
       return { row, url };
@@ -114,10 +167,23 @@ export function guideQueue({ db, browse, read, extract, notify }) {
           try {
             if (halted.has(row.source))
               throw Error("该平台前一条要求验证，本条已跳过");
-            const v = await browse(code, { kind: "guide", link: url }, true);
+            const v = await browse(
+              code,
+              {
+                kind: "guide",
+                link: url,
+                ...(row.audio
+                  ? { audio: true, spread: true, start: 0, seconds: 15 }
+                  : {}),
+              },
+              true,
+            );
             if (!get(code, row.id)) continue;
             if (v.busy) throw Error("专用浏览器忙，请关闭登录或查价窗口后重读");
-            if (v.loginRequired) halted.add(row.source);
+            if (v.loginRequired) {
+              halted.add(row.source);
+              if (!v.reason) throw Error("该平台需登录或验证，请处理后重试");
+            }
             if (v.reason) throw Error(v.reason);
             row.link = credit(v.credit || row.link);
             if (
@@ -131,7 +197,53 @@ export function guideQueue({ db, browse, read, extract, notify }) {
             row.scope = v.scope || "页面资料";
             row.personal = !!v.personal;
             row.at = v.at || Date.now();
-            const body = clean(v.text);
+            const notices = [];
+            const heard = [];
+            if (row.audio) {
+              const clips = (v.clips?.length ? v.clips : [v.clip])
+                .filter(Boolean)
+                .slice(0, 3);
+              for (const [index, clip] of clips.entries()) {
+                if (!get(code, row.id)) break;
+                const fresh = read(code);
+                if (
+                  !fresh ||
+                  fresh.voiceKey !== t.voiceKey ||
+                  fresh.voiceModel !== t.voiceModel ||
+                  (!t.voiceKey && fresh.key !== t.key)
+                ) {
+                  notices.push("转写设置已改变，已停止后续转写。");
+                  break;
+                }
+                row.stage = "转写讲解 " + (index + 1) + " / " + clips.length;
+                write(code, row);
+                try {
+                  const v = clean((await listen(fresh, clip)).text);
+                  if (v)
+                    heard.push(
+                      clip.from + "–" + clip.to + " 秒　" + v.slice(0, 1600),
+                    );
+                } catch {
+                  notices.push("转写中断，请核对语音服务与 WebM 支持。");
+                  break;
+                }
+              }
+              if (!get(code, row.id)) continue;
+              delete row.stage;
+              if (!heard.length) notices.push("未取得讲解，只参考可读的图文。");
+              else {
+                row.transcript = heard.join("\n");
+                row.scope += "、转写 " + heard.length + " 段";
+                if (heard.length < (v.expected || clips.length))
+                  notices.push("仅部分时段转写成功。");
+              }
+            }
+            const body = [
+              row.transcript ? "讲解片段（非完整视频）\n" + row.transcript : "",
+              clean(v.text),
+            ]
+              .filter(Boolean)
+              .join("\n");
             const points = v.spot
               ? [v.spot.name + "｜" + v.spot.detail]
               : listedStops(body);
@@ -143,7 +255,7 @@ export function guideQueue({ db, browse, read, extract, notify }) {
                 fresh.key !== t.key ||
                 fresh.model !== row.model
               )
-                row.warning = "模型设置有变，仅保留页面文案。";
+                notices.push("模型设置有变，仅保留可读内容。");
               else
                 try {
                   const frames = row.pictures
@@ -154,6 +266,7 @@ export function guideQueue({ db, browse, read, extract, notify }) {
                     frames,
                   });
                   text = clean(r.text);
+                  if (!text) throw Error("empty");
                   row.frames = frames.length;
                   row.summarized = true;
                   for (const m of text.matchAll(
@@ -161,10 +274,12 @@ export function guideQueue({ db, browse, read, extract, notify }) {
                   ))
                     points.push(m[1].trim() + "｜" + m[2]);
                 } catch {
-                  row.warning = "模型未能提取，保留原文和可识别地点。";
+                  text = body;
+                  notices.push("模型未能提取，保留原文和可识别地点。");
                 }
             }
             if (!text) throw Error("未取得可用图文，请单条处理或补充文案");
+            row.warning = notices.join(" ");
             row.text = text.slice(0, 5000);
             row.spots = [
               ...new Map(

@@ -1,5 +1,7 @@
+import { weatherWindows } from "./weather.js";
+import { activeStay } from "./stay.js";
 import { day, days } from "./core.js";
-import { plan, dayList, mins, clock, straight } from "./legs.js";
+import { plan, dayList, mins, clock, straight, leaveBy } from "./legs.js";
 import { coords } from "./map.js";
 
 export function tripClock(t, now = Date.now()) {
@@ -89,6 +91,96 @@ export function commitment(t, r, items = t.items) {
           : "",
   };
 }
+// Relative to local midnight on the reservation date. A negative value is the previous evening.
+export function accessTime(t, r) {
+  const target = commitment(t, r);
+  const manual = Number.isInteger(r.approach) && r.approach > 0;
+  const route = r.stop ? plan(t, r.d) : null;
+  const i =
+    route?.items.findIndex((s) => s.id === r.stop && s.title === r.stopTitle) ??
+    -1;
+  const leg = i > 0 ? route.legs[i - 1] : null;
+  const hotel = i === 0 ? activeStay(t, r.d)?.out : null;
+  const ride = leg?.choice;
+  const travel = manual ? r.approach : (ride?.minutes ?? hotel?.minutes);
+  const extra = manual
+    ? 0
+    : (leg?.pref.buffer ??
+      (hotel && !hotel.same ? (t.traffic?.buffer ?? 8) : 0));
+  const risk = [];
+  if (target.risk) risk.push(target.risk);
+  const from = manual
+    ? "自行预留"
+    : ride
+      ? leg.a.title
+      : hotel?.mode
+        ? "计划住处"
+        : "";
+  const leave =
+    travel == null
+      ? null
+      : Math.min(
+          target.due - travel - extra,
+          i >= 0 ? leaveBy(t, route.items[i], travel + extra) : Infinity,
+        );
+  if (
+    leave != null &&
+    leg &&
+    !leg.a.done &&
+    !manual &&
+    mins(leg.a.time) + leg.stay + leg.rest > leave
+  )
+    risk.push("上一站按计划结束会来不及，请提早离开");
+  if (
+    leave != null &&
+    hotel &&
+    !manual &&
+    t.rhythm?.beginAt &&
+    leave < mins(t.rhythm.beginAt)
+  )
+    risk.push("需早于平常出门");
+  if (!manual && travel == null && r.stop && i >= 0) risk.push("抵达路程待查");
+  if (r.kind === "航班" && r.buffer < 120)
+    risk.push("到场预留不足两小时，请核对航司要求");
+  return {
+    ...target,
+    leave,
+    travel,
+    extra,
+    from,
+    risk: risk.join("。"),
+    arrived: i >= 0 && !!route.items[i].done,
+    hint: leave == null ? "" : clock(leave) + " 前出发",
+    manual,
+  };
+}
+export function preparation(t, d) {
+  return dueList(t, d + 1)
+    .filter((r) => !r.done)
+    .map((r) => ({ r, v: accessTime(t, r) }))
+    .filter(({ v }) => !v.arrived && (v.leave ?? v.due) < 0);
+}
+export function delaySummary(t, d) {
+  const meet = meetFor(t, d),
+    status = rolls(t, d);
+  const late = Object.values(status).filter(
+    (s) =>
+      s.state === "可能迟到" ||
+      (s.state === "已出发" && s.eta && meet.time && s.eta > meet.time),
+  );
+  const latest = late
+    .flatMap((s) => (s.eta ? [s.eta] : []))
+    .sort()
+    .at(-1);
+  const extra =
+    latest && meet.time ? Math.max(0, mins(latest) - mins(meet.time)) : 0;
+  const summary = late.length
+    ? late.length +
+      " 人可能迟到" +
+      (latest ? " · 已报最晚 " + latest + " 到" : "")
+    : "";
+  return { count: late.length, latest, extra, summary };
+}
 export function onDay(t, d, now = Date.now()) {
   const local = tripClock(t, now),
     today = d === local.index;
@@ -97,7 +189,10 @@ export function onDay(t, d, now = Date.now()) {
     next = route.items[index];
   const inbound = route.legs[index - 1],
     ride = inbound?.choice;
-  const leave = next ? (ride?.latest ?? mins(next.time)) : null;
+  const fromHotel = index === 0 ? activeStay(t, d)?.out : null;
+  const leave = next
+    ? (ride?.latest ?? fromHotel?.leave ?? leaveBy(t, next))
+    : null;
   const gap = today && leave != null ? leave - local.min : null;
   const meet = meetFor(t, d),
     status = rolls(t, d);
@@ -123,6 +218,7 @@ export function onDay(t, d, now = Date.now()) {
     next,
     inbound,
     ride,
+    fromHotel,
     leave,
     gap,
     meet,
@@ -180,5 +276,61 @@ export function bookingWarnings(t, d, items) {
       notes.push(title + "，前一段交通还没核实");
   }
   return notes;
+}
+// Compare the same completed portion and same-day matches used when switching variants.
+export function variantReview(t, d, items) {
+  const old = t.items.filter((x) => x.d === d && !x.done);
+  const done = t.items.filter((x) => x.d === d && x.done);
+  const proposed = items
+    .filter((x) => !x.done)
+    .map((s, i) => {
+      const matches = old.filter((x) => x.title === s.title);
+      const prior =
+        matches.find((x) => x.time === s.time) ||
+        (matches.length === 1 &&
+        items.filter((x) => x.title === s.title).length === 1
+          ? matches[0]
+          : null);
+      return {
+        ...s,
+        id: prior?.id || s.id || "preview" + i,
+        loc: s.loc || prior?.loc,
+        d,
+      };
+    });
+  const trip = { ...t, items: [...done, ...proposed] };
+  const route = plan(trip, d),
+    stay = activeStay(trip, d);
+  const missing =
+    route.legs.filter((x) => !x.choice).length +
+    (stay?.edges.filter((x) => !x.mode).length || 0);
+  const issues = [
+    ...route.warnings,
+    ...bookingWarnings(t, d, proposed),
+    ...(stay?.warnings || []),
+  ];
+  for (const s of weatherWindows(trip, d).affected)
+    if (s.exposure !== "小雨照常")
+      issues.push(s.time + " " + s.title + " 时段降水概率最高 " + s.peak + "%");
+  const meet = meetFor(t, d),
+    first = route.items[0];
+  if (
+    meet.confirmed &&
+    !done.length &&
+    (!first ||
+      first.title !== meet.place ||
+      (meet.time && first.time !== meet.time))
+  )
+    issues.push("请核对已确认的集合地点和时间");
+  if (missing) issues.push(missing + " 段路程待查");
+  for (const x of route.legs)
+    if (x.late && !x.b.done)
+      issues.push(x.b.title + " 可能晚 " + x.late + " 分钟");
+  return {
+    ...route,
+    minutes: stay?.combined ?? route.minutes,
+    missing,
+    warnings: [...new Set(issues)],
+  };
 }
 export const types = ["车票", "航班", "住宿", "门票", "餐厅", "行李", "其他"];

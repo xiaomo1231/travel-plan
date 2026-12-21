@@ -1,3 +1,6 @@
+import { weatherWindows } from "./weather.js";
+import { stayStrip } from "./stay-ui.js";
+import { activeStay } from "./stay.js";
 import { day, days } from "./core.js";
 import { clock, dist, names, mins, plan } from "./legs.js";
 import { coords } from "./map.js";
@@ -8,6 +11,9 @@ import {
   dueList,
   meetFor,
   rolls,
+  accessTime,
+  preparation,
+  delaySummary,
   commitment,
   types,
   nearby,
@@ -65,15 +71,18 @@ export function onRoad({
   }
   const timeLine = (x) => {
     if (!x.next) return "";
-    const action = x.ride ? "出发" : "开始";
+    const timed = x.ride || x.fromHotel?.leave != null;
+    const action = timed ? "出发" : "开始";
+    if (!timed && x.leave < mins(x.next.time))
+      return clock(x.leave) + " 前核对预约与集合";
     const gap = x.gap;
     if (gap == null)
-      return x.ride ? clock(x.leave) + " 前出发" : x.next.time + " 计划开始";
+      return timed ? clock(x.leave) + " 前出发" : x.next.time + " 计划开始";
     if (gap < -60) return "原定 " + x.next.time + " · 待核对进度";
-    if (gap > 60) return clock(x.leave) + (x.ride ? " 前出发" : " 开始");
+    if (gap > 60) return clock(x.leave) + (timed ? " 前出发" : " 开始");
     if (gap > 0) return gap + " 分钟后" + action;
-    if (gap === 0) return x.ride ? "现在出发" : "到计划时间了";
-    return "比" + (x.ride ? "建议出发" : "计划") + "时间晚 " + -gap + " 分钟";
+    if (gap === 0) return timed ? "现在出发" : "到计划时间了";
+    return "比" + (timed ? "建议出发" : "计划") + "时间晚 " + -gap + " 分钟";
   };
   function panel(t, d) {
     const x = onDay(t, d),
@@ -92,7 +101,10 @@ export function onRoad({
     const stale =
       f && (t.weather.error || Date.now() - t.weather.date >= 10800000);
     const rain = f && !stale && f.rain >= (t.monitor?.rain ?? 50);
-    const soon = booking && commitment(t, booking);
+    const wet = rain && weatherWindows(t, d).affected;
+    const soon = booking && accessTime(t, booking);
+    const delay = delaySummary(t, d);
+    const prep = preparation(t, d);
     const remaining = route.items.filter((o) => !o.done && o !== next);
     const shift = x.gap != null && x.gap < -5;
     const variants = (t.variants || []).filter((v) => v.d === d);
@@ -129,9 +141,13 @@ export function onRoad({
     </div>`
         : `<div class="roadFinish"><strong>${closed ? "今天走完了" : "今天还没排地点"}</strong>${closed ? row(btn("photo", "留张照片", "camera", "soft") + btn("tab", "核对账本", "wallet", "link", 3)) : row(btn("tab", "去路线工坊", "layers", "soft", 1) + cap(btn("edit", "添加安排", "plus", "link")))}</div>`
     }
+    ${stayStrip(t, d, btn)}
     ${shift && !get().offline ? btn("catchUp", "已经去过了？补登进度", "list-checks", "link") : ""}
+    ${wet?.length ? btn("roadWeather", wet[0].time + " " + wet[0].title + " · 时段降水概率最高 " + wet[0].peak + "%", "cloud-rain", "fieldAlert") : ""}
     ${x.reports.length ? btn("changePlan", x.reports[0].title + " · " + x.reports[0].state, "bell", "fieldAlert", x.reports[0].id) : ""}
-    ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= soon.due) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
+    ${delay.count ? btn("gather", delay.summary, "users", "fieldAlert", d) : ""}
+    ${join(prep, ({ r, v }) => btn("booking", "明天的" + r.kind + " · 今晚 " + clock(v.leave ?? v.due).slice(-5) + (v.leave != null ? " 前出发" : " 前到场"), "moon", "fieldAlert", r.id))}
+    ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
     <div class="roadList">${line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
     ${line("near", "locate-fixed", "附近", "按距离找当天的站点", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
@@ -157,6 +173,15 @@ export function onRoad({
     const m = meetFor(t, d),
       status = rolls(t, d);
     const active = onDay(t, d).group;
+    const delay = delaySummary(t, d);
+    const clash =
+      delay.latest &&
+      dueList(t, d)
+        .filter((r) => !r.done)
+        .find((r) => {
+          const v = accessTime(t, r);
+          return !v.arrived && (v.leave ?? v.due) < mins(delay.latest);
+        });
     const head = active
       ? `<div class="fieldAlert">分组将在 ${active.until} 回到${esc(active.meet)}。${btn("roadPlans", "查看分组", "", "link")}</div>`
       : "";
@@ -184,7 +209,12 @@ export function onRoad({
             )
             .join("") + btn("rollForm", "补充备注", "", "link"),
         ) +
-        `<h3>小队报到</h3>${join(t.members, (v) => `<div class="rollEntry"><span>${esc(v.name)}${v.id === t.me ? "（我）" : ""}</span><b>${status[v.id]?.state || "未报到"}</b>${status[v.id] ? `<small>${tripClock(t, status[v.id].at).time}　${esc(status[v.id].detail)}</small>` : ""}</div>`)}` +
+        (delay.count
+          ? `<div class="delayNotice"><b>${esc(delay.summary)}</b>
+           <p>${clash ? "等齐再走可能赶不上" + esc(clash.title) + "，请核对。" : delay.extra ? "比集合时间晚 " + delay.extra + " 分钟。可以先看后续时间怎么排。" : "请先和队友确认是否要等齐。"}</p>
+           ${row((clash ? btn("booking", "核对预约", "ticket", "link", clash.id) : "") + (delay.extra ? btn("waitTeam", "按到齐时间试排", "clock", "soft") : "") + btn("shareUpdate", "分享简报", "send", "link"))}</div>`
+          : "") +
+        `<h3>小队报到</h3>${join(t.members, (v) => `<div class="rollEntry"><span>${esc(v.name)}${v.id === t.me ? "（我）" : ""}</span><b>${status[v.id]?.state || "未报到"}</b>${status[v.id] ? `<small>${tripClock(t, status[v.id].at).time}　${status[v.id].eta ? "预计 " + status[v.id].eta + " 到　" : ""}${esc(status[v.id].detail)}</small>` : ""}</div>`)}` +
         (d === 0 ? kit.departure(t) : "") +
         btn("roadPlans", "分组与汇合", "users", "link"),
     );
@@ -202,10 +232,22 @@ export function onRoad({
             "ticket",
             r.time + "　" + r.title,
             r.place,
-            r.done ? "已办" : commitment(t, r).by + " 前到",
+            r.done
+              ? "已办"
+              : accessTime(t, r).hint || commitment(t, r).by + " 前到",
             r.id,
           ),
         ) || "<p>当天还没有车票、住宿或其他预约。</p>") +
+        join(preparation(t, d), ({ r, v }) =>
+          line(
+            "booking",
+            "moon",
+            "明日" + r.kind,
+            "今晚需要提前准备",
+            v.hint || v.by + " 前到",
+            r.id,
+          ),
+        ) +
         cap(btn("addBooking", "添加预约", "plus", "soft")) +
         `<h3>本机便签</h3><p class="localMemo">${esc(note || "可以记下寄存柜位置、楼层或酒店入口。")}</p>` +
         row(
@@ -250,13 +292,26 @@ export function onRoad({
           "number",
           'required min="0" max="360"',
         ) +
+        row(
+          btn("setLead", "提前 2 小时", "", "soft", 120) +
+            btn("setLead", "提前 3 小时", "", "soft", 180),
+        ) +
+        field(
+          "approach",
+          "前往路程与机动时间（分钟，可选）",
+          r.approach || "",
+          "number",
+          "min=0 max=720",
+        ) +
+        `<small>留空则按关联地点的上一段交通或从住处出发估算。填入后优先用手填时长。</small>
+        <label class="choice"><input type="checkbox" name="previousDay" ${r.time && mins(r.time) < r.buffer + (r.approach || 0) ? "checked" : ""}>允许出发或到场提醒提前到前一天</label>` +
         area(
           "detail",
           "注意事项",
           r.detail,
           'maxlength="300" placeholder="检票口、换票要求等，请勿填写证件号或订单密码"',
         ) +
-        "<small>提前量按实际车票和预约要求填写。到场前半小时进入旅行提醒。修改后需重新确认完成状态。</small>",
+        "<small>提前量按实际车票和预约要求填写。算得出路程时从建议出发前半小时提醒，否则从到场前半小时提醒。修改后需重新确认完成状态。</small>",
       "reservation",
       "保存到随身夹",
     );
@@ -302,19 +357,29 @@ export function onRoad({
     );
   }
 
-  function proposeDay(t, d) {
+  function proposeDay(t, d, wet = false) {
     const { route, open, meet, reports, local, today } = onDay(t, d);
     const rain = t.weather?.forecast?.find((f) => f.date === day(t, d))?.rain;
     const active = reports.map((x) => x.title + " · " + x.state);
+    const rainPlan = weatherWindows(t, d);
+    const change = new Set(
+      rainPlan.affected
+        .filter((x) => x.exposure !== "小雨照常")
+        .map((x) => x.id),
+    );
+    if (wet && !change.size)
+      throw Error("没有需要换的时段，或预报已失效，请手动选择");
     const forecast =
       rain != null && !t.weather.error && Date.now() - t.weather.date < 10800000
         ? "当天降水概率 " + rain + "%"
         : "";
-    const suggestion = active.some((x) => /排队|拥挤|人多/.test(x))
-      ? "人多"
-      : forecast && rain >= (t.monitor?.rain ?? 50)
-        ? "下雨"
-        : "少走路";
+    const suggestion = wet
+      ? "下雨"
+      : active.some((x) => /排队|拥挤|人多/.test(x))
+        ? "人多"
+        : forecast && rain >= (t.monitor?.rain ?? 50)
+          ? "下雨"
+          : "少走路";
     modal(
       "重排剩下的行程",
       `<p>${day(t, d)}${today ? " · 当地 " + local.time : ""}　${forecast}</p>
@@ -325,14 +390,21 @@ export function onRoad({
           ["下雨", "人多", "晚出发", "少走路", "就近吃饭", "其他"],
           suggestion,
         ) +
-        area("q", "其他想法", "", "maxlength=600") +
+        area(
+          "q",
+          "其他想法",
+          wet
+            ? "优先保留原地，尝试换到降水概率较低的时段。无法错开时给出就近室内备选，避开预约冲突。"
+            : "",
+          "maxlength=600",
+        ) +
         `<h3>保留哪些安排</h3><small>已打卡的地点、已确认的集合首站和已关联预约的地点会保留。</small>${join(
           route.items.filter((x) => !x.done),
           (x) => {
             const fixed =
               open.some((r) => r.stop === x.id) ||
               (meet.confirmed && meet.stop === x);
-            return `<label class="choice"><input type="checkbox" name="keep" value="${esc(x.id)}" ${fixed ? "checked disabled" : ""}>${x.time}　${esc(x.title)}${fixed ? " · 固定" : ""}</label>`;
+            return `<label class="choice"><input type="checkbox" name="keep" value="${esc(x.id)}" ${fixed ? "checked disabled" : wet && !change.has(x.id) ? "checked" : ""}>${x.time}　${esc(x.title)}${fixed ? " · 固定" : ""}</label>`;
           },
         )}${t.search ? '<label class="choice"><input name="research" type="checkbox">按城市、日期和调整方向联网检索一次</label>' : ""}
     <p>将团队行程与补充说明交给模型，生成后由你挑选，再交小队讨论。</p>`,
@@ -448,10 +520,10 @@ export function onRoad({
   function booking(t, id) {
     const r = t.reservations?.find((x) => x.id === id);
     if (!r) throw Error("预约有变化，请刷新后查看");
-    const v = commitment(t, r);
+    const v = accessTime(t, r);
     modal(
       r.kind + " · " + r.date,
-      `<h3>${r.time}　${esc(r.title)}</h3><p>${esc(r.place)} · ${r.done ? "已完成" : v.by + " 前到场"}</p>${v.risk ? `<p class="warn">${esc(v.risk)}</p>` : ""}<p class="localMemo">${esc(r.detail)}</p>` +
+      `<h3>${r.time}　${esc(r.title)}</h3><p>${esc(r.place)} · ${r.done ? "已完成" : v.by + " 前到场"}</p>${v.risk ? `<p class="warn">${esc(v.risk)}</p>` : ""}${!r.done && !v.arrived ? (v.hint ? `<div class="delayNotice"><b>${v.hint}</b><p>${esc(v.from)} · 路程 ${v.travel} 分钟${v.extra ? "，另留 " + v.extra + " 分钟" : ""} · 提前 ${r.buffer} 分钟到场</p></div>` : "<p>还没有抵达路程，请另留出门时间。</p>") : ""}<p class="localMemo">${esc(r.detail)}</p>` +
         row(
           btn("bookingMap", "查地点", "navigation", "soft", id) +
             btn("pocketDay", "查看当天随身夹", "", "link", r.d),
@@ -559,6 +631,14 @@ export function onRoad({
             ),
         );
         break;
+      case "forecastDay":
+        if (+id !== d || get().page !== 0) openDay(+id, true);
+        await act("roadWeather");
+        break;
+      case "weatherPlan":
+        if (t.ai) proposeDay(t, d, true);
+        else await act("roadPlans");
+        break;
       case "roadWeather":
         modal(
           "天气与备选",
@@ -604,6 +684,12 @@ export function onRoad({
         );
         break;
       }
+      case "setLead":
+        dialog.querySelector("[name=buffer]").value = id;
+        break;
+      case "waitTeam":
+        await act("shift", delaySummary(t, d).latest);
+        break;
       case "quickRoll": {
         if (offline) throw Error("报到需要联网，暂时无法通知队友");
         const m = meetFor(t, d);
@@ -727,6 +813,13 @@ export function onRoad({
         } finally {
           button.disabled = false;
         }
+        break;
+      }
+      case "stayHome": {
+        const stay = activeStay(t, d);
+        if (!stay) throw Error("请先选择计划住处");
+        const b = stay.row.base;
+        mapLinks(t, b.name + (b.nearby ? "附近" : ""), b.loc, stay.back?.mode);
         break;
       }
       case "map": {

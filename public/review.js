@@ -1,3 +1,5 @@
+import { weatherWindows } from "./weather.js";
+import { activeStay, stayLine } from "./stay.js";
 import { days } from "./core.js";
 import { plan, mins, names } from "./legs.js";
 import { meetFor, bookingWarnings } from "./field.js";
@@ -35,7 +37,11 @@ export function combine(t, plans, picks) {
   return result.sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
 }
 export function audit(t, items) {
-  const trip = { ...t, items },
+  const trip = {
+      ...t,
+      items,
+      checkLinks: t.checkLinks ?? t.round?.report?.hotelLinks,
+    },
     rules = t.criteria || {},
     daily = [],
     issues = [];
@@ -105,11 +111,30 @@ export function audit(t, items) {
         detour: c?.factor >= 2.3 && l.direct > 300,
       };
     });
-    minutes += v.minutes;
+    const weather = weatherWindows(trip, d).affected;
+    for (const x of weather)
+      if (x.exposure !== "小雨照常")
+        warnings.push(
+          x.title +
+            " · 停留时段降水概率最高 " +
+            x.peak +
+            "%" +
+            (x.later ? "，" + x.later + " 起概率较低，需另核对开放时间" : ""),
+        );
+    const stay = activeStay(trip, d);
+    const hotel = stay?.edges || [];
+    if (stay) warnings.push(...stay.warnings.map((s) => "住处 · " + s));
+    for (const e of hotel) {
+      if (!e.mode) unknown++;
+      if (e.fare == null) priceGaps++;
+      else traffic += e.fare;
+    }
+    minutes += stay?.combined ?? v.minutes;
     daily.push({
       d,
-      minutes: v.minutes,
-      unknown: routes.filter((x) => !x.mode).length,
+      hotel: hotel.map(stayLine),
+      minutes: stay?.combined ?? v.minutes,
+      unknown: [...routes, ...hotel].filter((x) => !x.mode).length,
       warnings: [...new Set(warnings)],
       routes,
     });

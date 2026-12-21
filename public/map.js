@@ -151,6 +151,16 @@ export async function draw(
   const locations = list
     .map((x, i) => ({ x, i, pos: coords(x, t) }))
     .filter((m) => m.pos);
+  const home = t.stayId && t.lodging?.find((x) => x.id === t.stayId)?.base;
+  if (home)
+    locations.push({
+      x: {
+        id: "stayBase",
+        title: "计划住处 · " + home.name + (home.nearby ? "附近" : ""),
+      },
+      i: -1,
+      pos: home.loc,
+    });
   const local =
     !online &&
     t.city.includes("重庆") &&
@@ -238,9 +248,10 @@ export async function draw(
     let marker = L.marker(pos, {
       title: x.title,
       icon: L.divIcon({
-        className: "pin" + (x.done ? " visited" : ""),
+        className:
+          i === -1 ? "pin stayPin" : "pin" + (x.done ? " visited" : ""),
         iconSize: [30, 30],
-        html: String(i + 1),
+        html: i === -1 ? "住" : String(i + 1),
       }),
     }).addTo(map);
     marker.id = x.id;

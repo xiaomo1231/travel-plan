@@ -728,16 +728,11 @@ export function imports(
                 "每人每天往返费用",
                 "",
                 "number",
-                'min="0" step="0.01" required',
+                'min="0" step="0.01"',
               ) +
-              field(
-                "minutes",
-                "每日往返分钟",
-                "",
-                "number",
-                'min="0" required',
-              ),
+              field("minutes", "每日往返分钟", "", "number", 'min="0"'),
           ) +
+          "<small>不清楚交通费和时间可以一起留空，加入后按每天的路线测算。</small>" +
           area(
             "note",
             "报价条件与来源",

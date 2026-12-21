@@ -1,3 +1,4 @@
+import { quoteState } from "./quotes.js";
 import { day } from "./core.js";
 import { plan, dayList, mins, clock, leg, straight, legKey } from "./legs.js";
 import { coords } from "./map.js";
@@ -7,14 +8,27 @@ export function baggage(t, p) {
     second = all[1],
     last = all.at(-1);
   if (!second) throw Error("请先排好集合点和下一站");
-  const watch = t.watches?.find((w) => w.id === p.hotel && w.hotel),
+  const base = t.lodging?.find(
+    (x) => x.base && x.id === t.stayId && "stay-" + x.id === p.hotel,
+  );
+  if (String(p.hotel).startsWith("stay-") && (!base || first.d !== 0))
+    throw Error("计划住处已变动或首日已过，请重新选择位置");
+  const watch = t.watches?.find(
+      (w) => w.id === (base?.watch || p.hotel) && w.hotel,
+    ),
     quote = watch?.history[0];
   const anchor = t.items.find((x) => x.id === p.hotel);
   const hotel = {
     id: "hotel-" + p.hotel,
     title:
-      quote?.name || String(p.hotelName || anchor?.title || "").slice(0, 100),
-    loc: quote?.loc || (anchor && coords(anchor, t)),
+      (base
+        ? base.base.nearby
+          ? base.title + "（按" + base.base.name + "附近估算）"
+          : base.base.name
+        : "") ||
+      quote?.name ||
+      String(p.hotelName || anchor?.title || "").slice(0, 100),
+    loc: base?.base.loc || quote?.loc || (anchor && coords(anchor, t)),
     time: last.time,
     d: first.d,
   };
@@ -24,7 +38,8 @@ export function baggage(t, p) {
     ![p.checkin, p.deadline].every((x) => /^([01]\d|2[0-3]):[0-5]\d$/.test(x))
   )
     throw Error("需要入住与取件时间");
-  if (watch && !quote) throw Error("尚无可核实的酒店报价");
+  if ((base?.watch && !watch) || (watch && !quote))
+    throw Error("尚无可核实的酒店报价");
   const checkin = mins(p.checkin),
     deadline = mins(p.deadline);
   const start = mins(first.time),
@@ -105,7 +120,9 @@ export function baggage(t, p) {
     : manual && manual > +p.manualTarget;
   const uncertain =
     watch &&
-    (watch.candidates?.length > 0 ||
+    (!!quoteState(watch) ||
+      (base && (quote.name !== base.product || watch.end !== t.end)) ||
+      watch.candidates?.length > 0 ||
       watch.date !== day(t, first.d) ||
       p.reviewed !== quote.at ||
       watch.error ||
@@ -373,6 +390,7 @@ export function bagResult(t, x) {
   const saved = t.bagAdvice?.[x.d];
   const demo =
     (!saved || saved.first !== x.id) &&
+    !t.stayId &&
     t.demo &&
     x.note === "全员集合，确认行李寄存" &&
     x.title.includes("重庆北站北广场");

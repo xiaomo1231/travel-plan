@@ -12,6 +12,8 @@
 
 ## 交通、酒店和攻略
 
+[按首末站计算住处通勤](docs/journey.md#住哪儿更合适) · [跨日预约与小队迟到](docs/field-guide.md) · [逐时天气与改道](docs/monitoring.md#按时段看天气) · [批量攻略和视频抽听](docs/workshop.md)
+
 [点此查看路线计算、行李比较、报价监控与视频导入说明](docs/journey.md)。重庆示例的步行和驾车使用预存的公开路网查询，少量公交换乘信息按示例提供。新行程请配置高德 Web 服务或自己的 OSRM。点相邻两站间的交通条查看步骤、时间、估费和绕行情况。
 
 [逐段交通](docs/segment.jpg) · [提前寄存与回站取件比较](docs/baggage.jpg)
