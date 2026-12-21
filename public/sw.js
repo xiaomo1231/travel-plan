@@ -1,4 +1,4 @@
-const cache = "escape-v11";
+const cache = "escape-v12";
 self.onactivate = (e) =>
   e.waitUntil(
     Promise.all([
@@ -12,6 +12,7 @@ self.onactivate = (e) =>
       caches.delete("escape-v8"),
       caches.delete("escape-v9"),
       caches.delete("escape-v10"),
+      caches.delete("escape-v11"),
       self.clients.claim(),
     ]),
   );
@@ -23,6 +24,11 @@ self.oninstall = (e) =>
         c.addAll([
           "/",
           "/app.js",
+          "/mobile.css",
+          "/field.js",
+          "/onroad.js",
+          "/app.webmanifest",
+          "/escape.svg",
           "/inbox.js",
           "/core.js",
           "/rooms.js",

@@ -1,3 +1,4 @@
+import { meetFor, rolls, dueList, commitment } from "./public/field.js";
 import { randomUUID } from "node:crypto";
 import { days } from "./public/core.js";
 import { plan, clock } from "./public/legs.js";
@@ -241,7 +242,54 @@ function collect(t, now) {
       t.guideInbox[0].id,
     );
   const d = (Date.parse(here.date) - Date.parse(t.start)) / 86400000;
+  if (d >= 0 && d < days(t)) {
+    for (const r of dueList(t, d)) {
+      if (r.done) continue;
+      const { by, due, risk } = commitment(t, r);
+      const diff = due - here.min;
+      const late = here.min - (due + r.buffer);
+      if (diff > 30 || late > 30) continue;
+      const title =
+        r.kind + " · " + (late > 0 ? "请确认是否完成" : by + " 前到场");
+      put(
+        "reserve:" + r.id,
+        "journey",
+        title,
+        [r.title, r.place, risk].filter(Boolean).join(" · "),
+        "booking",
+        r.id,
+        (31 - late) * 60000,
+        String(r.updated),
+        r.kind + "安排，请在 " + by + " 前到场。请查看随身夹。",
+      );
+    }
+  }
   if (cfg?.lead && d >= 0 && d < days(t)) {
+    const meeting = meetFor(t, d);
+    if (meeting.confirmed && meeting.time) {
+      const diff =
+        +meeting.time.slice(0, 2) * 60 +
+        Number(meeting.time.slice(3)) -
+        here.min;
+      const statuses = rolls(t, d);
+      if (
+        diff >= 0 &&
+        diff <= cfg.lead &&
+        !t.members.every((m) => statuses[m.id]?.state === "已到达")
+      ) {
+        put(
+          "meet:" + d,
+          "journey",
+          meeting.time + " 集合",
+          meeting.place,
+          "gather",
+          String(d),
+          (diff + 1) * 60000,
+          meeting.key,
+          "请在 " + meeting.time + " 按计划集合，到了记得报到。",
+        );
+      }
+    }
     const route = plan(t, d),
       next = route.items.find((x) => !x.done);
     if (next) {
@@ -534,7 +582,7 @@ export function createMonitor(db, read) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
+      "SELECT code FROM trips WHERE json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
     )) {
       try {
         sync(read(code));

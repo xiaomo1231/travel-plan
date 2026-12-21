@@ -2,15 +2,11 @@ import { day, days, settle, billParts, balances, leave } from "./core.js";
 import { expense } from "./expenses.js";
 import { rooms } from "./rooms.js";
 import { plan, clock, mins } from "./legs.js";
+import { bookingWarnings, meetFor, tripClock, rolls } from "./field.js";
 import { coords } from "./map.js";
 
 const allDates = (t) => Array.from({ length: days(t) }, (_, i) => day(t, i));
-const today = (t) => {
-  const now = new Date();
-  return new Date(now.getTime() - now.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 10);
-};
+const today = (t) => tripClock(t).date;
 // Convert local wall time at the departure city to an instant. Never guess at a DST gap or repeated hour.
 export function instant(wall, zone) {
   if (!wall || !zone || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(wall))
@@ -259,12 +255,11 @@ export function companion({
     const variants = (t.variants || []).filter((x) => x.d === d);
     const groups = (t.groups || []).filter((x) => x.d === d);
     const rain = t.weather?.forecast?.find((f) => f.date === day(t, d))?.rain;
-    const counts = [...t.members].filter(
-      (m) => t.roll?.[m.id]?.d === d && t.roll[m.id].meet === t.meet,
-    );
-    return `<details class="tripDrawer" ${groups.length || (!t.weather?.error && rain >= (t.monitor?.rain ?? 50) && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => t.roll[m.id].state === "已到达").length + " 人" : ""}</summary>
+    const statuses = rolls(t, d);
+    const counts = t.members.filter((m) => statuses[m.id]);
+    return `<details class="tripDrawer" ${groups.length || (!t.weather?.error && rain >= (t.monitor?.rain ?? 50) && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => statuses[m.id].state === "已到达").length + " 人" : ""}</summary>
   ${row(btn("mix", "拼一条路线", "layers", "soft") + btn("rollForm", "报个到", "users", "soft") + cap(btn("breakout", "新建分组", "plus", "link")))}
-  ${counts.length ? join(counts, (m) => `<p>${esc(m.name)} · ${esc(t.roll[m.id].state)}　${esc(t.roll[m.id].detail)} <small>${new Date(t.roll[m.id].at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small></p>`) : ""}
+  ${counts.length ? join(counts, (m) => `<p>${esc(m.name)} · ${esc(statuses[m.id].state)}　${esc(statuses[m.id].detail)} <small>${tripClock(t, statuses[m.id].at).time}</small></p>`) : ""}
   ${join(
     groups,
     (
@@ -387,10 +382,14 @@ export function companion({
     );
     modal(
       "核对当天安排",
-      join(v.items, (x, i) => {
-        const leg = v.legs[i];
-        return `<div class="entry"><b>${x.time}　${esc(x.title)}</b> ${x.done ? "已完成" : ""}<p>${esc(x.note)}</p>${leg ? `<small>${leg.choice ? leg.choice.minutes + " 分钟" + (leg.late ? " · 可能迟到 " + leg.late + " 分钟" : "") : "交通待查"}</small>` : ""}</div>`;
-      }) +
+      join(
+        bookingWarnings(t, d, stops),
+        (s) => '<p class="warn">' + esc(s) + "</p>",
+      ) +
+        join(v.items, (x, i) => {
+          const leg = v.legs[i];
+          return `<div class="entry"><b>${x.time}　${esc(x.title)}</b> ${x.done ? "已完成" : ""}<p>${esc(x.note)}</p>${leg ? `<small>${leg.choice ? leg.choice.minutes + " 分钟" + (leg.late ? " · 可能迟到 " + leg.late + " 分钟" : "") : "交通待查"}</small>` : ""}</div>`;
+        }) +
         "<p>" +
         esc(v.warnings.join(" · ")) +
         "</p>" +
@@ -552,7 +551,10 @@ export function companion({
   function openQueue(t) {
     modal(
       "本机待同步",
-      "<p>联网后逐条确认。队友可能已记过相同消费，请先核对。移除仅删除本机草稿。</p>" +
+      (get().offline
+        ? btn("retrySync", "重新连接", "refresh-cw", "soft")
+        : "") +
+        "<p>联网后逐条确认。队友可能已记过相同消费，请先核对。移除仅删除本机草稿。</p>" +
         join(
           queue(t),
           (x) =>
@@ -610,8 +612,8 @@ export function companion({
     const remain = Math.ceil((at - Date.now()) / 60000);
     if (remain > 90 || remain < -(p.travel + p.buffer)) return "";
     if (
-      ["已出发", "已到达"].includes(t.roll?.[t.me]?.state) &&
-      t.roll[t.me].at >= at - 2 * 3600000
+      ["已出发", "已到达"].includes(rolls(t, 0)[t.me]?.state) &&
+      rolls(t, 0)[t.me].at >= at - 2 * 3600000
     )
       return "";
     return btn(
@@ -665,14 +667,19 @@ export function companion({
    ${btn("calendar", "导出出门提醒", "download", "link")}`;
   }
   function checkin(t, d) {
-    const s = t.roll?.[t.me];
+    const s = rolls(t, d)[t.me],
+      meet = meetFor(t, d);
     modal(
       "集合报到",
       "<p>第 " +
         (d + 1) +
         " 天 · " +
-        esc(t.meet || "集合地点待定") +
-        "</p>" +
+        esc(
+          [meet.time, meet.place || "集合地点待定"].filter(Boolean).join(" "),
+        ) +
+        '</p><input type="hidden" name="meetKey" value="' +
+        esc(meet.key) +
+        '">' +
         select(
           "state",
           "当前进度",
@@ -976,6 +983,22 @@ export function companion({
         t.items.find((s) => s.id === x.p.id)?.title !== x.original
       )
         throw Error("原地点已变化，请核对最新行程后重新打卡");
+      const stop = x.action === "done" && t.items.find((v) => v.id === x.p.id);
+      if (
+        stop &&
+        x.p.wasTitle != null &&
+        (stop.d !== x.p.wasDay || stop.time !== x.p.wasTime)
+      )
+        throw Error("行程日期或时间已变化，请重新核对后打卡");
+      if (stop && !!stop.done === x.p.value) {
+        if (confirm("小队已有相同进度。只移除这条本机草稿？")) {
+          remove(t, id);
+          render();
+          if (queue(t).length) openQueue(t);
+          else document.querySelector("dialog").close();
+        }
+        return;
+      }
       const summary =
         x.action === "bill"
           ? "\n付款 " +
@@ -990,6 +1013,7 @@ export function companion({
       if ((await mutate(x.action, x.p)) === false) return;
       remove(t, id);
       render();
+      if (queue(t).length) openQueue(get().t);
     },
     settlement(t) {
       modal(
@@ -1035,7 +1059,16 @@ export function companion({
       return mutate("support", { id });
     },
     async useVariant(t, d, id) {
-      if (!confirm("只切换这一天没走完的部分？旧安排会保留在当天备选中。"))
+      const option = t.variants.find((x) => x.id === id);
+      const warn = bookingWarnings(t, option.d, option.items);
+      if (
+        !confirm(
+          [
+            ...warn,
+            "只切换这一天没走完的部分？旧安排会保留在当天备选中。",
+          ].join("\n"),
+        )
+      )
         return;
       await mutate("useVariant", { id });
     },
@@ -1052,7 +1085,13 @@ export function companion({
             field("startAt", "分开时间", "14:00", "time", "required") +
               field("until", "汇合时间", "17:00", "time", "required"),
           ) +
-          field("meet", "汇合位置和出口", t.meet, "text", "required") +
+          field(
+            "meet",
+            "汇合位置和出口",
+            meetFor(t, d).place,
+            "text",
+            "required",
+          ) +
           area(
             "choices",
             "分组安排，每行一组",
@@ -1217,6 +1256,7 @@ export function companion({
     pack,
     csv,
     account,
+    queue,
     billFields,
     line,
     banner,

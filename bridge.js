@@ -2,7 +2,14 @@ import { sourceLink } from "./browser.js";
 import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
-import { day } from "./public/core.js";
+import {
+  meetFor,
+  tripClock,
+  rolls,
+  dueList,
+  commitment,
+} from "./public/field.js";
+import { day, days } from "./public/core.js";
 export function makeBridge(db, read, save, monitor) {
   const tickets = new Map();
   const scans = new Map();
@@ -198,6 +205,31 @@ export function makeBridge(db, read, save, monitor) {
       const items = t.items
         .slice()
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
+      const local = tripClock(t);
+      const on = local.active ? local.index : 0;
+      const number = Number(q.match(/\d+/)?.[0] || on + 1) - 1;
+      if (
+        /^(集合|报到|预约|随身夹)/.test(q) &&
+        (!Number.isInteger(number) || number < 0 || number >= days(t))
+      )
+        return "请核对行程天数";
+      if (/^(预约|随身夹)/.test(q)) {
+        return (
+          dueList(t, number)
+            .filter((x) => !x.done)
+            .map(
+              (x) =>
+                x.kind +
+                " · " +
+                x.time +
+                "，" +
+                commitment(t, x).by +
+                " 前到场，请在网页核对详情。",
+            )
+            .join("\n")
+            .slice(0, 900) || "当天没有待办的预约。"
+        );
+      }
       const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
       if (/^(分组|自由活动|现场|排队|天气)/.test(q)) {
         const d =
@@ -251,13 +283,19 @@ export function makeBridge(db, read, save, monitor) {
             .slice(0, 1300) || "当天暂无天气或有效现场报告。"
         );
       }
-      if (/集合|在哪见|哪里见|几点见/.test(q) && !q.startsWith("记账")) {
-        const first = items[0];
-        const match = first?.title === t.meet;
+      if (/集合|报到|在哪见|哪里见|几点见/.test(q) && !q.startsWith("记账")) {
+        if (number < 0 || number >= days(t)) return "请核对行程天数";
+        const first = items.find((x) => x.d === number),
+          m = meetFor(t, number);
+        const arrived = Object.values(rolls(t, number)).filter(
+          (x) => x.state === "已到达",
+        ).length;
         return [
-          "集合地点 · " + (t.meet || first?.title || "待定"),
-          match ? day(t, first.d) + " " + first.time : "",
-          bagResult(t, first)?.title,
+          (m.confirmed ? "集合地点 · " : "首站参考，待确认 · ") +
+            (m.place || "待定"),
+          day(t, number) + " " + m.time,
+          "已报到 " + arrived + "/" + t.members.length + " 人",
+          first && bagResult(t, first)?.title,
         ]
           .filter(Boolean)
           .join("\n");
@@ -306,10 +344,10 @@ export function makeBridge(db, read, save, monitor) {
           .slice(0, 1200);
       }
       if (/怎么走|交通|怎么去|几点出发/.test(q) && !q.startsWith("记账")) {
-        const next = items.find((x) => !x.done);
+        const next = items.find((x) => !x.done && (!local.active || x.d >= on));
         if (!next) return "暂无待完成安排。";
         const legs = plan(t, next.d).legs;
-        const l = legs.find((x) => x.b.id === next.id) || legs[0],
+        const l = legs.find((x) => x.b.id === next.id),
           c = l?.choice;
         if (!c) return "这段还没有核实的路线，请先查看地图。";
         return [
@@ -330,7 +368,7 @@ export function makeBridge(db, read, save, monitor) {
           .slice(0, 1300);
       }
       if (/下一|接下来|去哪/.test(q) && !q.startsWith("记账")) {
-        const next = items.find((x) => !x.done);
+        const next = items.find((x) => !x.done && (!local.active || x.d >= on));
         return next
           ? "按全队打卡进度，下一站是 " + line(next)
           : "当前没有待完成的安排。";

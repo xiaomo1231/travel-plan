@@ -1,4 +1,6 @@
-import { days, settle } from "./public/core.js";
+import { day, days, settle } from "./public/core.js";
+import { meetFor, types } from "./public/field.js";
+import { mins } from "./public/legs.js";
 import { expense } from "./public/expenses.js";
 import { rooms } from "./public/rooms.js";
 
@@ -76,17 +78,118 @@ export function tripAction(
       x.updated = now;
       break;
     }
+    case "catchUp": {
+      const d = dateIndex();
+      check(
+        Array.isArray(p.ids) && p.ids.length > 0 && p.ids.length <= 100,
+        "请选择已走完的地点",
+      );
+      const stops = t.items.filter(
+        (x) => x.d === d && !x.done && p.ids.includes(x.id),
+      );
+      check(stops.length === p.ids.length, "小队进度有变，请核对后再补登");
+      for (const x of stops) {
+        x.done = true;
+        x.doneAt = now;
+      }
+      break;
+    }
+    case "meeting": {
+      captain();
+      const d = dateIndex(),
+        place = required(p.place, 120);
+      check(/^([01]\d|2[0-3]):[0-5]\d$/.test(p.time), "请核对集合时间");
+      if (!d) {
+        for (const profile of Object.values(t.profiles || {}))
+          profile.plannedMeet ??= t.meet;
+        t.meet = place;
+      }
+      (t.meetings ??= {})[d] = {
+        date: day(t, d),
+        place,
+        time: p.time,
+        detail: String(p.detail || "")
+          .trim()
+          .slice(0, 160),
+        version: uid(),
+        at: now,
+      };
+      break;
+    }
+    case "reservation": {
+      captain();
+      const d = dateIndex(),
+        buffer = Number(p.buffer);
+      check(
+        types.includes(p.kind) && /^([01]\d|2[0-3]):[0-5]\d$/.test(p.time),
+        "请核对类型与时间",
+      );
+      check(
+        Number.isInteger(buffer) &&
+          buffer >= 0 &&
+          buffer <= 360 &&
+          mins(p.time) >= buffer,
+        "请核对提前量，跨日准备请另建前一天的提醒",
+      );
+      const stop = t.items.find((x) => x.d === d && x.id === p.stop);
+      check(!p.stop || stop, "地点已变更，请重新选择");
+      const list = (t.reservations ??= []);
+      const prior = p.id ? locate(list) : null;
+      check(prior || list.length < 150, "最多 150 条安排");
+      const value = {
+        id: prior?.id || uid(),
+        d,
+        date: day(t, d),
+        kind: p.kind,
+        title: required(p.title, 90),
+        time: p.time,
+        place: required(p.place, 120),
+        detail: String(p.detail || "")
+          .trim()
+          .slice(0, 300),
+        buffer,
+        stop: stop?.id || "",
+        stopTitle: stop?.title || "",
+        done: false,
+        updated: now,
+      };
+      if (prior) Object.assign(prior, value);
+      else list.push(value);
+      break;
+    }
+    case "finishBooking":
+    case "deleteBooking": {
+      captain();
+      const r = locate(t.reservations);
+      if (a === "deleteBooking")
+        t.reservations = t.reservations.filter((x) => x.id !== p.id);
+      else {
+        r.done = !r.done;
+        r.updated = now;
+      }
+      break;
+    }
     case "roll": {
       check(["准备中", "已出发", "已到达", "可能迟到"].includes(p.state));
-      (t.roll ??= {})[me] = {
+      const d = dateIndex(),
+        meet = meetFor(t, d);
+      check(!p.meetKey || !!meet.place, "请先确认当天的集合地点");
+      check(
+        !p.meetKey || p.meetKey === meet.key,
+        "集合安排有变，请核对后重新报到",
+      );
+      const result = {
         state: p.state,
         detail: String(p.detail || "")
           .trim()
           .slice(0, 100),
         at: now,
-        meet: t.meet,
-        d: dateIndex(),
+        meet: meet.place,
+        key: meet.key,
+        d,
       };
+      (t.roll ??= {})[me] = result;
+      ((t.rollDays ??= {})[d] ??= {})[me] = result;
       break;
     }
     case "condition": {
@@ -252,11 +355,18 @@ export function tripAction(
       backup();
       t.items = t.items.filter((s) => s.d !== x.d || s.done);
       for (const candidate of x.items) {
-        const same = old.find(
-          (o) => o.title === candidate.title && o.time === candidate.time,
-        );
+        const matches = old.filter((o) => o.title === candidate.title);
+        const same =
+          matches.find((o) => o.time === candidate.time) ||
+          (matches.length === 1 &&
+          x.items.filter((o) => o.title === candidate.title).length === 1
+            ? matches[0]
+            : null);
         const next = item(candidate, t);
-        if (same) next.id = same.id;
+        if (same) {
+          next.id = same.id;
+          if (!next.loc) next.loc = same.loc;
+        }
         t.items.push(next);
       }
       t.variants = t.variants.filter((v) => v.id !== x.id);
