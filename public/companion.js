@@ -296,13 +296,13 @@ export function companion({
         .map((v) => [v.title, v.items]),
       [
         "收藏地点",
-        t.notes
-          .flatMap((n) => n.spots || [])
-          .map((s) => ({
+        t.notes.flatMap((n) =>
+          (n.spots || []).map((s) => ({
             ...s,
             guide: n.text.split("\n").slice(0, 2).join("\n"),
             time: "14:00",
           })),
+        ),
       ],
     ];
     modal(

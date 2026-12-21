@@ -43,6 +43,7 @@ export function savedPlans(t) {
   const rules = t.criteria || criteria({});
   const avoid = toList(rules.avoid),
     must = toList(rules.must);
+  const favorites = Object.values(t.favorites || {}).flat();
   const candidates = [];
   const seen = new Set();
   for (const source of t.notes.slice(0, 100)) {
@@ -72,6 +73,7 @@ export function savedPlans(t) {
       candidates.push({
         ...spot,
         food,
+        likes: favorites.filter((s) => s === spot.title).length,
         required: must.some((a) => k.includes(a)),
         inside: indoor.test(k),
         cost: amount,
@@ -164,7 +166,8 @@ export function savedPlans(t) {
               ),
             );
           const score =
-            (x.required ? -1500 : 0) +
+            (x.required ? -1500 : 0) -
+            Math.min(60, x.likes * 12) +
             (ride?.minutes ?? (last ? 50 : 0)) +
             (start - arrive) * 0.7 +
             (mode === 2 && !x.inside ? 100 : 0) +

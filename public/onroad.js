@@ -45,7 +45,7 @@ export function onRoad({
   refresh,
   kit,
 }) {
-  let geo;
+  let geo, alternate;
   function prefer(t) {
     const choice = localStorage[modeKey(t)];
     return choice ? choice === "road" : phone() && tripClock(t).active;
@@ -89,7 +89,9 @@ export function onRoad({
     const booking =
       (today && x.open.find((r) => mins(r.time) >= local.min)) || x.open[0];
     const f = t.weather?.forecast.find((w) => w.date === date);
-    const rain = f && !t.weather.error && f.rain >= (t.monitor?.rain ?? 50);
+    const stale =
+      f && (t.weather.error || Date.now() - t.weather.date >= 10800000);
+    const rain = f && !stale && f.rain >= (t.monitor?.rain ?? 50);
     const soon = booking && commitment(t, booking);
     const remaining = route.items.filter((o) => !o.done && o !== next);
     const shift = x.gap != null && x.gap < -5;
@@ -134,7 +136,7 @@ export function onRoad({
     ${line("near", "locate-fixed", "附近", "按距离找当天的站点", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
     ${unchecked.length && !done ? line("tab", "list-checks", "出门检查", unchecked[0].title.split(" · ").pop(), unchecked.length + " 项待核对", "4") : ""}
-    ${f ? line("roadWeather", "cloud-sun", t.weather.city, (t.weather.error ? "旧预报 · " : "") + "降水 " + (f.rain ?? "—") + "% · 最高 " + (f.high ?? "—") + "°C", rain ? "看备选" : "天气") : ""}</div>
+    ${f ? line("roadWeather", "cloud-sun", t.weather.city, (stale ? "旧预报 · " : "") + "降水 " + (f.rain ?? "—") + "% · 最高 " + (f.high ?? "—") + "°C", rain ? "看备选" : "天气") : ""}</div>
     ${remaining.length ? `<div class="line"><h3>接下来</h3>${btn("journey", "当天交通", "route", "link")}</div>${join(remaining, (s) => `<button class="upcoming" data-a="stop" data-id="${s.id}"><time>${s.time}</time>${art(s)}<b>${esc(s.title)}</b>${icon("chevron-right")}</button>`)}` : ""}
     ${
       done
@@ -144,7 +146,7 @@ export function onRoad({
           )}</details>`
         : ""
     }
-    ${row(btn("roadPlans", "备选 " + variants.length + " · 分组", "git-branch", "link") + btn("shareDay", "分享当天", "send", "link") + btn("refreshTrip", "刷新", "refresh-cw", "link"))}
+    ${row(btn("roadPlans", "备选 " + variants.length + " · 分组", "git-branch", "link") + btn("shareUpdate", "小队简报", "messages-square", "link") + btn("shareDay", "分享当天", "send", "link") + btn("refreshTrip", "刷新", "refresh-cw", "link"))}
     <small>按 ${esc(local.zone)} 显示目的地时间${t.captain ? "，可在提醒设置中修改" : ""}。路线时间为估算。${get().offline ? "正使用离线副本。" : ""}</small>
    </div>`;
   }
@@ -300,6 +302,68 @@ export function onRoad({
     );
   }
 
+  function proposeDay(t, d) {
+    const { route, open, meet, reports, local, today } = onDay(t, d);
+    const rain = t.weather?.forecast?.find((f) => f.date === day(t, d))?.rain;
+    const active = reports.map((x) => x.title + " · " + x.state);
+    const forecast =
+      rain != null && !t.weather.error && Date.now() - t.weather.date < 10800000
+        ? "当天降水概率 " + rain + "%"
+        : "";
+    const suggestion = active.some((x) => /排队|拥挤|人多/.test(x))
+      ? "人多"
+      : forecast && rain >= (t.monitor?.rain ?? 50)
+        ? "下雨"
+        : "少走路";
+    modal(
+      "重排剩下的行程",
+      `<p>${day(t, d)}${today ? " · 当地 " + local.time : ""}　${forecast}</p>
+    ${join(active, (x) => `<p>${esc(x)}</p>`)}` +
+        select(
+          "topic",
+          "怎么调整",
+          ["下雨", "人多", "晚出发", "少走路", "就近吃饭", "其他"],
+          suggestion,
+        ) +
+        area("q", "其他想法", "", "maxlength=600") +
+        `<h3>保留哪些安排</h3><small>已打卡的地点、已确认的集合首站和已关联预约的地点会保留。</small>${join(
+          route.items.filter((x) => !x.done),
+          (x) => {
+            const fixed =
+              open.some((r) => r.stop === x.id) ||
+              (meet.confirmed && meet.stop === x);
+            return `<label class="choice"><input type="checkbox" name="keep" value="${esc(x.id)}" ${fixed ? "checked disabled" : ""}>${x.time}　${esc(x.title)}${fixed ? " · 固定" : ""}</label>`;
+          },
+        )}${t.search ? '<label class="choice"><input name="research" type="checkbox">按城市、日期和调整方向联网检索一次</label>' : ""}
+    <p>将团队行程与补充说明交给模型，生成后由你挑选，再交小队讨论。</p>`,
+      "requestReroute",
+      "看看备选",
+    );
+  }
+  async function suggestDay(t, d, p) {
+    const form = dialog.querySelector("form");
+    const keep = new FormData(form).getAll("keep");
+    const r = await request("reroute", { ...p, d, keep });
+    if (!form.isConnected || !dialog.open || get().t !== t) return;
+    alternate = { code: t.code, d, options: r.options };
+    modal(
+      "临时路线对照",
+      `<p>主线没有改动。请先确认哪些地点被替换，尤其留意交通和预约。</p>${join(
+        r.options,
+        (
+          x,
+          i,
+        ) => `<section class="entry"><h3>${esc(x.title)}</h3><p>${esc(x.reason)}</p>
+    ${x.removed.length ? `<p>不再安排 · ${esc(x.removed.join("、"))}</p>` : ""}
+    ${join(x.stops, (s) => `<p><b>${s.time}　${esc(s.title)}</b><br>${esc(s.note)}</p>`)}
+    <small>已知路程 ${x.minutes} 分钟 · ${x.missing} 段待查</small>
+    ${join(x.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}
+    ${btn("saveDayOption", "提交为当天备选", "git-branch", "soft", i)}</section>`,
+      )}
+    ${join(r.sources, (s) => `<a href="${esc(s.url)}" target="_blank" rel="noreferrer">${esc(s.title || "查看资料")}</a>`)}
+    ${btn("aiDay", "调整要求", "edit", "link")}`,
+    );
+  }
   function options(t, d, id) {
     const { next, route } = onDay(t, d);
     const current = route.items.find((x) => x.id === id) || next;
@@ -313,6 +377,9 @@ export function onRoad({
           )
         : "") +
         kit.reports(t, d) +
+        (next && t.ai
+          ? btn("aiDay", "让 AI 重排剩下的行程", "route", "wide")
+          : "") +
         (next ? btn("shift", "晚点出发，重排剩余时间", "clock", "wide") : "") +
         btn("roadPlans", "看当天备选和分组", "layers", "wide") +
         btn("mix", "自己拼一条路线", "plus", "wide") +
@@ -408,6 +475,16 @@ export function onRoad({
     const { t, d, offline } = get();
     if (!t) return false;
     switch (a) {
+      case "aiDay":
+        proposeDay(t, d);
+        break;
+      case "saveDayOption": {
+        if (alternate?.code !== t.code || alternate.d !== d)
+          throw Error("行程已变，请重新选择");
+        const { stops, title } = alternate.options[+id];
+        await mutate("variant", { d, stops, title });
+        break;
+      }
       case "roadDates":
         modal(
           "选择日期",
@@ -486,6 +563,9 @@ export function onRoad({
         modal(
           "天气与备选",
           get().forecast(day(t, d)) +
+            (t.ai && onDay(t, d).next
+              ? btn("aiDay", "准备一条备选", "route", "primary")
+              : "") +
             btn("changePlan", "看看其他安排", "git-branch", "soft"),
         );
         break;
@@ -706,6 +786,10 @@ export function onRoad({
   }
   async function submit(a, p) {
     const { t, d } = get();
+    if (a === "requestReroute") {
+      await suggestDay(t, d, p);
+      return true;
+    }
     if (a === "catchUp") {
       const ids = new FormData(dialog.querySelector("form")).getAll("passed");
       if (!ids.length) throw Error("请选择已经走完的地点");

@@ -1,3 +1,4 @@
+import { quoteState, quotePanel, movement } from "./quotes.js";
 import { describe, rhythmFields } from "./rhythm.js";
 import { imports } from "./imports.js";
 import { plan, leg, clock, names, dist, detours } from "./legs.js";
@@ -57,6 +58,7 @@ export function extras({
           : "等待后台复查";
     const notes = [
       next,
+      quoteState(w),
       w.lastSuccess ? "最近读到报价 " + time(w.lastSuccess) : "",
       w.failures ? "连续失败 " + w.failures + " 次" : "",
     ]
@@ -64,6 +66,9 @@ export function extras({
       .join(" · ");
     return (
       `<div class="watchStatus"><small>${notes}</small>${cap(btn("editWatch", "调整", "", "link", w.id))}</div>` +
+      (w.attempts?.length
+        ? `<details><summary>复查日志 · 最近 ${w.attempts.length} 次</summary>${join(w.attempts, (x) => `<p>${time(x.at)} · ${x.manual ? "手动" : "后台"} · ${esc(x.state)}${x.count ? " " + x.count + " 条" : ""}<br><small>耗时 ${(x.elapsed / 1000).toFixed(1)} 秒</small></p>`)}</details>`
+        : "") +
       (w.observations?.length
         ? `<details><summary>${esc(w.observations[0].label)} · ${w.observations[0].price} ${esc(w.currency)}${w.change ? " · 有降价" : ""}</summary><small>仅队长可见，页面金额与已核实总价分开记录。</small>${join(w.observations, (x) => `<p>${time(x.at)}　${x.price}　${esc(x.label)}</p>`)}</details>`
         : "")
@@ -265,6 +270,16 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
             ["3", "6", "12", "24"],
             String(w.hours),
           ) +
+          (w.reference || w.coupon
+            ? ""
+            : field(
+                "drop",
+                "同名报价降幅达到多少时提醒（%，0 关闭）",
+                w.drop || 0,
+                "number",
+                "min=0 max=100 step=1 required",
+              ) +
+              "<small>比较相邻两次记录，网页金额须经人工核对且说明相同。条件仍需下单前确认。</small>") +
           "<p>从上次复查开始计算。修改不会恢复已暂停的任务。</p>",
         "adjustWatch",
         "保存监控",
@@ -281,7 +296,7 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
           ) +
             `<details class="dispatchHelp"><summary>用 SerpApi 监控酒店或机票</summary><p>按 ${esc(t.currency)} 查询，定时刷新会消耗接口额度。浏览器查价可单独使用。</p>${row(btn("hotelWatch", "监控酒店", "bed", "soft") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings", "link"))}</details>`,
         )}
-${t.watches?.length ? `<div class="line"><h3>正在监控 ${t.watches.filter((w) => w.active).length} 项</h3>${btn("inbox", "旅行提醒", "bell", "link")}</div><small>部署机在线时定时复查，时间按当前设备显示。价格仅供参考，不会自动预订。</small>` : ""}
+${quotePanel(t, esc, time)}${t.watches?.length ? `<div class="line"><h3>正在监控 ${t.watches.filter((w) => w.active).length} 项</h3>${btn("inbox", "旅行提醒", "bell", "link")}</div><small>部署机在线时定时复查，时间按当前设备显示。价格仅供参考，不会自动预订。</small>` : ""}
 ${
   join(
     [...(t.watches || [])].sort(
@@ -297,9 +312,9 @@ ${
     ${cap(row(btn("checkPrice", "复查网页", "refresh-cw", "link", w.id) + (w.candidates?.length ? btn("reviewPage", "查看推荐", "", "link", w.id) : "") + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + btn("removeWatch", "删除", "", "link", w.id)))}</section>`
         : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
 ${status(w)}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
-${w.alert && !w.error && !w.candidates?.length ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
-${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${w.history.length > 1 ? "较上次 " + (w.history[0].price - w.history[1].price).toFixed(2) : ""}</p>` : ""}
-${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
+${w.alert && !quoteState(w) ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
+${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${movement(w) ? "同名报价变化 " + movement(w).change.toFixed(2) + "（" + movement(w).percent + "%）" : w.history.length > 1 ? "上次产品或条件不同" : ""}</p>` : ""}
+${cap(w.hotel && w.date === t.start && w.end === t.end && !quoteState(w) ? btn("linkLodging", "合并房费与通勤", "bed", "soft", w.id) : "")}${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
 <details><summary>报价记录 · ${w.history.length}</summary>${join(w.history, (q) => `<p>${time(q.at)}　${q.price}　${esc(q.name)} ${/^https:\/\/(www\.)?google\.com\//.test(q.link) ? `<a target="_blank" rel="noreferrer" href="${esc(q.link)}">复核</a>` : ""}</p>`)}</details>
 ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice || w.change ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
   ) ||
@@ -451,7 +466,12 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
         (result
           ? `<p>${esc(result.why)}</p><small>${esc(result.source)}</small>${x.note && x.note !== "全员集合，确认行李寄存" ? `<p>${esc(x.note)}</p>` : ""}`
           : "") +
-        (x.guide ? `<h3>到达后</h3><p>${esc(x.guide)}</p>` : "") +
+        (x.guide
+          ? `<h3>到达后</h3><p class="arrivalGuide">${esc(x.guide)}</p>`
+          : "") +
+        (x.citations?.length
+          ? `<details><summary>规划时的依据 · ${x.citations.length} 条</summary><small>引用由模型选择，营业和预约请以出发当天为准。</small>${join(x.citations, (s) => `<p><a target="_blank" rel="noreferrer" href="${esc(s.url)}">${esc(s.platform)} · ${esc(s.title)}</a>${s.ad ? "可能含推广" : ""} ${s.at ? esc(new Date(s.at).toLocaleDateString()) : ""}</p>`)}</details>`
+          : "") +
         (x.title.includes("重庆北站北广场") ? guide : "") +
         row(
           (plan(t, d).items[0]?.id === x.id

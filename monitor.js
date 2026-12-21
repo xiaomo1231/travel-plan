@@ -1,10 +1,11 @@
+import { quoteState, movement, lodgingInputs } from "./public/quotes.js";
 import { meetFor, rolls, dueList, commitment } from "./public/field.js";
 import { randomUUID } from "node:crypto";
 import { days } from "./public/core.js";
 import { plan, clock } from "./public/legs.js";
 
 const hour = 3600000;
-const types = ["weather", "journey", "price"];
+const types = ["weather", "journey", "price", "team"];
 export function settings(p) {
   const zone = String(p.zone || "")
     .trim()
@@ -60,7 +61,7 @@ function muted(cfg, now) {
     { hm } = local(cfg.zone, now);
   return a < b ? hm >= a && hm < b : a !== b && (hm >= a || hm < b);
 }
-function collect(t, now) {
+function collect(t, now, job, batch) {
   const cfg = t.monitor;
   const here = local(cfg?.zone || t.weather?.zone || "Asia/Shanghai", now);
   const entries = [];
@@ -86,6 +87,91 @@ function collect(t, now) {
       send,
       expires: now + duration,
     });
+  const completed = batch.filter((x) => ["ready", "failed"].includes(x.state));
+  if (completed.length)
+    put(
+      "guideBatch",
+      "private",
+      "批量攻略等你核对",
+      completed.filter((x) => x.state === "ready").length +
+        " 条已提取 · " +
+        completed.filter((x) => x.state === "failed").length +
+        " 条需要处理",
+      "openLibrary",
+      "",
+      72 * hour,
+      completed[0].id,
+    );
+  if (job && job.state !== "running")
+    put(
+      "planning",
+      "private",
+      job.state === "ready" ? "路线草稿可以审阅了" : "规划已暂停",
+      job.message || "队员暂时看不到草稿，请先核对再发起讨论。",
+      "goPlans",
+      "",
+      48 * hour,
+      job.id + job.state,
+    );
+  const round = t.round;
+  if (round && now - (round.closed || round.at) < 7 * 24 * hour) {
+    const total = Object.keys(t.ballots || {}).length;
+    const msg = round.closed ? "主线已更新" : "有新路线可以投票";
+    put(
+      "round",
+      "team",
+      msg,
+      round.closed
+        ? "出发前再核对集合和交通。"
+        : total + " 人已选 · 可按天表达偏好",
+      round.closed ? "tab" : "goPlans",
+      round.closed ? "0" : "1",
+      24 * hour,
+      round.id + !!round.closed,
+      msg + "，请打开旅行页查看。",
+    );
+    if (!round.closed && total >= t.size)
+      put(
+        "voted",
+        "private",
+        "全队都选好了",
+        "可按天拼接并发布主线。",
+        "goPlans",
+        "",
+        24 * hour,
+        round.id,
+      );
+  }
+  const ideas = t.ideas?.filter((x) => !x.status) || [];
+  if (ideas.length)
+    put(
+      "ideas",
+      "private",
+      "有行程建议待决定",
+      ideas.length + " 项 · 采纳前请核对交通",
+      "tab",
+      "2",
+      48 * hour,
+      ideas[0].id,
+    );
+  if (t.size > 1 && !round && Object.keys(t.profiles || {}).length === t.size)
+    put(
+      "allReady",
+      "private",
+      "小队需求已收齐",
+      "可以开始规划候选路线。",
+      "goPlans",
+      "",
+    );
+  if (here.date <= t.end)
+    for (const x of lodgingInputs(t).filter((y) => y.stale))
+      put(
+        "lodging:" + x.id,
+        "private",
+        x.title + " 暂停比价",
+        x.stale + "，已从住宿排名和规划参考中移出。",
+        "showHousing",
+      );
   for (const w of t.watches || []) {
     const label =
       w.hotel || w.coupon || w.reference ? w.query : w.from + " → " + w.to;
@@ -102,6 +188,32 @@ function collect(t, now) {
       );
       continue;
     }
+    if (!w.error && w.next && now - w.next > 20 * 60000)
+      put(
+        "overdue:" + w.id,
+        "private",
+        label + " · 后台复查延迟",
+        "已超过计划时间 20 分钟，请检查部署机或关闭正在占用的浏览窗口。",
+        "watches",
+        w.id,
+        6 * hour,
+        String(w.next),
+      );
+    if (
+      !w.error &&
+      quoteState(w, now) === "报价已过期" &&
+      now - w.history[0].at > w.hours * hour + 30 * 60000
+    )
+      put(
+        "stale:" + w.id,
+        "private",
+        label + " · 报价已过期",
+        "上次总价不再用于规划，请核实当前价格。",
+        "watches",
+        w.id,
+        12 * hour,
+        String(w.history[0].at),
+      );
     if (w.error) {
       if (w.failures >= 2)
         put(
@@ -113,6 +225,36 @@ function collect(t, now) {
           w.id,
         );
       continue;
+    }
+    const diff = movement(w);
+    if (
+      w.drop &&
+      diff &&
+      diff.percent <= -w.drop &&
+      !quoteState(w, now) &&
+      !w.alert &&
+      w.dismissedDrop !== diff.at
+    ) {
+      const title =
+        (w.hotel ? "酒店" : "机票") + "报价下降 " + -diff.percent + "%";
+      put(
+        "drop:" + w.id,
+        "price",
+        title,
+        label +
+          " · " +
+          diff.previous +
+          " → " +
+          w.history[0].price +
+          " " +
+          (w.currency || t.currency) +
+          "，请核对条件",
+        "watches",
+        w.id,
+        diff.at + w.hours * hour - now,
+        String(diff.at),
+        title + "，请打开旅行页核实条件。",
+      );
     }
     if (w.change && now - w.change.at < 24 * hour) {
       put(
@@ -136,7 +278,7 @@ function collect(t, now) {
         w.id,
       );
     }
-    if (w.alert && !w.candidates?.length && now - w.alert.at < w.hours * hour) {
+    if (w.alert && !quoteState(w, now) && now - w.alert.at < w.hours * hour) {
       const value = w.alert.price + " " + (w.currency || t.currency);
       const text = (w.hotel ? "住宿" : "机票") + "达到目标价 · " + value;
       put(
@@ -335,7 +477,7 @@ function collect(t, now) {
   }
   return entries;
 }
-export function createMonitor(db, read) {
+export function createMonitor(db, read, job = () => null, batches = () => []) {
   db.exec(`
  CREATE TABLE IF NOT EXISTS notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,code TEXT NOT NULL,tag TEXT NOT NULL,stamp TEXT NOT NULL,topic TEXT NOT NULL,title TEXT NOT NULL,detail TEXT NOT NULL,action TEXT NOT NULL,ref TEXT NOT NULL,send TEXT NOT NULL,at INTEGER NOT NULL,expires INTEGER NOT NULL,live INTEGER NOT NULL);
  CREATE INDEX IF NOT EXISTS notices_trip ON notices(code,live,seq);
@@ -349,7 +491,7 @@ export function createMonitor(db, read) {
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
   function sync(t, now = Date.now()) {
-    const latest = collect(t, now);
+    const latest = collect(t, now, job(t), batches(t));
     const map = new Map(latest.map((x) => [x.key, x]));
     for (const row of all(
       "SELECT seq,tag,stamp,expires,detail,title,ref,send FROM notices WHERE code=? AND live=1",
@@ -582,7 +724,7 @@ export function createMonitor(db, read) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
+      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
     )) {
       try {
         sync(read(code));

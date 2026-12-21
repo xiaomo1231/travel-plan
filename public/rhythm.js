@@ -1,3 +1,4 @@
+import { lodgingInputs } from "./quotes.js";
 import { days } from "./core.js";
 export const priorities = [
   "综合考虑",
@@ -122,14 +123,16 @@ export function rhythmFields({ grid, field, select, area, btn }, v = {}) {
 }
 export function rankLodging(t) {
   const v = t.rhythm || {};
-  const offers = (t.lodging || []).map((x) => ({
-    ...x,
-    total:
-      (x.nightlyCents != null ? x.nightlyCents / 100 : x.night * x.rooms) *
-        (days(t) - 1) +
-      x.commute * t.size * days(t),
-    over: v.roundTrip ? Math.max(0, x.minutes - v.roundTrip) : 0,
-  }));
+  const offers = lodgingInputs(t)
+    .filter((x) => !x.stale)
+    .map((x) => ({
+      ...x,
+      total:
+        (x.nightlyCents != null ? x.nightlyCents / 100 : x.night * x.rooms) *
+          (days(t) - 1) +
+        x.commute * t.size * days(t),
+      over: v.roundTrip ? Math.max(0, x.minutes - v.roundTrip) : 0,
+    }));
   return offers.sort(
     (a, b) =>
       a.over - b.over ||

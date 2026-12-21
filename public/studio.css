@@ -1,0 +1,464 @@
+.studio {
+  --pine: #246052;
+  --wash: #edf4ee;
+  --rule: #d9e4df;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.studio :is(h2, h3, p) {
+  margin: 0;
+}
+.studio :is(h2, h3) {
+  text-wrap: balance;
+}
+.studio h2 {
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+.studio h3 {
+  font-size: 18px;
+  margin-top: 25px;
+}
+.studio p {
+  margin: 6px 0;
+  line-height: 1.75;
+  max-width: 68ch;
+}
+.studio .warn,
+.routeFacts strong {
+  color: #a23721;
+}
+.studio :is(.row, summary + small) {
+  margin-block: 10px;
+}
+.workHeading,
+.sourceRow,
+.crewBrief,
+.routeFacts,
+.studioTabs,
+.routeName {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+}
+.workHeading {
+  margin-top: 26px;
+  flex-wrap: wrap;
+}
+.workHeading:first-child {
+  margin-top: 0;
+}
+.workHeading h3 {
+  margin: 0;
+}
+.studioTabs {
+  border-bottom: 1px solid var(--line);
+  justify-content: flex-start;
+  gap: 28px;
+  margin: 17px 0 20px;
+}
+.studioTabs button {
+  padding: 10px 1px;
+  font-size: 15px;
+  border-radius: 0;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+}
+.studioTabs button.selected {
+  border-color: var(--red);
+  color: var(--red);
+}
+.studio details {
+  padding: 9px 0;
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.studio summary {
+  padding: 9px 0;
+  font-weight: 600;
+}
+.studio summary small {
+  font-weight: 400;
+}
+.studio summary::marker {
+  color: var(--pine);
+}
+.crewBrief {
+  align-items: flex-start;
+}
+.crewBrief details {
+  border: 0;
+  flex: 1;
+  padding: 0;
+}
+.crewBrief summary {
+  font-size: 16px;
+}
+.studio .row {
+  gap: 5px;
+}
+.studio :is(a, button) {
+  min-height: 41px;
+}
+.studio a {
+  display: flex;
+  width: fit-content;
+  justify-content: flex-start;
+  padding: 8px 0 2px;
+  text-align: left;
+}
+.studio .sourceCopy,
+.routeBody p {
+  white-space: pre-line;
+}
+.studio .sourceRow,
+.mixDay {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.studio .sourceRow div {
+  min-width: 0;
+}
+.studio .sourceRow button,
+.crewBrief button {
+  flex: none;
+}
+.emptyStudio,
+.draftStatus {
+  margin: 24px 0;
+  padding: 20px 22px;
+  border-radius: 12px;
+  color: #193e36;
+  background: var(--wash);
+}
+.draftStatus p,
+.draftStatus small,
+.emptyStudio p {
+  color: #3c594e;
+}
+.emptyStudio h3 {
+  margin-top: 0;
+}
+.studio .draftStatus .row {
+  margin-bottom: 0;
+}
+.studio .draftStatus .soft,
+.studio .emptyStudio .soft {
+  background: var(--pine);
+  color: white;
+}
+.studio .routeSheet {
+  padding: 0;
+}
+.studio .routeSheet:first-of-type {
+  border-top: 1px solid var(--line);
+}
+.studio .routeSheet > summary {
+  display: block;
+  padding: 20px 0 22px;
+  list-style: none;
+}
+.routeSheet > summary::-webkit-details-marker {
+  display: none;
+}
+.routeSheet[open] > summary {
+  border-bottom: 1px solid var(--rule);
+}
+.routeSheet[open] > summary svg {
+  transform: rotate(180deg);
+}
+.routeName b {
+  flex: 1;
+  min-width: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+.routeName .serial {
+  font:
+    italic 26px/1.15 Georgia,
+    serif;
+  color: var(--red);
+}
+.routeName small {
+  color: var(--pine);
+}
+.routeSample {
+  font-weight: 400;
+  color: #47534e;
+  line-height: 1.85;
+  margin: 12px 0 9px;
+}
+.routeFacts {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 3px 18px;
+  color: var(--pine);
+  font-size: 14px;
+  font-weight: 500;
+  margin-top: 10px;
+}
+.routeBody {
+  padding: 16px 0;
+}
+.routeBody .routeDay {
+  padding: 20px 0 2px;
+}
+.routeBody .routeDay > .line {
+  background: var(--wash);
+  color: var(--pine);
+  padding: 10px 14px;
+  border-radius: 7px;
+  flex-wrap: wrap;
+}
+.routeBody .routeDay > .line small {
+  color: #3c594e;
+}
+.routeStop {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 9px;
+  padding: 15px 0 8px;
+}
+.routeStop time {
+  font-weight: 600;
+  font-size: 17px;
+}
+.routeStop b {
+  font-size: 16px;
+}
+.studio .routeStop details {
+  padding: 0;
+  border: 0;
+}
+.studio .routeStop summary,
+.studio .routeStop button {
+  padding: 6px 0;
+  font-size: 14px;
+  color: var(--pine);
+}
+.routeDay .between {
+  margin: 4px 0 0 73px;
+  padding: 8px 0 3px;
+  color: #40675b;
+  border-top: 1px dashed var(--rule);
+  font-size: 14px;
+}
+.depthChoice {
+  margin: 18px 0 8px;
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+}
+.depthChoice legend {
+  font-size: 15px;
+  font-weight: 650;
+  padding: 0 0 5px;
+}
+.depthChoice label {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 10px;
+  margin: 0;
+  font-size: 14px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.depthChoice label:has(:checked) {
+  background: #edf4ee;
+  color: #184e40;
+}
+.depthChoice input {
+  margin: 0;
+  width: 18px;
+  height: 18px;
+  accent-color: #246052;
+  flex: none;
+}
+.depthChoice small {
+  display: block;
+  color: #4a6058;
+}
+.studio :is(button, a, summary):focus-visible,
+.depthChoice label:focus-within {
+  outline: 2px solid #246052;
+  outline-offset: 2px;
+}
+.studio ::selection {
+  background: #f9d5bf;
+  color: var(--ink);
+}
+dialog:has(.routeSheet) {
+  width: min(720px, 96vw);
+}
+@media (max-width: 650px) {
+  .studioTabs {
+    justify-content: space-between;
+    gap: 6px;
+    margin: 12px 0 14px;
+  }
+  .studioTabs button {
+    padding-inline: 7px;
+  }
+  .studio h2 {
+    font-size: 22px;
+  }
+  .studio button {
+    min-height: 44px;
+  }
+  .studio .row {
+    column-gap: 4px;
+  }
+  .studio .row button {
+    padding-inline: 10px;
+  }
+  .studio .routeName {
+    gap: 9px;
+  }
+  .studio .routeName b {
+    font-size: 18px;
+  }
+  .studio .routeSheet > summary {
+    padding: 17px 0;
+  }
+  .studio .routeSample {
+    font-size: 14px;
+  }
+  .routeDay .between {
+    margin-left: 55px;
+    font-size: 13px;
+  }
+  .routeStop {
+    grid-template-columns: 48px minmax(0, 1fr);
+    gap: 7px;
+  }
+  .routeStop time {
+    font-size: 15px;
+  }
+  .routeBody .routeDay > .line {
+    padding: 9px;
+  }
+  .emptyStudio,
+  .draftStatus {
+    padding: 15px;
+  }
+  .routeFacts {
+    font-size: 13px;
+    gap: 3px 12px;
+  }
+  .routeSheet summary p {
+    font-size: 14px;
+    font-weight: 400;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .routeSheet[open] .routeBody {
+    animation: openSheet 0.21s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes openSheet {
+    from {
+      transform: translateY(-4px);
+      clip-path: inset(0 0 14%);
+      opacity: 0.72;
+    }
+    to {
+      transform: translateY(0);
+      clip-path: inset(0);
+      opacity: 1;
+    }
+  }
+}
+.routeName .print {
+  width: 49px;
+  border-radius: 8px;
+}
+.compareDates {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 12px;
+}
+.compareDates button {
+  padding-inline: 2px;
+  min-height: 43px;
+}
+.compareDay {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+}
+.compareDay > strong {
+  font-size: 18px;
+}
+@media (max-width: 600px) {
+  .studio .routeName .serial {
+    display: none;
+  }
+  .studio .routeName .print {
+    width: 42px;
+  }
+  .studio .routeName small {
+    white-space: nowrap;
+  }
+  .studio .crewBrief {
+    gap: 5px;
+  }
+}
+.travelSettings section {
+  margin: 21px 0 6px;
+}
+.travelSettings section:first-child {
+  margin-top: 9px;
+}
+.travelSettings h3 {
+  font-size: 14px;
+  color: #426456;
+  margin-bottom: 5px;
+}
+.travelSettings .wide,
+.travelSettings summary {
+  width: 100%;
+  text-align: left;
+  background: none;
+  border-radius: 0;
+  border-top: 1px solid var(--line);
+  padding: 12px 3px;
+  min-height: 46px;
+  margin: 0;
+  gap: 13px;
+  font-size: 15px;
+}
+.travelSettings .wide::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: solid #787d76;
+  border-width: 1.5px 1.5px 0 0;
+  margin-left: auto;
+  margin-right: 6px;
+}
+.travelSettings .wide:hover,
+.travelSettings summary:hover {
+  background: #f4f4ee;
+}
+.travelSettings .wide svg {
+  color: #356152;
+}
+.travelSettings details {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+.travelSettings details summary {
+  font-weight: 600;
+}
+.travelSettings details .wide {
+  padding-left: 18px;
+}
+.arrivalGuide {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}

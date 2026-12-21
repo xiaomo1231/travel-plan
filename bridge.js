@@ -1,3 +1,5 @@
+import { dailyBrief } from "./public/brief.js";
+import { compareQuotes, quoteState } from "./public/quotes.js";
 import { sourceLink } from "./browser.js";
 import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
@@ -165,6 +167,38 @@ export function makeBridge(db, read, save, monitor) {
         save(t);
         return "已送交队长。进入「链接与视频攻略」确认链接后再读取。";
       }
+      if (/^(方案|投票|规划进度)$/.test(q)) {
+        if (!t.round) return "还没有发起候选投票。";
+        if (t.round.closed) return "本轮已经结束，请以网页主线为准。";
+        const votes = Object.values(t.ballots || {});
+        return [
+          "已有 " + votes.length + " 人提交选择。请在旅行网页的路线工坊投票。",
+          ...t.plans.map(
+            (v, i) =>
+              "方案 " +
+              (i + 1) +
+              " · " +
+              v.items.length +
+              " 站 · " +
+              votes.filter((x) => x.pick === i).length +
+              " 票",
+          ),
+        ].join("\n");
+      }
+      if (q === "比价") {
+        return (
+          (compareQuotes(t)
+            .map(
+              (g) =>
+                g.label +
+                "\n" +
+                g.quotes.map((x) => x.source + " " + x.price).join("，"),
+            )
+            .join("\n")
+            .slice(0, 1150) || "暂时没有可比较的总价。") +
+          "\n仅含复查周期内已核实或接口返回的总价。具体房型、行李额、税费和退改请在网页核对。"
+        );
+      }
       if (/^(查价|酒店价格|机票价格)$/.test(q)) {
         const prices = (t.watches || []).filter(
           (w) =>
@@ -177,14 +211,11 @@ export function makeBridge(db, read, save, monitor) {
           prices
             .map((w) => {
               const v = w.history[0];
-              const state =
-                w.error ||
-                w.candidates?.length ||
-                Date.now() - v.at > w.hours * 3600000
-                  ? "待复核"
-                  : w.page
-                    ? "人工核实"
-                    : "接口查询";
+              const state = quoteState(w)
+                ? "待复核"
+                : w.page
+                  ? "人工核实"
+                  : "接口查询";
               const stamp = new Date(v.at).toLocaleString("zh-CN", {
                 timeZone: "Asia/Shanghai",
                 hour12: false,
@@ -207,7 +238,29 @@ export function makeBridge(db, read, save, monitor) {
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
       const local = tripClock(t);
       const on = local.active ? local.index : 0;
-      const number = Number(q.match(/\d+/)?.[0] || on + 1) - 1;
+      const number = q.includes("明天")
+        ? local.index + 1
+        : Number(q.match(/\d+/)?.[0] || on + 1) - 1;
+      if (/^(简报|早报|晚报|今天安排|明天安排|明天行程)/.test(q))
+        return dailyBrief(t, number);
+      if (/^备选/.test(q)) {
+        const list = (t.variants || []).filter((x) => x.d === number);
+        return list.length
+          ? list
+              .map(
+                (v, k) =>
+                  "备选 " +
+                  (k + 1) +
+                  " · " +
+                  v.items.map((s) => s.time + " " + s.title).join(" → ") +
+                  " · " +
+                  v.votes.length +
+                  " 人赞同",
+              )
+              .join("\n")
+              .slice(0, 1150) + "\n仍按主线走，队长在网页确认后再换。"
+          : "当天没有待选路线。";
+      }
       if (
         /^(集合|报到|预约|随身夹)/.test(q) &&
         (!Number.isInteger(number) || number < 0 || number >= days(t))
@@ -232,10 +285,7 @@ export function makeBridge(db, read, save, monitor) {
       }
       const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
       if (/^(分组|自由活动|现场|排队|天气)/.test(q)) {
-        const d =
-          Number(
-            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
-          ) - 1;
+        const d = number;
         if (!Number.isInteger(d) || d < 0 || d >= 60) return "请核对行程天数";
         if (/^(分组|自由活动)/.test(q))
           return (
@@ -313,10 +363,7 @@ export function makeBridge(db, read, save, monitor) {
         );
       }
       if (/^(通勤|今天坐多久|今日交通|路上多久)/.test(q)) {
-        const d =
-          Number(
-            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
-          ) - 1;
+        const d = number;
         const v = plan(t, d);
         if (!v.items.length) return "当天暂无安排。";
         const longest = v.legs
@@ -374,10 +421,7 @@ export function makeBridge(db, read, save, monitor) {
           : "当前没有待完成的安排。";
       }
       if (/^行程/.test(q)) {
-        const d =
-          Number(
-            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
-          ) - 1;
+        const d = number;
         return (
           items
             .filter((x) => x.d === d)
@@ -402,7 +446,7 @@ export function makeBridge(db, read, save, monitor) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 方案 · /trip 比价 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

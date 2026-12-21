@@ -1,0 +1,636 @@
+import {
+  audit,
+  combine,
+  evidence,
+  mentions,
+  sourceInfo,
+  venueNotes,
+  preflight,
+} from "./review.js";
+import { day, days } from "./core.js";
+import { describe } from "./rhythm.js";
+const stamp = (n) =>
+  n
+    ? new Date(n).toLocaleString("zh-CN", {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "日期待查";
+const indices = (t) => Array.from({ length: days(t) }, (_, i) => i);
+const labels = ["路线", "攻略", "住宿与查价"];
+
+export function workshop({
+  get,
+  esc,
+  btn,
+  icon,
+  join,
+  cap,
+  area,
+  choice,
+  modal,
+  dialog,
+  row,
+  money,
+  mutate,
+  request,
+  act,
+  render,
+  lodging,
+  art,
+  name,
+}) {
+  let section = 0,
+    owner = "",
+    mix = [],
+    draft;
+  const hide = (k, v) => `<input type="hidden" name="${k}" value="${esc(v)}">`;
+  const details = (key, title, body, open = false) =>
+    `<details data-fold="${key}" ${open ? "open" : ""}><summary>${title}</summary>${body}</details>`;
+  function ref(x) {
+    const v = sourceInfo(x.url);
+    return v
+      ? `<a href="${esc(v.url)}" target="_blank" rel="noreferrer">${esc(v.platform)} · ${esc(x.title || "打开原文")}${icon("external-link")}</a><small>${stamp(x.at || x.date)}${x.ad ? " · 可能含推广" : ""}</small>`
+      : "";
+  }
+  function checks(report) {
+    return `<div class="routeFacts"><span>已知路程 ${report.minutes} 分钟</span><span>${report.cost ? "已列人均约 " + money(report.cost * 100) : "人均金额待查"}</span>${report.count ? `<strong>${report.count} 处需留意</strong>` : ""}${report.unknown ? `<strong>${report.unknown} 段待查</strong>` : ""}</div>${join(report.issues, (x) => `<p class="warn">${esc(x)}</p>`)}`;
+  }
+  function stages(j) {
+    return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索 · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
+  }
+  function job(t) {
+    const j = t.planning;
+    if (!j) return "";
+    const running = j.state === "running",
+      ready = j.state === "ready";
+    return `<section class="draftStatus" aria-live="polite"><div class="line"><strong>${running ? "正在规划" : ready ? "草稿已完成" : "规划已暂停"} · ${esc(j.depth)}</strong><small>${stamp(j.updated)}</small></div>
+   <p>${esc(j.message || j.stage)}${running ? "，可以离开页面。" : ""}</p>
+   ${stages(j)}${j.changed ? '<p class="warn">队伍要求、收藏或主线有变化，旧稿只能查看，请重新规划。</p>' : ""}
+   ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed ? btn("resumePlan", "从断点继续", "play", "soft", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
+  }
+  function itinerary(t, p, k, catalog, privateView = false) {
+    const a = audit(t, p.items),
+      round = t.round;
+    const score = privateView ? null : round?.scores[k];
+    const extra = [
+      ["summary", "取舍"],
+      ["food", "吃什么"],
+      ["hotel", "住哪里"],
+      ["rain", "下雨时"],
+      ["access", "抵达与返程"],
+    ].filter(([key]) => p[key]);
+    const scene =
+      p.items.find(
+        (x) => x.title !== t.meet && !/车站|北站|集合|入住/.test(x.title),
+      ) || p.items[0];
+    const header = `<div class="routeName">${scene ? art(scene) : ""}<span class="serial">${String(k + 1).padStart(2, "0")}</span><b>${esc(p.name)}</b>${score ? `<small>${score.total} 票</small>` : ""}${icon("chevron-down")}</div>
+    <div class="routeSample">${p.items
+      .slice()
+      .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time))
+      .slice(0, 5)
+      .map((x) => esc(x.title))
+      .join(" → ")}${p.items.length > 5 ? " …" : ""}</div>${checks(a)}`;
+    const content = `<div class="routeBody">
+    <small>共 ${p.items.length} 站。金额按地点估价与已知同币种交通相加，零或未填不代表免费。${a.priceGaps ? a.priceGaps + " 段交通未计。" : ""}</small>
+    ${join(extra, ([key, label]) => `<p><b>${label}</b>　${esc(p[key])}</p>`)}
+    ${score?.notes.length ? `<h3>大家的意见</h3>${join(score.notes, (x) => `<p>${esc(x)}</p>`)}` : ""}
+    ${!privateView ? row((round && !round.closed ? btn("ballotForm", "选这套", "check", "soft", k) : "") + cap(btn("buildMix", "核对后采用", "layers", "link", k) + (!t.planning && t.ai ? btn("generate", "从这套细化", "sliders-horizontal", "link", k) : ""))) : ""}
+    ${join(a.daily, (z) => {
+      const items = p.items
+        .map((x, i) => ({ x, i }))
+        .filter(({ x }) => x.d === z.d)
+        .sort((a, b) => a.x.time.localeCompare(b.x.time));
+      return `<section class="routeDay"><div class="line"><b>${day(t, z.d).slice(5)}　第 ${z.d + 1} 天</b><small>${z.minutes} 分钟在路上${score?.days[z.d] ? " · " + score.days[z.d] + " 人偏爱这天" : ""}</small></div>
+      ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
+      ${join(items, ({ x, i }, n) => {
+        const leg = z.routes[n - 1];
+        const refs = (x.refs || [])
+          .map((id) => catalog[id - 1])
+          .filter(Boolean);
+        const sources = refs.length
+          ? refs
+          : mentions(catalog, x.title).slice(0, 4);
+        const route = !leg
+          ? ""
+          : leg.mode
+            ? `${esc(leg.mode)} ${leg.minutes} 分钟 · ${leg.total == null ? "价格待查" : leg.total ? esc(leg.currency) + " " + leg.total + " / 全队" : "免费"}${leg.detour ? " · 留意绕路" : ""}`
+            : "路程待查";
+        return `${route ? `<div class="between">${route}${leg.checked ? " · " + stamp(leg.checked) : ""}</div>` : ""}
+        <div class="routeStop"><time>${x.time}</time><div><b>${esc(x.title)}</b>${x.cost ? `　<small>约 ${money(x.cost * 100)} / 人</small>` : ""}<p>${esc(x.note)}</p>${x.match ? `<small>高德自动匹配 · ${esc(x.match)}，请核对</small>` : ""}
+        ${x.guide || sources.length || leg?.source ? details("info-" + k + "-" + i, "指引与依据", `<p>${esc(x.guide)}</p>${leg?.source ? "<small>交通 · " + esc(leg.source) + "</small>" : ""}${sources.length ? "<p>" + (refs.length ? "模型引用，需核对原文" : "同名资料，仅供对照") + "</p>" : ""}${join(sources, ref)}`) : ""}
+        ${privateView ? "" : cap(btn("pick", "单独加入", "plus", "link", k + "-" + i))}</div></div>`;
+      })}</section>`;
+    })}</div>`;
+    return `<details class="routeSheet" data-fold="route-${round?.id || "local"}-${k}"><summary>${header}</summary>${content}</details>`;
+  }
+  function routes(t) {
+    const r = t.round,
+      concerns = preflight(t);
+    const pending = t.members.filter((m) => !t.submitted.includes(m.id));
+    const catalog = r?.report?.catalog || evidence(t);
+    return `<div class="crewBrief">${details(
+      "ready",
+      `小队需求已交 ${t.submitted.length} / ${t.size} 人`,
+      `<p>${pending.length ? "还差 " + pending.map((m) => esc(m.name)).join("、") : "已加入的成员都填好了"}${t.members.length < t.size ? " · 另有 " + (t.size - t.members.length) + " 人未加入" : ""}</p><small>只有选择交给 AI 的个人需求会用于规划，仅队长可见的内容需由队长自行协调。</small>${row(btn("profile", "我的需求", "edit", "link") + btn("invite", "邀请队友", "user-plus", "link"))}`,
+    )}
+     ${!t.profile ? btn("profile", "填写需求", "edit", "soft") : ""}</div>
+   ${cap(row(btn("criteria", "路线要求", "sliders-horizontal") + btn("traffic", "通勤与作息", "clock") + btn("config", t.ai ? "模型设置" : "接入 AI", "settings")))}
+   ${describe(t.rhythm) ? `<p>${esc(describe(t.rhythm))}</p>` : ""}
+   ${concerns.length ? details("conflicts", "需要商量的安排 · " + concerns.length + " 处", join(concerns, (x) => `<p class="warn">${esc(x)}</p>`) + row(btn("pocket", "核对预约", "tickets", "link") + cap(btn("criteria", "改要求", "edit", "link")))) : ""}
+   ${job(t)}
+   ${
+     t.plans.length
+       ? `<div class="workHeading"><h3>${r?.closed ? "本轮已发布" : r ? "小队选路线" : "候选路线"}</h3><small>${r ? r.count + " 人已选" : "展开查看每天的安排"}</small></div>
+    ${r?.priceWarning ? `<p class="warn">${esc(r.priceWarning)}</p>` : ""}
+    ${r?.changed ? '<p class="warn">出行要求、资料或主线有更新，请重新核对候选。</p>' : ""}
+    ${r?.closed ? `<p>${stamp(r.closed)} 已更新主线。${r.picks ? esc(r.picks.map((k, d) => "第 " + (d + 1) + " 天" + (k === -1 ? "保留原线" : "用方案 " + (k + 1))).join("，")) : ""}</p>` : ""}
+    ${r?.report ? details("report", "规划记录 · " + stamp(r.report.at), stages(r.report) + join(r.report.catalog, ref)) : ""}
+    ${row((t.plans.length > 1 ? btn("compareDays", "逐日对照", "calendar-days", "soft", 0) : "") + (r && !r.closed ? btn("ballotForm", r.my ? "已选方案 " + (r.my.pick + 1) + " · 修改" : "投票选路线", "check", "soft") : "") + cap(btn("buildMix", "按天拼路线", "layers", "soft") + btn("history", "历史版本", "history", "link")))}
+    ${join(t.plans, (p, i) => itinerary(t, p, i, catalog))}`
+       : `<div class="emptyStudio"><h3>${t.captain ? "从想去的地方开始" : "等队长发起选路线"}</h3><p>${t.captain ? "先用快速规划看看每天去哪，再挑一套细化。" : "先填自己的出行需求，也可以把想去的店放进攻略。"}</p>${btn("openLibrary", "去收集攻略", "bookmark-plus", "soft")}</div>`
+   }`;
+  }
+  function library(t) {
+    const refs = evidence(t);
+    const spots = venueNotes(t);
+    const support = new Map((t.hearts || []).map((x) => [x.title, x]));
+    const batch = t.guideBatch || [];
+    return `${row(btn("video", "链接与视频", "clapperboard", "soft") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
+   ${batch.length ? `<div class="workHeading"><h3>待处理的攻略</h3><small>仅队长可见</small></div>${join(batch, (x) => `<div class="sourceRow"><div><b>${esc(x.source)} · ${esc(x.title || x.link)}</b><p>${x.state === "ready" ? x.count + " 个地点 · " + esc(x.scope) : x.state === "waiting" ? "排队中" : x.state === "reading" ? "正在读取" : esc(x.reason)}</p></div>${btn("guideReview", x.state === "ready" ? "核对" : "查看", "chevron-right", "link", x.id)}</div>`)}` : ""}
+   <div class="workHeading"><h3>收藏地点</h3><small>${spots.length} 个</small></div>
+   ${
+     spots.length
+       ? `<small>点「我想去」会计入下一轮规划，队友只见人数。平台提及可能是转载，分店和推广需另查。</small>${join(
+           spots,
+           (s, i) => {
+             const v = support.get(s.title);
+             const m = mentions(refs, s.title);
+             const count = new Set(m.map((x) => x.platform)).size;
+             return details(
+               "spot" + i,
+               `${esc(s.title)}　<small>${v?.count ? v.count + " 人想去 · " : ""}${count ? count + " 个平台提及" : "手动记录"}${m.some((x) => x.ad) ? " · 留意推广" : ""}</small>`,
+               btn(
+                 "favoriteSpot",
+                 v?.mine ? "已选想去 · 取消" : "我想去",
+                 "heart",
+                 v?.mine ? "soft" : "link",
+                 i,
+               ) +
+                 (s.range
+                   ? `<p>${esc(s.range)}${s.disagree ? " · 资料不一致，请核对分店和日期" : ""}</p>`
+                   : "") +
+                 join(
+                   s.entries,
+                   (x) =>
+                     `<p>${name(x.by)} · ${esc(x.note)}${cap(btn("pickSpot", "加入主线", "plus", "link", x.i + "-" + x.j))}</p>`,
+                 ) +
+                 join(m, ref),
+             );
+           },
+         )}`
+       : "<p>把门店、景点或视频里的地点收藏到这里，规划时可以一起参考。</p>"
+   }
+   <h3>原始资料</h3>
+   ${join(t.notes, (x, i) => details("note" + i, esc(x.text.split("\n")[0].slice(0, 66)), `<small>${name(x.by)} · ${stamp(x.at)}</small><p class="sourceCopy">${esc(x.text)}</p>${t.captain || x.by === t.me ? btn("removeGuide", "移除这条收藏", "trash-2", "link", i) : ""}`))}
+   ${join([...t.sources].reverse(), (x) => `<div class="entry">${ref(x)}<p>${esc(x.text)}</p></div>`)}`;
+  }
+  function setOwner(t) {
+    if (owner !== t.code + t.me) {
+      section = 0;
+      owner = t.code + t.me;
+      mix = [];
+      draft = null;
+    }
+  }
+  function view(t, offline) {
+    setOwner(t);
+    const b = t.guideBatch || [];
+    return `<div class="studio"><div class="workHeading"><h2>路线工坊</h2>${offline ? "" : section === 0 ? cap(!t.planning ? btn("generate", t.plans.length ? "再规划" : "开始规划", "sparkles", "primary") : "") : section === 1 ? cap(btn("accounts", "平台登录", "key-round", "link")) : btn("watches", "查看监控", "bell", "primary")}</div>
+   <p>${esc(t.origin)}${t.origin ? " → " : ""}${esc(t.city)} · ${days(t)} 天 · ${t.size} 人</p>
+   <div class="studioTabs">${join(labels, (l, i) => btn("studioTab", l + (i === 1 && b.length ? " " + b.length : ""), "", i === section ? "selected" : "", i))}</div>
+   ${
+     offline
+       ? "<p>回到网络后再核对路线和报价。已发布的行程可离线查看。</p>" +
+         btn("tab", "查看行程", "map", "soft", 0)
+       : section === 0
+         ? routes(t)
+         : section === 1
+           ? library(t)
+           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("inbox", "提醒设置", "bell"))}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
+   }</div>`;
+  }
+
+  function generate(t, id, parent) {
+    const selected = id !== "" && id != null;
+    const local = !parent && t.notes.some((x) => x.spots?.length);
+    const options = [
+      ["快速", "先看几条走法", t.ai ? "1 次模型请求" : "本地模板或收藏"],
+      ...(t.ai
+        ? [
+            [
+              "认真",
+              "细排餐食、住宿和交通",
+              Math.ceil(days(t) / 5) + " 次模型请求",
+            ],
+            [
+              "深度",
+              "用路段和预约再修一稿",
+              Math.ceil(days(t) / 5) * 2 + " 次模型请求",
+            ],
+          ]
+        : []),
+      ...(local
+        ? [["用收藏排路线", "只按收藏和已填规则排序", "本地，不调用 AI"]]
+        : []),
+    ];
+    modal(
+      "规划候选路线",
+      `<p>已交需求 ${t.submitted.length} / ${t.size} 人。${selected ? "在「" + esc((parent || t).plans[id].name) + "」上继续调整。" : ""}</p>
+   ${join(preflight(t).slice(0, 4), (x) => `<p class="warn">${esc(x)}</p>`)}
+   <fieldset class="depthChoice"><legend>规划深度</legend>${join(options, ([key, title, text]) => `<label><input name="depth" type="radio" value="${key}" ${key === (selected ? "认真" : "快速") ? "checked" : ""}><span><b>${key}</b>　${title}<small>${text}</small></span></label>`)}</fieldset>
+   ${
+     t.ai
+       ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
+   <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + "<small>认真最多 3 次、深度最多 6 次，仅检索团队目的地、日期和公开路线要求。</small>" : "<small>未接入搜索，将使用已有资料。</small>"}
+   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
+   <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
+       : ""
+   }
+   <p class="localHint">本地排序不理解补充说明，生成后将替换上一轮候选和投票。主线不变。</p>`,
+      "planForm",
+      "开始规划",
+    );
+    const update = () => {
+      const depth = dialog.querySelector("[name=depth]:checked").value;
+      const local = !t.ai || depth === "用收藏排路线";
+      dialog.querySelector(".localHint").hidden = !local;
+      if (t.ai) {
+        dialog.querySelector(".aiOptions").hidden = local;
+        dialog.querySelector(".networkOptions").hidden = depth === "快速";
+      }
+    };
+    dialog.querySelector(".depthChoice").onchange = update;
+    update();
+  }
+  function compareDays(t, d) {
+    modal(
+      "逐日对照",
+      `<div class="compareDates">${d ? btn("compareDays", "前一天", "chevron-left", "link", d - 1) : "<span></span>"}<strong>${day(t, d)}</strong>${d + 1 < days(t) ? btn("compareDays", "后一天", "chevron-right", "link", d + 1) : "<span></span>"}</div>
+     <div class="studio">${join(t.plans, (p, k) => {
+       const list = p.items
+         .filter((x) => x.d === d)
+         .sort((a, b) => a.time.localeCompare(b.time));
+       if (!list.length) return `<p>${esc(p.name)} · 当天没有安排</p>`;
+       const z = audit(t, p.items).daily[d];
+       const total = list.reduce((sum, x) => sum + (x.cost || 0), 0);
+       return `<section class="compareDay"><strong>${esc(p.name)}</strong>
+       <p>${list.map((x) => x.time + " " + esc(x.title)).join(" → ")}</p>
+       <div class="routeFacts"><span>已知交通 ${z.minutes} 分钟</span><span>${total ? "站点人均约 " + money(total * 100) : "站点费用待查"}</span>${z.unknown ? `<strong>${z.unknown} 段待查</strong>` : ""}</div>
+       ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
+       ${t.round && !t.round.closed ? btn("preferDay", "这天选它，继续填票", "check", "link", d + "-" + k) : ""}</section>`;
+     })}</div>`,
+    );
+  }
+  function ballot(t, id) {
+    const prev = t.round.my;
+    const pick = id !== "" && id != null ? +id : prev?.pick;
+    modal(
+      "选喜欢的路线",
+      `<p>每人一票，可以改选。小队只看到票数和不署名的意见，部署机保留投票关联。小队人数少时仍可能猜出作者。</p>
+   ${hide("round", t.round.id)}${hide("previous", prev?.id || "")}
+   <fieldset class="depthChoice"><legend>整体更喜欢</legend>${join(t.plans, (x, k) => `<label><input type="radio" name="pick" value="${k}" required ${pick === k ? "checked" : ""}><span>${esc(x.name)}<small>${x.items.length} 站</small></span></label>`)}</fieldset>
+   ${details(
+     "daily",
+     "按天单独选（可选）",
+     join(indices(t), (d) => selectDay(t, d, prev?.days[d] ?? -1, false)),
+     prev?.days.some((x) => x >= 0),
+   )}
+   ${area("note", "希望怎么改？可以给出替代地点或时间", prev?.note || "", "maxlength=380")}
+   <small>意见会显示在所选方案下，队长可选择交给 AI 参考。请勿填写私密信息。</small>${prev ? btn("withdraw", "撤回我的选择", "", "link", prev.id) : ""}`,
+      "ballot",
+      "提交选择",
+    );
+  }
+  function selectDay(t, d, selected, build) {
+    const options = t.plans.map((x, i) => {
+      const items = x.items.filter((y) => y.d === d);
+      if (!items.length) return "";
+      const n = t.round?.scores[i].days[d];
+      return `<option value="${i}" ${selected === i ? "selected" : ""}>${i + 1} · ${esc(x.name)}${n ? "（" + n + " 票）" : ""}</option>`;
+    });
+    return `<label>${day(t, d)}<select name="pick${d}"><option value="-1">${build ? "保留当天主线" : "这天都可以"}</option>${options.join("")}</select></label>`;
+  }
+  function builder(t, from) {
+    if (from !== "back") {
+      mix = indices(t).map((d) => {
+        if (from != null && from !== "") {
+          try {
+            combine(
+              t,
+              t.plans,
+              indices(t).map((i) => (i === d ? +from : -1)),
+            );
+            return +from;
+          } catch {
+            return -1;
+          }
+        }
+        return -1;
+      });
+    }
+    modal(
+      "拼一条小队路线",
+      `<p>只替换选中的日期。全程保留已打卡地点，新安排从最后打卡时刻之后接上。</p>${t.round?.count ? btn("useVotes", "按每日最高票填入", "check", "soft") + "<small>同票或无人选择的日期保留主线。</small>" : ""}
+   ${join(indices(t), (d) => `<section class="mixDay">${selectDay(t, d, mix[d], true)}<p data-mix="${d}"></p></section>`)}`,
+      "checkMix",
+      "核对拼好的路线",
+    );
+    const update = () => {
+      indices(t).forEach((d) => {
+        const k = Number(dialog.querySelector("[name=pick" + d + "]").value);
+        mix[d] = k;
+        const list = (k < 0 ? t : t.plans[k]).items
+          .filter((x) => x.d === d)
+          .sort((a, b) => a.time.localeCompare(b.time));
+        dialog.querySelector("[data-mix='" + d + "']").textContent =
+          list.map((x) => x.title).join(" → ") || "当天暂无安排";
+      });
+    };
+    dialog.querySelectorAll("select").forEach((el) => (el.onchange = update));
+    update();
+  }
+  function confirmMix(t) {
+    if (mix.every((k) => k === -1)) throw Error("请至少挑一天使用候选路线");
+    const list = combine(t, t.plans, mix),
+      a = audit(t, list);
+    const removed = t.items.filter((x) => !list.includes(x));
+    modal(
+      "确认更新主线",
+      `${checks(a)}<p>保留 ${t.items.length - removed.length} 项，替换 ${removed.length} 项，新增 ${list.filter((x) => !t.items.includes(x)).length} 项。原版会进入历史。</p>
+   ${t.round?.priceWarning ? `<p class="warn">${esc(t.round.priceWarning)}</p>` : ""}
+   ${t.round?.changed ? '<p class="warn">候选生成后队伍有更新。</p>' : ""}
+   ${join(
+     a.daily,
+     (
+       z,
+     ) => `<section class="mixDay"><b>${day(t, z.d)} · ${mix[z.d] === -1 ? "沿用主线" : esc(t.plans[mix[z.d]].name)}</b>
+   <p>${
+     list
+       .filter((x) => x.d === z.d)
+       .map((x) => x.time + " " + esc(x.title))
+       .join(" → ") || "暂无安排"
+   }</p>${join(z.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}
+   ${z.unknown ? `<p>${z.unknown} 段交通还未确认</p>` : ""}</section>`,
+   )}
+   ${
+     removed.length
+       ? details(
+           "remove",
+           "将移入历史的安排",
+           join(
+             removed,
+             (x) => `<p>${day(t, x.d)}　${x.time} ${esc(x.title)}</p>`,
+           ),
+         )
+       : ""
+   }
+   ${a.count || a.unknown || t.round?.changed || t.round?.report?.prices?.length ? choice("confirmed", "已核对变动、报价与待查项，确认发布") : ""}
+   ${btn("buildMix", "返回调整", "arrow-left", "link", "back")}`,
+      "publishPlan",
+      "发布到主线",
+    );
+  }
+  async function run(a, id) {
+    const { t } = get();
+    if (t) setOwner(t);
+    switch (a) {
+      case "compareDays":
+        compareDays(t, +id);
+        return true;
+      case "preferDay": {
+        const [d, k] = id.split("-").map(Number);
+        ballot(t, t.round.my?.pick ?? "");
+        const select = dialog.querySelector("[name=pick" + d + "]");
+        select.value = String(k);
+        select.closest("details").open = true;
+        return true;
+      }
+      case "favoriteSpot": {
+        const x = venueNotes(t)[+id];
+        if (!x) throw Error("地点已变化");
+        const value = !t.hearts?.find((y) => y.title === x.title)?.mine;
+        await mutate("bookmark", { title: x.title, value });
+        const detail = document.querySelector(
+          "main [data-fold='spot" + id + "']",
+        );
+        if (detail) detail.open = true;
+        return true;
+      }
+      case "removeGuide":
+        if (
+          confirm(
+            "从小队攻略移除这条收藏？已规划、发布或离线保存的内容会保留。",
+          )
+        )
+          await mutate(a, { index: +id });
+        return true;
+      case "studioTab":
+        section = +id;
+        render();
+        return true;
+      case "goPlans":
+        section = 0;
+        await act("tab", "1");
+        return true;
+      case "showHousing":
+        section = 2;
+        await act("tab", "1");
+        return true;
+      case "openLibrary":
+        section = 1;
+        await act("tab", "1");
+        return true;
+      case "generate":
+        generate(t, id);
+        return true;
+      case "ballotForm":
+        ballot(t, id);
+        return true;
+      case "withdraw":
+        if (confirm("撤回本轮选择和意见？"))
+          await mutate("ballot", {
+            remove: true,
+            round: t.round.id,
+            previous: id,
+          });
+        return true;
+      case "buildMix":
+        builder(t, id);
+        return true;
+      case "useVotes":
+        mix = indices(t).map((d) => {
+          const votes = t.round.scores.map((x) => x.days[d]),
+            max = Math.max(...votes);
+          return max && votes.indexOf(max) === votes.lastIndexOf(max)
+            ? votes.indexOf(max)
+            : -1;
+        });
+        builder(t, "back");
+        return true;
+      case "pausePlan":
+      case "resumePlan":
+      case "discardPlan":
+        if (
+          a === "discardPlan" &&
+          !confirm("删除这份后台草稿和进度？已经发出的请求可能计费。")
+        )
+          return true;
+        if (
+          a === "resumePlan" &&
+          !confirm("从上次保存处继续？未完成的请求会重新发出，可能产生费用。")
+        )
+          return true;
+        await mutate(a, { id });
+        return true;
+      case "recoverDraft":
+        if (confirm("用上一稿替换当前草稿？")) await mutate(a, { id });
+        return true;
+      case "refineDraft":
+        if (!draft || draft.id !== t.planning?.id || draft.changed)
+          throw Error("请重新打开草稿");
+        generate(t, id, draft);
+        return true;
+      case "previewDraft": {
+        const j = await request("planDraft");
+        if (get().t !== t || j.id !== id || !j.plans)
+          throw Error("草稿已变化，请刷新");
+        draft = j;
+        modal(
+          "审阅规划草稿",
+          `<div class="studio"><p>仅队长可见。发起讨论会替换上一轮候选和投票，主线保持不变。请检查草稿中是否有个人信息。</p>
+       ${stages(j)}${join(j.plans, (p, k) => itinerary({ ...t, legs: { ...t.legs, ...j.legs } }, p, k, j.catalog, true) + (j.changed ? "" : row(choice("plan" + k, "分享方案 " + (k + 1), true) + btn("refineDraft", "从这套继续规划", "edit", "link", k))))}
+       ${details("catalog", "资料目录 · " + j.catalog.length, join(j.catalog, ref) || "<p>没有引用资料。</p>")}
+       ${j.changed ? '<p class="warn">队伍要求或主线已更新，请重新规划。</p>' : hide("id", id)}</div>`,
+          j.changed ? "" : "sharePlan",
+          "发给小队投票",
+        );
+        return true;
+      }
+      case "batchForm": {
+        modal(
+          "批量收集攻略",
+          area(
+            "links",
+            "粘贴 1 至 6 条分享链接",
+            "",
+            "maxlength=24576 required",
+          ) +
+            (t.guideInbox?.length
+              ? btn(
+                  "pasteInbox",
+                  "填入聊天里最近的 6 条",
+                  "messages-square",
+                  "link",
+                )
+              : "") +
+            "<p>支持大众点评、抖音、小红书和 B 站。部署机依次读取，只有允许后台使用的平台会带上登录状态。验证时会暂停该平台，其他链接继续。</p>" +
+            (t.ai
+              ? choice("useAI", "同时发送可读文案给模型提取地点") +
+                choice(
+                  "pictures",
+                  "提取时附带最多 6 张可读画面（需支持图片）",
+                ) +
+                "<small>每条最多调用一次模型。批量模式不转写音频。</small>"
+              : "") +
+            "<p>结果保存在队长草稿，核对后再分享。可以离开此页。</p>",
+          "batchRead",
+          "开始读取",
+        );
+        return true;
+      }
+      case "pasteInbox":
+        dialog.querySelector("[name=links]").value = t.guideInbox
+          .slice(0, 6)
+          .map((x) => x.url)
+          .join("\n");
+        return true;
+      case "guideReview": {
+        const x = await request("guideDraft", { id });
+        if (get().t !== t) throw Error("资料有更新，请重试");
+        modal(
+          "核对" + esc(x.source) + "攻略",
+          ref({ url: x.link, title: x.title, at: x.at, ad: x.ad }) +
+            hide("id", id) +
+            (x.state === "ready"
+              ? `<p>${esc(x.scope)} · ${x.summarized ? "模型已整理，附图 " + x.frames + " 张" : "原文提取"}${x.personal ? " · 使用专用账号" : ""}</p><p>${esc(x.warning)}</p>
+       ${area("text", "分享给小队的内容", x.text, "required maxlength=5000")}${area("spots", "每行一个地点，格式为 名称｜玩法", x.spots.join("\n"), "maxlength=6000")}`
+              : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
+            btn("dropGuide", "移除草稿", "", "link", id),
+          x.state === "ready" ? "shareGuide" : "",
+          "保存到小队攻略",
+        );
+        return true;
+      }
+      case "singleGuide": {
+        const x = t.guideBatch.find((x) => x.id === id);
+        await act("video");
+        dialog.querySelector("[name=link]").value = x.link;
+        return true;
+      }
+      case "dropGuide":
+        if (confirm("从列表移除？已发出的读取或模型请求可能仍会完成。"))
+          await mutate(a, { id });
+        return true;
+    }
+    return false;
+  }
+  async function submit(a, p) {
+    const { t } = get();
+    if (a === "planForm") {
+      const local = !t.ai || p.depth === "用收藏排路线";
+      if (local && t.round && !confirm("这会替换候选和投票，确定继续？"))
+        throw Error("已保留原候选。");
+      await mutate(local ? "generate" : "startPlan", p);
+      return true;
+    }
+    if (a === "sharePlan") {
+      p.picks = draft.plans.flatMap((x, i) => (p["plan" + i] ? [i] : []));
+      if (!p.picks.length) throw Error("请勾选要分享的方案");
+      if (
+        t.round?.count &&
+        !confirm("发起新一轮投票将结束当前讨论并清空原票数，确认继续？")
+      )
+        throw Error("尚未分享，保留原投票。");
+      await mutate(a, p);
+      draft = null;
+      return true;
+    }
+    if (a === "ballot") {
+      await mutate(a, {
+        ...p,
+        pick: +p.pick,
+        days: indices(t).map((d) => +p["pick" + d]),
+      });
+      return true;
+    }
+    if (a === "checkMix") {
+      confirmMix(t);
+      return true;
+    }
+    if (a === "publishPlan") {
+      await mutate(a, {
+        round: t.round?.id || "",
+        picks: mix,
+        confirmed: !!p.confirmed,
+      });
+      return true;
+    }
+    if (a === "batchRead" && p.pictures && !p.useAI)
+      throw Error("请先勾选发送给模型提取");
+    return false;
+  }
+  return { view, run, submit, select: (n) => (section = n) };
+}

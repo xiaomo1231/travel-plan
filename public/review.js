@@ -1,0 +1,290 @@
+import { days } from "./core.js";
+import { plan, mins, names } from "./legs.js";
+import { meetFor, bookingWarnings } from "./field.js";
+
+const split = (s) =>
+  (s || "")
+    .split(/[,，、\n]/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+const norm = (s) => s.replace(/\s/g, "").toLowerCase();
+const matches = (spots, name) =>
+  spots.some((x) => norm(x.title).includes(norm(name)));
+
+// Preview and publication use the same cutoff, including on a partially completed day.
+export function combine(t, plans, picks) {
+  const last = t.items.reduce(
+    (n, x) => (x.done ? Math.max(n, x.d * 1440 + mins(x.time)) : n),
+    -1,
+  );
+  const result = [];
+  for (let d = 0; d < days(t); d++) {
+    const live = t.items.filter((x) => x.d === d);
+    if (picks[d] === -1) {
+      result.push(...live);
+      continue;
+    }
+    const list =
+      plans[picks[d]]?.items.filter(
+        (x) => x.d === d && d * 1440 + mins(x.time) > last,
+      ) || [];
+    if (!list.length)
+      throw Error("第 " + (d + 1) + " 天没有可替换的后续安排，请保留当天主线");
+    result.push(...live.filter((x) => x.done), ...list);
+  }
+  return result.sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
+}
+export function audit(t, items) {
+  const trip = { ...t, items },
+    rules = t.criteria || {},
+    daily = [],
+    issues = [];
+  const missing = split(rules.must).filter((x) => !matches(items, x));
+  if (missing.length) issues.push("未找到必去项 · " + missing.join("、"));
+  const avoid = split(rules.avoid).filter((x) => matches(items, x));
+  if (avoid.length) issues.push("含避开项 · " + avoid.join("、"));
+  const via = split(rules.via).filter((x) => !matches(items, x));
+  if (via.length) issues.push("请核对途经 · " + via.join("、"));
+  let minutes = 0,
+    unknown = 0,
+    traffic = 0,
+    priceGaps = 0;
+  for (let d = 0; d < days(t); d++) {
+    const v = plan(trip, d);
+    const warnings = [...v.warnings, ...bookingWarnings(t, d, v.items)];
+    const first = v.items[0],
+      meet = meetFor(t, d);
+    if (
+      rules.count &&
+      v.items.filter((x) => x.category === "游玩").length > rules.count
+    )
+      warnings.push("游玩地点超过 " + rules.count + " 个");
+    if (v.items.some((x, i) => i && v.items[i - 1].time === x.time))
+      warnings.push("有多个安排同时开始");
+    if (v.items.some((x) => mins(x.time) + (x.stay ?? 45) > 1440))
+      warnings.push("有安排持续到次日");
+    if (!first) warnings.push("当天没有安排");
+    if (
+      meet.confirmed &&
+      (!first ||
+        first.title !== meet.place ||
+        (meet.time && first.time !== meet.time))
+    )
+      warnings.push(
+        "请核对集合 · " + [meet.time, meet.place].filter(Boolean).join(" "),
+      );
+    const routes = v.legs.map((l) => {
+      const c = l.choice;
+      if (c?.mode === "walk" && c.minutes > l.pref.walk)
+        warnings.push(
+          "去" +
+            l.b.title +
+            " 步行超过偏好 " +
+            (c.minutes - l.pref.walk) +
+            " 分钟",
+        );
+      if (l.late) warnings.push(l.b.title + " 可能迟到 " + l.late + " 分钟");
+      if (!c) {
+        unknown++;
+        if (mins(l.a.time) + l.stay + l.rest + l.pref.buffer > mins(l.b.time))
+          warnings.push(l.b.title + " 前停留时间不足");
+      }
+      if (c?.total != null && (!c.total || c.currency === t.currency))
+        traffic += c.total;
+      else priceGaps++;
+      return {
+        from: l.a.title,
+        to: l.b.title,
+        mode: names[c?.mode],
+        minutes: c?.minutes,
+        total: c?.total,
+        currency: c?.currency,
+        source: c?.source,
+        checked: l.checked,
+        late: l.late,
+        detour: c?.factor >= 2.3 && l.direct > 300,
+      };
+    });
+    minutes += v.minutes;
+    daily.push({
+      d,
+      minutes: v.minutes,
+      unknown: routes.filter((x) => !x.mode).length,
+      warnings: [...new Set(warnings)],
+      routes,
+    });
+  }
+  const last = daily
+    .flatMap((x) =>
+      items
+        .filter((y) => y.d === x.d)
+        .sort((a, b) => a.time.localeCompare(b.time)),
+    )
+    .at(-1);
+  if (rules.endAt && (!last || !matches([last], rules.endAt)))
+    issues.push("核对结束地点 · " + rules.endAt);
+  const cost =
+    Math.round(
+      (items.reduce((s, x) => s + (+x.cost || 0), 0) + traffic / t.size) * 100,
+    ) / 100;
+  if (t.budget && cost > t.budget)
+    issues.push(
+      "已列开支超过人均预算 " + (cost - t.budget).toFixed(2) + " " + t.currency,
+    );
+  return {
+    daily,
+    issues,
+    unknown,
+    minutes,
+    cost,
+    priceGaps,
+    count: issues.length + daily.reduce((s, x) => s + x.warnings.length, 0),
+  };
+}
+export function sourceInfo(raw) {
+  try {
+    const url = new URL(raw);
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return null;
+    const host = url.hostname.replace(/^www\./, "");
+    const platform =
+      [
+        ["dianping.com", "大众点评"],
+        ["bilibili.com", "B站"],
+        ["b23.tv", "B站"],
+        ["xiaohongshu.com", "小红书"],
+        ["rednote.com", "小红书"],
+        ["xhslink.com", "小红书"],
+        ["douyin.com", "抖音"],
+        ["ctrip.com", "携程"],
+        ["meituan.com", "美团"],
+      ].find(([h]) => host === h || host.endsWith("." + h))?.[1] || host;
+    url.hash = "";
+    for (const k of [...url.searchParams.keys()])
+      if (
+        /token|session|^utm_|^share|^spm|signature|cookie|auth|ticket|^key$/i.test(
+          k,
+        )
+      )
+        url.searchParams.delete(k);
+    return { url: url.href, platform };
+  } catch {
+    return null;
+  }
+}
+export function evidence(t) {
+  const entries = [],
+    seen = new Set();
+  function put(url, title, text, at, spots = []) {
+    const meta = sourceInfo(url);
+    if (!meta || seen.has(meta.url)) return;
+    seen.add(meta.url);
+    entries.push({
+      ...meta,
+      id: entries.length + 1,
+      title: String(title || meta.platform).slice(0, 110),
+      text: String(text || "")
+        .replace(/https?:\/\/\S+/g, "")
+        .slice(0, 410),
+      at,
+      ad: /广告|带货|团购|推广|商务合作|返佣|返现|优惠券|直播间|赞助/.test(
+        title + text,
+      ),
+      spots: spots.map((x) => x.title).slice(0, 30),
+    });
+  }
+  for (const x of (t.notes || []).slice(0, 60)) {
+    const url = x.text.match(
+      /https?:\/\/[^\s"'<>【】《》，。！？、（）]+/i,
+    )?.[0];
+    if (url)
+      put(
+        url,
+        x.text.split("\n")[0].replace(/https?:\/\/\S+/g, ""),
+        x.text,
+        x.at,
+        x.spots,
+      );
+  }
+  for (const x of [...(t.sources || [])].reverse().slice(0, 100))
+    put(x.url, x.title, x.text, x.date);
+  return entries;
+}
+export function mentions(entries, title) {
+  const key = norm(title);
+  if (key.length < 2) return [];
+  return entries.filter(
+    (x) =>
+      x.spots.some((s) => norm(s) === key) ||
+      norm(x.title + " " + x.text).includes(key),
+  );
+}
+export function venueNotes(t) {
+  const rows = new Map();
+  for (const [i, n] of t.notes.entries())
+    for (const [j, s] of (n.spots || []).entries()) {
+      const key = norm(s.title);
+      if (!rows.has(key))
+        rows.set(key, { title: s.title, entries: [], costs: [], scores: [] });
+      const row = rows.get(key);
+      row.entries.push({ i, j, note: s.note, by: n.by });
+      const cost = String(s.note || "").match(
+        /人均\s*[¥￥]\s*(\d{1,5}(?:\.\d{1,2})?)/,
+      );
+      const score = String(s.note || "").match(/评分\s*([0-5](?:\.\d)?)/);
+      if (cost && +cost[1] > 0) row.costs.push(+cost[1]);
+      if (score && +score[1] <= 5) row.scores.push(+score[1]);
+    }
+  const range = (arr, unit) =>
+    !arr.length
+      ? ""
+      : Math.max(...arr) === Math.min(...arr)
+        ? unit + arr[0]
+        : unit + Math.min(...arr) + "–" + Math.max(...arr);
+  return [...rows.values()].map((x) => ({
+    ...x,
+    range: [range(x.costs, "人均 ¥"), range(x.scores, "评分 ")]
+      .filter(Boolean)
+      .join(" · "),
+    disagree: new Set(x.costs).size > 1 || new Set(x.scores).size > 1,
+  }));
+}
+export function preflight(t) {
+  const out = [];
+  const rules = t.criteria || {},
+    pace = t.rhythm || {};
+  const must = split(rules.must),
+    avoid = split(rules.avoid);
+  for (const name of must)
+    if (avoid.some((x) => norm(name).includes(norm(x))))
+      out.push(name + " 同时在必去和避开要求里");
+  if (rules.count && must.length > rules.count * days(t))
+    out.push("必去项多于每天安排的游玩名额，请核对数量");
+  if (rules.brunch && pace.finishAt && pace.finishAt <= "12:00")
+    out.push("从午餐开始与每日结束时间冲突");
+  if (pace.daily && pace.single && pace.single > pace.daily)
+    out.push("单段上限比全天还长，将按全天上限核对");
+  for (let d = 0; d < days(t); d++) {
+    const meet = meetFor(t, d);
+    const tag = "第 " + (d + 1) + " 天 · ";
+    if (meet.confirmed && meet.time && pace.beginAt && meet.time < pace.beginAt)
+      out.push(tag + "集合早于你们希望的出门时间");
+    const bookings = (t.reservations || [])
+      .filter((x) => x.d === d && !x.done)
+      .sort((a, b) => a.time.localeCompare(b.time));
+    for (let i = 0; i < bookings.length; i++) {
+      const x = bookings[i],
+        due = mins(x.time) - x.buffer;
+      if (meet.confirmed && meet.time && mins(meet.time) > due)
+        out.push(tag + x.title + " 需在集合前到场");
+      const prev = bookings[i - 1];
+      if (prev && mins(prev.time) >= due && x.place !== prev.place)
+        out.push(tag + prev.title + " 与 " + x.title + " 之间没有留转场时间");
+    }
+  }
+  return [...new Set(out)];
+}

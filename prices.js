@@ -478,6 +478,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       save(t);
       return;
     }
+    const began = Date.now();
     pending.add(code + ":" + id);
     try {
       let result,
@@ -509,6 +510,22 @@ export function attachPrices(db, read, save, readPage = browse) {
       now.checked = Date.now();
       now.failures = error ? (now.failures || 0) + 1 : 0;
       if (!error) now.lastSuccess = now.checked;
+      now.attempts = [
+        {
+          at: now.checked,
+          elapsed: now.checked - began,
+          manual: !!manual,
+          state: loginRequired
+            ? "待验证"
+            : error
+              ? "失败"
+              : w.page
+                ? "页面待核实"
+                : "接口已返回",
+          count: error ? 0 : w.page ? result?.length || 0 : 1,
+        },
+        ...(now.attempts || []),
+      ].slice(0, 20);
       const base = w.hours * 3600000;
       const interval = error
         ? Math.min(base, 900000 * 2 ** Math.min(6, now.failures - 1))
@@ -532,7 +549,11 @@ export function attachPrices(db, read, save, readPage = browse) {
         );
       } else if (result) {
         const old = now.history[0];
-        if (result.price > w.target) delete now.alert;
+        if (
+          result.price > w.target ||
+          (now.alert && result.price !== now.alert.price)
+        )
+          delete now.alert;
         if (
           result.price <= w.target &&
           (!old || old.price > result.price || old.name !== result.name)
@@ -546,7 +567,21 @@ export function attachPrices(db, read, save, readPage = browse) {
     }
   }
   const heartbeat = { started: 0, finished: 0, failed: 0 };
-  run.status = () => ({ ...heartbeat, busy: pending.size });
+  run.status = (code) => {
+    const watches = read(code)?.watches || [],
+      now = Date.now();
+    const list = watches.filter((w) => w.active);
+    const next = list
+      .filter((w) => !w.loginRequired && w.next > now)
+      .map((w) => w.next);
+    return {
+      ...heartbeat,
+      busy: list.filter((w) => pending.has(code + ":" + w.id)).length,
+      blocked: list.filter((w) => w.loginRequired).length,
+      due: list.filter((w) => !w.loginRequired && !(w.next > now)).length,
+      next: next.length ? Math.min(...next) : null,
+    };
+  };
   let polling = false;
   async function tick() {
     if (polling) return;

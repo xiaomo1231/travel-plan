@@ -4,6 +4,11 @@
 !server.js
 !trip-actions.js
 !planner.js
+!planning.js
+!reroute.js
+!access.js
+!rounds.js
+!guide-queue.js
 !bridge.js
 !monitor.js
 !media.js
