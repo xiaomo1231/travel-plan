@@ -225,14 +225,16 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
     watches: (t) =>
       modal(
         "酒店与机票",
-        `${cap(row(btn("webPrice", "携程与美团查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft") + btn("accounts", "平台登录", "key-round", "link")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
+        `${cap(row(btn("webPrice", "浏览器查价", "search", "primary") + btn("deals", "抖音直播优惠", "video", "soft") + btn("accounts", "平台登录", "key-round", "link")))}<p>浏览器查价不需要 SerpApi。下方可另设接口监控，按行程币种 ${esc(t.currency)} 监控。接口报价由 SerpApi 查询，定时检查消耗额度，服务运行期间才会更新。提醒显示在应用内，未自动预订。</p>
 ${cap(row(btn("hotelWatch", "监控酒店", "bed", "primary") + btn("flightWatch", "监控单程票", "plane", "soft") + btn("services", "接口设置", "settings")))}
 ${
-  join(
-    t.watches || [],
-    (
-      w,
-    ) => `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
+  join(t.watches || [], (w) =>
+    w.reference
+      ? `<section class="option"><b>${esc(w.query)} · 参考价</b><p>Trip.com · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} · 跟踪到 ${esc(w.date)}</p><small>推荐卡最低金额，适用日期可能不同，不计入行程总价。</small>
+    ${w.error ? `<p class="warn">${esc(w.error)}</p>` : ""}
+    ${w.samples?.length ? `<h3>${esc(w.currency)} ${w.samples[0].price}</h3><details><summary>参考记录 · ${w.samples.length}</summary>${join(w.samples, (q) => `<p>${time(q.at)}　${esc(w.currency)} ${q.price}</p>`)}</details>` : "<p>等待首次复查</p>"}
+    ${cap(row(btn("checkPrice", "复查网页", "refresh-cw", "link", w.id) + (w.candidates?.length ? btn("reviewPage", "查看推荐", "", "link", w.id) : "") + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + btn("removeWatch", "删除", "", "link", w.id)))}</section>`
+      : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
 ${web.watch(w)}
 ${w.alert && !w.error && !w.candidates?.length ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${w.history.length > 1 ? "较上次 " + (w.history[0].price - w.history[1].price).toFixed(2) : ""}</p>` : ""}

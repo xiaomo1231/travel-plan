@@ -1077,3 +1077,29 @@ dialog .option p,
 dialog small {
   overflow-wrap: anywhere;
 }
+.remote iframe {
+  display: block;
+  width: 100%;
+  height: 52dvh;
+  border: 0;
+  margin: 12px 0;
+  background: #142f30;
+}
+dialog:has(.remote iframe) {
+  width: min(1040px, 96vw);
+}
+.remote a {
+  color: var(--ink);
+  text-decoration: underline;
+}
+#deskTime {
+  display: block;
+  font-variant-numeric: tabular-nums;
+  margin: 14px 0;
+}
+.dayPoster {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 10px;
+}

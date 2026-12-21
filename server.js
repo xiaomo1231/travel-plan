@@ -4,7 +4,7 @@ import { offersFrom } from "./reader.js";
 import { createServer } from "node:http";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { sample, day, days, routes } from "./public/core.js";
 const dir = process.env.DATA_DIR || "data";
 mkdirSync(dir, { recursive: true });
@@ -45,6 +45,33 @@ const imageBase = process.env.IMAGE_BASE || "https://api.openai.com/v1";
 const uid = () => randomBytes(16).toString("hex");
 const pairing = new Map();
 const hostKey = process.env.HOST_KEY;
+// Only a fixed, independently authenticated remote desktop client. Never proxy its traffic.
+const desktopKey = Buffer.from(process.env.TRAVEL_DESKTOP_KEY || "");
+const desktop = (() => {
+  if (!process.env.TRAVEL_DESKTOP_URL) return null;
+  const u = new URL(process.env.TRAVEL_DESKTOP_URL);
+  if (
+    u.protocol !== "https:" ||
+    u.username ||
+    u.password ||
+    u.search ||
+    u.hash ||
+    desktopKey.length < 24 ||
+    process.env.TRAVEL_DESKTOP_KEY.length > 512 ||
+    process.env.TRAVEL_DESKTOP_KEY === hostKey
+  )
+    throw Error("远程桌面需要独立的长口令和不带凭据、查询或片段的 HTTPS 地址");
+  return {
+    url: u.href,
+    embed: process.env.TRAVEL_DESKTOP_EMBED === "1",
+    origin: u.origin,
+  };
+})();
+const platformState = (accounts) => ({
+  accounts,
+  desktop: !!desktop,
+  serverTime: Date.now(),
+});
 if (
   !hostKey &&
   process.env.HOST &&
@@ -309,6 +336,7 @@ function view(t, me) {
     searchKey,
     profiles,
     drafts,
+    guideInbox,
     amapKey,
     voiceKey,
     priceKey,
@@ -337,6 +365,7 @@ function view(t, me) {
     hasImage: !!(imageKey && t.imageModel),
     gateway: captain && bridge.enabled,
     links: captain ? bridge.list(t.code) : [],
+    guideInbox: captain ? guideInbox || [] : [],
     drafts: captain ? drafts || [] : [],
     base,
     ai: !!key,
@@ -493,9 +522,24 @@ async function api(p, res) {
     );
     return { token };
   }
+  if (a === "desktop") {
+    check(cap && desktop, "仅部署者可访问");
+    const key = Buffer.from(
+      typeof p.key === "string" ? p.key.slice(0, 512) : "",
+    );
+    check(
+      key.length === desktopKey.length && timingSafeEqual(key, desktopKey),
+      "请核对部署者口令",
+    );
+    const item = logins(t.code).find(
+      (x) => x.id === p.id && x.open && x.expires === p.expires,
+    );
+    check(item && item.expires > Date.now(), "请先打开对应平台的登录窗口");
+    return desktop;
+  }
   if (a === "platforms" || a === "platform") {
     check(cap, "仅队长可管理平台登录");
-    if (a === "platforms") return { accounts: logins(t.code) };
+    if (a === "platforms") return platformState(logins(t.code));
     const accounts = await loginAction(t.code, p);
     if (["confirm", "forget", "background"].includes(p.op)) {
       const fresh = read(t.code);
@@ -515,7 +559,7 @@ async function api(p, res) {
       }
       if (changed) save(fresh);
     }
-    return { accounts };
+    return platformState(accounts);
   }
   if (a === "parseOffers") {
     check(cap && ["deal", "price"].includes(p.kind));
@@ -539,6 +583,7 @@ async function api(p, res) {
       audio: !!p.audio,
       start: p.start,
       seconds: p.seconds,
+      spread: !!p.spread,
     });
   }
   if (a === "transcribe") return transcribe(t, p.audio, base);
@@ -821,6 +866,10 @@ async function api(p, res) {
         case "unlinkChat":
           bridge.remove(t, p.id);
           break;
+        case "dismissGuide": {
+          t.guideInbox = (t.guideInbox || []).filter((x) => x.id !== p.id);
+          break;
+        }
         case "rejectDraft":
           t.drafts = t.drafts.filter((x) => x.id !== p.id);
           break;
@@ -878,9 +927,8 @@ async function api(p, res) {
           );
           check(
             enabled &&
-              +p.amount > 0 &&
-              +p.amount <= 1000000 &&
-              str(p.detail, 120),
+              (p.reference === true ||
+                (+p.amount > 0 && +p.amount <= 1000000 && str(p.detail, 120))),
             "请输入金额与使用条件",
           );
           t.watches.unshift(pageWatch(t, p));
@@ -1266,11 +1314,13 @@ const files = {
   "/travel.webp": "image/webp",
   "/banner.webp": "image/webp",
 };
-createServer(async (req, res) => {
+export const server = createServer(async (req, res) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader(
     "Content-Security-Policy",
-    "default-src 'self'; media-src 'self' blob:; img-src 'self' data: blob: https://tile.openstreetmap.org https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src 'self' https://upload.wikimedia.org https://thumb.wikimedia.org; frame-ancestors 'none'; base-uri 'none'",
+    "default-src 'self'; frame-src " +
+      (desktop?.embed ? desktop.origin : "'none'") +
+      "; media-src 'self' blob:; img-src 'self' data: blob: https://tile.openstreetmap.org https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src 'self' https://upload.wikimedia.org https://thumb.wikimedia.org; frame-ancestors 'none'; base-uri 'none'",
   );
   try {
     if (req.url === "/health" && req.method === "GET") {

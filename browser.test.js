@@ -1,3 +1,4 @@
+import { listedStops } from "./public/imports.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { sourceLink, publicAddress } from "./browser.js";
@@ -96,7 +97,7 @@ test("网页更新不得把每晚、券面或起价直接写入总价", () => {
     offers.map((x) => x.label),
     ["起价或单价", "优惠或原价"],
   );
-  assert.equal(filterPage(w, { offers }).length, 2);
+  assert.equal(filterPage(w, { offers }).length, 1);
   assert.throws(() => filterPage(w, { reason: "需要登录" }));
   assert.equal(w.history.length, 1);
   confirmPrice(t, w, { ...hotel, amount: 540 });
@@ -181,7 +182,7 @@ test("定时网页检查只增加待核实项，登录失效不覆盖已确认�
   assert.equal(count, 0);
   w.next = 0;
   await run("x", w.id);
-  assert.equal(w.notice, true);
+  assert.equal(w.notice, false);
   assert.equal(w.candidates[0].price, 199);
   assert.equal(w.history[0].price, 600);
   await run("x", w.id, true);
@@ -192,4 +193,91 @@ test("定时网页检查只增加待核实项，登录失效不覆盖已确认�
   await run("x", w.id);
   assert.equal(count, 2);
   assert.equal(w.history.length, 1);
+});
+
+test("按日期、人数、航班号和币种筛选，只有明确总价才提醒", () => {
+  const t = trip(),
+    w = pageWatch(t, hotel);
+  const line =
+    "解放碑酒店 双床房\n2027-03-01 至 2027-03-04\n2成人 1间房\n含税总价 ¥580";
+  const parse = (v) => filterPage(w, { offers: offersFrom(v, "price") });
+  assert.ok(parse(line)[0].eligible);
+  for (const txt of ["2成人", "1间房", "2027-03-01", "¥", "2027-03-04"])
+    assert.throws(() =>
+      parse(
+        line.replace(
+          txt,
+          {
+            "2成人": "1成人",
+            "1间房": "2间房",
+            "2027-03-01": "2027-04-01",
+            "¥": "HK$",
+            "2027-03-04": "2027-03-09",
+          }[txt],
+        ),
+      ),
+    );
+  assert.ok(!parse(line.replace("2027-03-01 至 2027-03-04", ""))[0].eligible);
+  assert.equal(
+    offersFrom(
+      "酒店 大床房\n押金 ¥100\n客房 早餐费 28元\n双床房 售罄 ¥200",
+      "price",
+    ).length,
+    0,
+  );
+  const f = { ...w, hotel: false, from: "HKG", to: "CKG", match: "HX123" };
+  const flight = (no) =>
+    filterPage(f, {
+      offers: offersFrom(
+        "航班 " + no + " 单程 HKG → CKG 2027-03-01 2成人 含税总价 ￥720",
+        "price",
+      ),
+    });
+  assert.ok(flight("HX 123")[0].eligible);
+  assert.throws(() => flight("HX1234"));
+});
+test("Trip.com 推荐卡单独留存，去掉跟踪参数，不覆盖全程总价", async () => {
+  const t = trip();
+  const link = "https://hk.trip.com/hotels/chongqing-hotels-list-4/?invite=abc";
+  assert.throws(() => sourceLink("https://hk.trip.com/profile", "price"));
+  assert.throws(() =>
+    sourceLink("https://hk.trip.com/hotels/order/1", "price"),
+  );
+  const w = pageWatch(t, {
+    ...hotel,
+    link,
+    dateIn: "2098-10-01",
+    reference: true,
+    currency: "HKD",
+    match: "测试酒店",
+  });
+  assert.ok(!t.pageSources[w.id].includes("invite"));
+  t.watches = [w];
+  const offers = offersFrom("早餐 HK$15", "price", [
+    { name: "测试酒店", amount: "HK$ 1,290", detail: "渝中" },
+    { name: "另一酒店", amount: "HK$100", detail: "渝中" },
+  ]);
+  const run = attachPrices(
+    { prepare: () => ({ all: () => [] }) },
+    () => t,
+    () => {},
+    async () => ({ offers }),
+  );
+  await run("x", w.id, true);
+  assert.equal(w.history.length, 0);
+  assert.equal(w.samples[0].price, 1290);
+  assert.equal(w.notice, false);
+  assert.throws(() => confirmPrice(t, w, hotel));
+});
+test("无模型时提取编号、时码和分隔地点，保留注释，跳过推广", () => {
+  const items = listedStops(
+    "1️⃣解放碑（拍夜景）\n🚩洪崖洞（夜景）\n02:30 交通茶馆：喝茶\n▫️小什字/较场口：住宿（淡季）\n3.关注链接（优惠）\n2️⃣解放碑（重复）",
+  );
+  assert.deepEqual(items, [
+    "解放碑｜拍夜景",
+    "洪崖洞｜夜景",
+    "交通茶馆｜02:30 · 喝茶",
+    "小什字｜住宿（淡季）",
+    "较场口｜住宿（淡季）",
+  ]);
 });

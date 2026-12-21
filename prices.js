@@ -6,6 +6,10 @@ const clean = (x) =>
   String(x || "")
     .trim()
     .slice(0, 120);
+const valid = (d) =>
+  /^\d{4}-\d\d-\d\d$/.test(d) &&
+  Number.isFinite(Date.parse(d)) &&
+  new Date(d).toISOString().startsWith(d);
 export function makeWatch(p, deal = false) {
   const hotel = p.kind === "酒店";
   let w = {
@@ -31,10 +35,6 @@ export function makeWatch(p, deal = false) {
   )
     throw Error("请填写不同的三字机场代码");
   if ((hotel || deal) && !w.query) throw Error("请填写酒店名称或区域");
-  const valid = (d) =>
-    /^\d{4}-\d\d-\d\d$/.test(d) &&
-    Number.isFinite(Date.parse(d)) &&
-    new Date(d).toISOString().startsWith(d);
   if (
     !valid(w.date) ||
     (hotel && (!valid(w.end) || w.end <= w.date)) ||
@@ -48,11 +48,47 @@ export function makeWatch(p, deal = false) {
   return w;
 }
 export function pageWatch(t, p) {
-  if (t.currency !== "CNY") throw Error("网页报价暂只支持人民币行程");
+  const currency = p.currency || "CNY";
+  if (p.reference) {
+    const link = sourceLink(p.link, "price");
+    if (link.source !== "Trip.com" || !["HKD", "USD", "CNY"].includes(currency))
+      throw Error("不支持的参考报价");
+    const hotel = new URL(link.safe).pathname.startsWith("/hotels/");
+    const w = {
+      id: randomUUID(),
+      version: randomUUID(),
+      hotel,
+      match: clean(p.match),
+      query: clean(p.match),
+      history: [],
+      date: clean(p.dateIn),
+      hours: +p.hours,
+    };
+    if (!w.match || !valid(w.date) || ![3, 6, 12, 24].includes(w.hours))
+      throw Error("请检查酒店或航线、截止日期和间隔");
+    (t.pageSources ??= {})[w.id] = link.safe;
+    return {
+      ...w,
+      reference: true,
+      currency,
+      page: "price",
+      platform: link.source,
+      next: Date.now(),
+      active: true,
+    };
+  }
+  if (
+    !["HKD", "USD", "CNY"].includes(currency) ||
+    t.currency !== currency ||
+    (p.kind === "优惠" && currency !== "CNY")
+  )
+    throw Error("请使用与行程币种一致的报价");
   const kind = p.kind === "优惠" ? "deal" : "price";
   const target = sourceLink(p.link, kind);
+  if (target.source === "Trip.com") throw Error("公开推荐卡只能追踪参考金额");
   const w = makeWatch(p, kind === "deal");
   if (!w.match) throw Error("请输入房型、航班或商品特征词");
+  w.currency = currency;
   w.page = kind;
   w.platform = target.source;
   w.active = !!p.auto;
@@ -70,7 +106,9 @@ export function confirmPrice(t, w, p) {
     !(+p.amount > 0 && +p.amount <= 1000000) ||
     !clean(p.detail) ||
     w.page !== "price" ||
-    t.currency !== "CNY"
+    w.reference ||
+    t.currency !== (w.currency || "CNY") ||
+    (p.currency && p.currency !== t.currency)
   )
     throw Error("请核实日期、房型或航班、人数、含税总价及条件");
   const anchor = t.items.find((x) => x.id === p.anchor);
@@ -98,14 +136,85 @@ export function confirmPrice(t, w, p) {
 }
 export function filterPage(w, data) {
   if (data.reason) throw Error(data.reason);
-  const found = data.offers.filter((o) =>
-    [data.title, o.snippet]
-      .join(" ")
+  const compact = (x) =>
+    String(x || "")
       .toLowerCase()
-      .includes(w.match.toLowerCase()),
-  );
-  if (!found.length) throw Error("未见匹配的房型、航班或商品，保留上次记录");
-  return found.slice(0, 8);
+      .replace(/\s+/g, "");
+  const found = [];
+  for (const o of data.offers) {
+    if ((o.currency || "CNY") !== (w.currency || "CNY")) continue;
+    if (w.reference) {
+      if (o.reference && compact(o.name) === compact(w.match))
+        found.push({
+          ...o,
+          eligible: false,
+          check: "页面推荐，日期或房型可能变化",
+        });
+      continue;
+    }
+    const info = compact(o.snippet);
+    const name = compact([data.title, o.snippet].join(" "));
+    if (!info.includes(compact(w.match))) continue;
+    if (!w.hotel && w.page === "price") {
+      const numbers =
+        String(o.snippet)
+          .toLowerCase()
+          .match(/\b[a-z0-9]{2}\s*\d{3,4}[a-z]?\b/g) || [];
+      if (!numbers.some((n) => compact(n) === compact(w.match))) continue;
+    }
+    if (w.page === "deal") {
+      found.push({ ...o, eligible: false, check: "核对使用门店与有效期" });
+      continue;
+    }
+    const dates = Array.from(
+      o.snippet.matchAll(/(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})/g),
+      (m) => m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0"),
+    );
+    const adults = o.snippet.match(
+      /(\d+)\s*(?:位|名|个)?\s*(?:成人|大人)/,
+    )?.[1];
+    const rooms = o.snippet.match(/(\d+)\s*间房/)?.[1];
+    if (
+      (adults && +adults !== w.adults) ||
+      (w.hotel && rooms && +rooms !== 1) ||
+      (dates.length && dates[0] !== w.date) ||
+      (w.hotel && dates[1] && dates[1] !== w.end)
+    )
+      continue;
+    const missing = [];
+    if (w.hotel && !name.includes(compact(w.query))) missing.push("酒店全名");
+    if (!w.hotel) {
+      const origin = info.indexOf(compact(w.from)),
+        destination = info.indexOf(compact(w.to));
+      if (
+        origin < 0 ||
+        destination <= origin ||
+        !info.includes("单程") ||
+        info.includes("往返")
+      )
+        missing.push("单程航线");
+    }
+    if (dates.length !== (w.hotel ? 2 : 1)) missing.push("日期");
+    if (
+      !adults ||
+      /[1-9]\d*\s*(?:名|位|个)?\s*(?:儿童|小童|婴儿)/.test(o.snippet)
+    )
+      missing.push("人数");
+    if (w.hotel && !rooms) missing.push("房间数");
+    if (o.label !== "含税总价" || o.reference) missing.push("含税总价");
+    found.push({
+      ...o,
+      eligible: !missing.length,
+      check: missing.length
+        ? "待核对" + missing.join("、")
+        : "条件相符，仍需确认可订",
+    });
+  }
+  if (!found.length)
+    throw Error("未见币种、日期、人数与关键词相符的报价，保留上次记录");
+  return found
+    .sort((a, b) => Number(b.eligible) - Number(a.eligible))
+    .slice(0, 8);
 }
 export function parseQuote(w, json) {
   const offers = [];
@@ -263,8 +372,15 @@ export function attachPrices(db, read, save, readPage = browse) {
         now.loginRequired = loginRequired;
         now.personal = personal;
         now.candidates = result || [];
+        if (w.reference && result?.length) {
+          const price = Math.min(...result.map((x) => x.price));
+          now.samples = [
+            { price, at: now.checked },
+            ...(now.samples || []),
+          ].slice(0, 60);
+        }
         now.notice = now.candidates.some(
-          (x) => x.price <= w.target && x.label !== "优惠或原价",
+          (x) => x.price <= w.target && x.eligible === true,
         );
       } else if (result) {
         const old = now.history[0];

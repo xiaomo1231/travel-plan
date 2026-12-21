@@ -49,38 +49,42 @@ export function sourceLink(raw, kind) {
   const h = u.hostname;
   const path = u.pathname;
   const source =
-    h === "live.douyin.com" && path === "/category/3_10000_2_2751"
-      ? "旅行直播"
-      : (/^(www\.|m\.)?bilibili\.com$/.test(h) &&
-            /^(\/zh-Hans)?\/video\/(BV[\w]+|av\d+)\/?$/i.test(path)) ||
-          (h === "b23.tv" && /^\/[\w-]+\/?$/.test(path))
-        ? "B站"
-        : (/^(www\.|m\.|www\.ies)?(xiaohongshu|rednote)\.com$/.test(h) &&
-              /^\/(explore|discovery\/item|search_result)\/[a-f0-9]{16,32}\/?$/i.test(
-                path,
-              )) ||
-            (h === "xhslink.com" && /^\/(?:[a-z]\/)?[\w-]+\/?$/.test(path))
-          ? "小红书"
-          : (/^(www\.|m\.|www\.ies)?douyin\.com$/.test(h) &&
-                /^\/(share\/)?(video|note)\/\d+\/?$/.test(path)) ||
-              (h === "v.douyin.com" && /^\/[\w-]+\/?$/.test(path))
-            ? "抖音"
-            : h === "live.douyin.com" && /^\/\d+\/?$/.test(path)
-              ? "抖音直播"
-              : /^(hotels|flights|m|t|hotels-m|m\.hotels|hotel)\.ctrip\.com$/.test(
-                    h,
-                  )
-                ? "携程"
-                : /^(i|hotel|hotels|m|www|flight|awp|mhotel)\.meituan\.com$/.test(
+    /^(hk|www)\.trip\.com$/.test(h) &&
+    /^\/(hotels|flights)\//.test(path) &&
+    isListing(u.href)
+      ? "Trip.com"
+      : h === "live.douyin.com" && path === "/category/3_10000_2_2751"
+        ? "旅行直播"
+        : (/^(www\.|m\.)?bilibili\.com$/.test(h) &&
+              /^(\/zh-Hans)?\/video\/(BV[\w]+|av\d+)\/?$/i.test(path)) ||
+            (h === "b23.tv" && /^\/[\w-]+\/?$/.test(path))
+          ? "B站"
+          : (/^(www\.|m\.|www\.ies)?(xiaohongshu|rednote)\.com$/.test(h) &&
+                /^\/(explore|discovery\/item|search_result)\/[a-f0-9]{16,32}\/?$/i.test(
+                  path,
+                )) ||
+              (h === "xhslink.com" && /^\/(?:[a-z]\/)?[\w-]+\/?$/.test(path))
+            ? "小红书"
+            : (/^(www\.|m\.|www\.ies)?douyin\.com$/.test(h) &&
+                  /^\/(share\/)?(video|note)\/\d+\/?$/.test(path)) ||
+                (h === "v.douyin.com" && /^\/[\w-]+\/?$/.test(path))
+              ? "抖音"
+              : h === "live.douyin.com" && /^\/\d+\/?$/.test(path)
+                ? "抖音直播"
+                : /^(hotels|flights|m|t|hotels-m|m\.hotels|hotel)\.ctrip\.com$/.test(
                       h,
                     )
-                  ? "美团"
-                  : "";
+                  ? "携程"
+                  : /^(i|hotel|hotels|m|www|flight|awp|mhotel)\.meituan\.com$/.test(
+                        h,
+                      )
+                    ? "美团"
+                    : "";
   const kinds = {
     rooms: ["旅行直播"],
     guide: ["B站", "小红书", "抖音"],
     deal: ["抖音直播", "抖音"],
-    price: ["美团", "携程"],
+    price: ["美团", "携程", "Trip.com"],
   };
   if (
     !kinds[kind]?.includes?.(source) ||
@@ -93,7 +97,7 @@ export function sourceLink(raw, kind) {
   const safe = new URL(u.origin + u.pathname);
   for (const [key, value] of u.searchParams) {
     if (
-      /^(city|cityid|hotelid|checkin|checkout|checkindate|checkoutdate|depdate|adult|adults|room|rooms|date|from|to|keyword|destination|p)$/i.test(
+      /^(city|currency|cityid|hotelid|checkin|checkout|checkindate|checkoutdate|depdate|adult|adults|room|rooms|date|from|to|keyword|destination|p)$/i.test(
         key,
       ) &&
       value.length <= 90
@@ -218,6 +222,7 @@ async function open(code, target, kind, visible, account) {
       source: target.source,
       safe: target.safe,
       credit: target.credit,
+      expires: Date.now() + (kind === "login" ? 600000 : 300000),
       id: randomUUID(),
     };
     sessions.set(code, session);
@@ -249,6 +254,9 @@ export function logins(code) {
   const session = sessions.get(code);
   return platforms.map((s) => ({
     ...profile(code, s.id).status(),
+    ...(session?.kind === "login" && session.account.platform.id === s.id
+      ? { expires: session.expires }
+      : {}),
     open: session?.kind === "login" && session.account?.platform.id === s.id,
   }));
 }
@@ -279,6 +287,7 @@ export async function loginAction(code, p) {
       case "confirm": {
         if (!isOpen) throw Error("窗口已关闭，请重新打开核对登录状态");
         const page = current.context.pages().at(-1);
+        if (!page || page.isClosed()) throw Error("登录窗口已关闭");
         const url = new URL(page.url());
         const allowed = {
           ctrip: ["ctrip.com"],
@@ -304,7 +313,9 @@ export async function loginAction(code, p) {
           .catch(() => true);
         if (blocked)
           throw Error("当前页面仍在登录或验证，请先回到已登录的首页");
-        await closeReader(code);
+        if (sessions.get(code) !== current || Date.now() >= current.expires)
+          throw Error("登录窗口已过期");
+        await closeReader(code, current.id);
         account.change({
           saved: true,
           at: Date.now(),
@@ -354,9 +365,10 @@ export async function browse(code, p, scheduled = false) {
           : p.link,
         kind,
       );
-      const account = profile(code, platformFor(target.source).id);
-      const policy = account.status();
-      const use = policy.saved && (!scheduled || policy.background);
+      const site = platformFor(target.source);
+      const account = site && profile(code, site.id);
+      const policy = account?.status();
+      const use = policy?.saved && (!scheduled || policy.background);
       if (use && kind === "price" && !isListing(target.url))
         throw Error("使用已保存登录时，请粘贴酒店、机票搜索或详情页。");
       if (scheduled && use && policy.blocked)
@@ -374,6 +386,7 @@ export async function browse(code, p, scheduled = false) {
     await page.waitForTimeout(p.retry ? 500 : 5500);
     const out = {
       source: session.source,
+      platformId: platformFor(session.source)?.id,
       personal: !!session.account,
       credit: session.credit,
       productLink: session.safe,
@@ -447,20 +460,46 @@ export async function browse(code, p, scheduled = false) {
         +p.start <= 36000 &&
         [15, 45, 90].includes(+p.seconds)
       ) {
-        out.clip = await page
-          .evaluate(readClip, { start: +p.start, seconds: +p.seconds })
-          .catch(() => null);
+        if (p.spread && data.duration >= 45) {
+          out.clips = [];
+          for (const start of [
+            0,
+            Math.floor((data.duration - 15) / 2),
+            data.duration - 15,
+          ]) {
+            const clip = await page
+              .evaluate(readClip, { start, seconds: 15 })
+              .catch(() => null);
+            if (clip) out.clips.push(clip);
+          }
+          out.expected = 3;
+        } else
+          out.clip = await page
+            .evaluate(readClip, {
+              start: p.spread ? 0 : +p.start,
+              seconds: p.spread ? 45 : +p.seconds,
+            })
+            .catch(() => null);
       }
-      if (!result.text && !data.frames.length && !out.clip?.data)
+      if (
+        !result.text &&
+        !data.frames.length &&
+        !out.clip?.data &&
+        !out.clips?.length
+      )
         return fail("没有读到正文、字幕或可用画面，可能仅在客户端展示");
+      if (target.source === "B站") {
+        const part = new URL(target.safe).searchParams.get("p");
+        if (/^[1-9]\d{0,3}$/.test(part)) out.credit += "?p=" + part;
+      }
       return success({ ...out, ...result, frames: data.frames });
     }
-    const offers = offersFrom(data.body, kind);
+    const offers = offersFrom(data.body, kind, data.cards);
     if (!offers.length)
       return fail(
         kind === "deal"
           ? "未发现带金额的公开商品卡，直播间可能未挂券、已结束或仅在客户端可见"
-          : "未发现带人民币金额的房型或航班。请选日期并展开报价",
+          : "未发现可识别的房型或航班报价。请核对日期、人数并展开报价",
       );
     return success({ ...out, offers });
   } finally {

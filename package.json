@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
     "test": "node --test",
+    "check:desktop": "node checks/desktop.mjs",
     "check:browser": "node checks/browser-session.mjs"
   },
   "dependencies": {

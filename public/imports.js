@@ -1,5 +1,41 @@
 import { wavData } from "./video.js";
 import { coords } from "./map.js";
+// Conservative local fallback for a creator's own bullets and time-coded itineraries.
+export function listedStops(text) {
+  const items = new Map();
+  for (const line of text.split("\n")) {
+    const m = line
+      .trim()
+      .match(
+        /^(?:(\d{1,2}:\d\d(?::\d\d)?|\d+s)\s*[-—·]?\s*|(?:\d{1,2}(?:\uFE0F?\u20E3|[.、])|🚩|📍|▫️?|🔸|•)\s*)([^（(：:｜|，,。！!]+)(.*)$/u,
+      );
+    if (!m) continue;
+    const detail = [
+      m[1],
+      m[3].replace(/^[(（](.*)[）)]$/, "$1").replace(/^[：:，,]/, ""),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    for (let name of m[2].split(/[/／→]/)) {
+      name = name.trim();
+      if (
+        name.length < 2 ||
+        name.length > 24 ||
+        (!detail &&
+          !/[街路山桥馆店镇院寺公园站场坪洞楼湖湾岛塔村区]$/.test(name)) ||
+        /https?|广告|关注|点赞|推荐|转发|收藏|链接|优惠|攻略|讲解|准备|预算|交通方式|出发时间|价格|^第.{1,3}天|[¥￥]/.test(
+          name,
+        )
+      )
+        continue;
+      if (!items.has(name))
+        items.set(name, detail.replace(/[|｜]/g, " ").slice(0, 120));
+      if (items.size >= 30) break;
+    }
+    if (items.size >= 30) break;
+  }
+  return [...items].map(([name, detail]) => name + "｜" + detail);
+}
 export function imports(
   {
     get,
@@ -19,7 +55,18 @@ export function imports(
   },
   actions,
 ) {
-  let result, product;
+  let result, product, resume, resumeTimer;
+  function clearResume() {
+    clearTimeout(resumeTimer);
+    resume = null;
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      document.querySelector("#desktopView")?.replaceChildren();
+      const input = document.querySelector("#deskKey");
+      if (input) input.value = "";
+    }
+  });
   const info = (t) =>
     !t.browser
       ? "管理员需安装 Chrome，在 .env 设置 TRAVEL_BROWSER=chrome 并重启。"
@@ -42,15 +89,26 @@ export function imports(
         : "webPrice";
   const controls = (r) =>
     row(
-      (r.loginRequired
-        ? btn("accounts", "管理平台登录", "key-round", "soft")
-        : "") +
+      (r.reason && r.platformId && get().t.window
+        ? btn(
+            "loginToResume",
+            "登录" + r.source + "后再读",
+            "key-round",
+            "primary",
+            r.platformId,
+          )
+        : r.loginRequired
+          ? btn("accounts", "管理平台登录", "key-round", "soft")
+          : "") +
         (r.retry
           ? btn("retryPage", "重新读取当前页", "refresh-cw", "soft") +
             btn("endPage", "关闭浏览窗口", "x")
           : "") +
         btn(actionFor(r.kind), "换个链接", "link"),
     );
+  const display = (o) =>
+    (!o.currency || o.currency === "CNY" ? "¥" : esc(o.currency) + " ") +
+    o.price;
   function quoteFields(t, deal, amount, detail = "") {
     return (
       field(
@@ -64,7 +122,7 @@ export function imports(
       ) +
       field(
         "amount",
-        deal ? "券或套餐标价 · 元" : "核实后含税总价 · 元",
+        deal ? "券或套餐标价 · 元" : "核实后含税总价 · " + esc(t.currency),
         amount,
         "number",
         'required min="0.01" max="1000000" step="0.01"',
@@ -78,6 +136,22 @@ export function imports(
     const deal = product === "优惠",
       hotel = product === "酒店",
       q = result.offers[i];
+    if (q.reference) {
+      return modal(
+        esc(q.name),
+        `<p>${esc(q.label)} · ${display(q)}</p><small>${esc(q.snippet)}</small><p>按酒店或航线跟踪公开推荐，日期、房型和舱位可能变化。单独记录，不触发目标价提醒，不计入预算。</p>` +
+          (w
+            ? ""
+            : field("dateIn", "跟踪到", t.end, "date", "required") +
+              select("hours", "每隔多少小时", ["12", "24", "6", "3"]) +
+              `<input type="hidden" name="pick" value="${Number(i)}">`),
+        w ? "" : "trackReference",
+        "跟踪参考价",
+      );
+    }
+    if ((q.currency || "CNY") !== t.currency)
+      throw Error("行程币种为 " + t.currency + "，请切换平台币种后再核对");
+    result.currency = q.currency || "CNY";
     const anchor = hotel
       ? `<label>酒店附近地标，供行李路线估算<select name="anchor"><option value="">${w?.history[0]?.loc ? "保留上次位置" : "暂不定位"}</option>${join(
           t.items.filter((x) => coords(x, t)),
@@ -92,7 +166,7 @@ export function imports(
         : deal
           ? "收藏直播优惠"
           : "核对" + product + "报价",
-      `<p>${esc(result.source)} · ${esc(q.label)} ¥${q.price}</p><small>${esc(q.snippet)}</small>` +
+      `<p>${esc(result.source)} · ${esc(q.label)} ${display(q)}</p><small>${esc(q.snippet)}</small>` +
         (w
           ? `<p>${esc(w.query || w.from + " → " + w.to)} · ${esc(w.date)} ${esc(w.end)} · ${w.adults} 成人</p>`
           : (hotel || deal
@@ -138,7 +212,7 @@ export function imports(
                   )) +
                 field(
                   "target",
-                  "提醒金额 · 元",
+                  "提醒金额 · " + esc(t.currency),
                   q.price,
                   "number",
                   'required min="0.01" step="0.01"',
@@ -182,19 +256,22 @@ export function imports(
     }
     modal(
       product === "优惠" ? "直播间里的优惠" : "核对页面金额",
-      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>¥${o.price}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${btn("saveOffer", "核对这一项", "check", "soft", i)}</section>`)}${controls(r)}`,
+      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>${display(o)}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${o.check ? `<small>${esc(o.check)}</small>` : ""}${btn("saveOffer", o.reference ? (r.watch ? "查看说明" : "跟踪参考价") : "核对这一项", "check", "soft", i)}</section>`)}${controls(r)}`,
     );
   }
   async function read(p, type, watch) {
     product = type;
+    const code = get().t.code;
+    if (!p.retry) clearResume();
     modal(
       "正在读取",
       "<p>正在打开页面并核对可见内容，通常需要几秒到半分钟。</p>",
     );
     const current = document.querySelector("dialog form");
     if (p.audio)
-      current.querySelector("[role=alert]").textContent =
-        "正在读取 " + p.seconds + " 秒讲解，完成后将转写…";
+      current.querySelector("[role=alert]").textContent = p.spread
+        ? "正在分段读取开头、中间和结尾的讲解…"
+        : "正在读取 " + p.seconds + " 秒讲解，完成后将转写…";
     let r;
     try {
       r = await request("readPage", p);
@@ -210,44 +287,72 @@ export function imports(
       return;
     }
     if (!current.isConnected || !current.closest("dialog").open) return;
+    if (code !== get().t.code) return;
+    if (r.reason && r.platformId && !p.retry) {
+      // Keep the original shared link only in this tab for a short return trip.
+      // Audio upload requires fresh consent.
+      resume = {
+        code,
+        id: r.platformId,
+        source: r.source,
+        type,
+        watch,
+        p: { kind: p.kind, link: p.link, id: p.id },
+      };
+      resumeTimer = setTimeout(clearResume, 12 * 60 * 1000);
+    } else if (!r.reason) clearResume();
     if (p.audio && r.kind === "guide" && !r.reason) {
-      try {
-        const data = r.clip?.data;
-        if (!data || !/^data:audio\/webm;base64,/.test(data))
-          throw Error("播放器未开放可读音轨或所选时段不可用");
-        const ctx = new AudioContext({ sampleRate: 16000 });
+      const done = [],
+        failures = [];
+      const clips = r.clips?.length ? r.clips : [r.clip];
+      for (const [index, part] of clips.entries()) {
+        if (!current.isConnected || !current.closest("dialog").open) return;
+        current.querySelector("[role=alert]").textContent =
+          "正在转写讲解 " + (index + 1) + " / " + clips.length;
         try {
-          const clip = await ctx.decodeAudioData(
-            Uint8Array.from(atob(data.split(",")[1]), (c) => c.charCodeAt(0))
-              .buffer,
-          );
-          const channel = clip.getChannelData(0);
-          if (
-            channel.length > 16000 * 110 ||
-            !channel.some((x) => Math.abs(x) > 0.005)
-          )
-            throw Error("没有可用的声音");
-          if (!current.isConnected || !current.closest("dialog").open) return;
-          const transcript = await request("transcribe", {
-            audio: wavData(channel),
-          });
-          if (!transcript.text.trim()) throw Error("该片段没有识别出讲解");
-          r.text +=
-            "\n" +
-            "讲解片段 " +
-            r.clip.from +
-            "–" +
-            r.clip.to +
-            " 秒\n" +
-            transcript.text;
-          r.scope = [r.scope, "片段转写"].filter(Boolean).join("、");
-          r.audioNote = "已转写 " + r.clip.from + "–" + r.clip.to + " 秒。";
-        } finally {
-          await ctx.close();
+          const data = part?.data;
+          if (!data || !/^data:audio\/webm;base64,/.test(data))
+            throw Error("播放器未开放可读音轨或所选时段不可用");
+          const ctx = new AudioContext({ sampleRate: 16000 });
+          try {
+            const clip = await ctx.decodeAudioData(
+              Uint8Array.from(atob(data.split(",")[1]), (c) => c.charCodeAt(0))
+                .buffer,
+            );
+            const channel = clip.getChannelData(0);
+            if (
+              channel.length > 16000 * 110 ||
+              !channel.some((x) => Math.abs(x) > 0.005)
+            )
+              throw Error("没有可用的声音");
+            if (!current.isConnected || !current.closest("dialog").open) return;
+            const transcript = await request("transcribe", {
+              audio: wavData(channel),
+            });
+            if (!transcript.text.trim()) throw Error("该片段没有识别出讲解");
+            r.text +=
+              "\n" +
+              "讲解片段 " +
+              part.from +
+              "–" +
+              part.to +
+              " 秒\n" +
+              transcript.text;
+            done.push(part.from + "–" + part.to + " 秒");
+          } finally {
+            await ctx.close();
+          }
+        } catch (e) {
+          failures.push(e.message);
         }
-      } catch (e) {
-        r.audioNote = "未能转写讲解。" + e.message;
       }
+      if (done.length)
+        r.scope = [r.scope, "片段转写"].filter(Boolean).join("、");
+      r.audioNote =
+        (done.length ? "已转写 " + done.join("、") + "。" : "未能转写讲解。") +
+        (failures[0] || "") +
+        (r.expected > clips.length ? " 部分时段无法读取。" : "");
+      delete r.clips;
       delete r.clip;
       if (!current.isConnected || !current.closest("dialog").open) return;
     }
@@ -261,18 +366,98 @@ export function imports(
       hour: "2-digit",
       minute: "2-digit",
     });
-  function accounts(t, list) {
+  function accounts(t, { accounts: list, desktop, serverTime }) {
     const open = list.find((a) => a.open);
     if (open) {
       modal(
         "登录" + esc(open.name),
-        `<p>在部署电脑打开的 ${esc(open.name)} 窗口内登录。平台支持时可扫码。确认已回到登录后的首页，再点下方按钮。</p><p>登录窗口保留 10 分钟。请勿向出逃计划输入密码、短信码或发送二维码。</p>${choice("background", "允许这次旅行的定时监控使用该登录", open.saved ? open.background : true)}${row(btn("confirmAccount", "我已登录，保存并关闭窗口", "check", "primary", open.id) + btn("cancelAccount", "取消", "x", "link", open.id))}`,
+        `<p>部署机已打开 ${esc(open.name)}。核对网址，按平台提示扫码或登录，然后回到这里保存。</p>
+        <details class="remote"><summary>人在外面，查看登录窗口</summary>
+        ${desktop && !isSecureContext ? "<p>远程桌面需要通过 HTTPS 打开旅行页。</p>" : ""}
+        ${
+          desktop && isSecureContext
+            ? `<label>部署者口令<input type="password" autocomplete="off" id="deskKey" maxlength="512" placeholder="仅用于打开远程桌面入口"></label>
+        ${btn("connectDesktop", "连接我的桌面", "monitor", "soft", open.id)}
+        <div id="desktopView"></div>`
+            : ""
+        }
+        <p>已在 Mac 安装 Chrome 远程桌面？<a target="_blank" rel="noopener noreferrer" href="https://remotedesktop.google.com/access/">在新标签打开 Google 远程访问</a>，选择自己的 Mac。</p>
+        <small>需提前在部署机设置远程访问。用另一台设备扫描官方页面的二维码。只在官方窗口完成登录。请勿在旅行页输入平台密码或验证码。</small></details>
+        <small id="deskTime" data-end="${open.expires}"></small>
+        ${choice("background", "允许这次旅行的定时监控使用该登录", open.saved ? open.background : true)}${row(btn("confirmAccount", "我已登录，保存并关闭窗口", "check", "primary", open.id) + btn("cancelAccount", "取消", "x", "link", open.id))}`,
+      );
+      const timer = document.querySelector("#deskTime"),
+        dialog = timer.closest("dialog");
+      const end = Date.now() + open.expires - serverTime;
+      const gate = dialog.querySelector("#deskKey");
+      if (gate) gate.dataset.until = String(end);
+      let checking = false;
+      async function checkWindow() {
+        if (
+          checking ||
+          document.hidden ||
+          !dialog.querySelector("#desktopView iframe")
+        )
+          return;
+        checking = true;
+        try {
+          const state = await request("platforms");
+          if (!timer.isConnected || !dialog.open) return;
+          if (
+            !state.accounts.some(
+              (x) => x.open && x.id === open.id && x.expires === open.expires,
+            )
+          ) {
+            dialog.querySelector("#desktopView")?.replaceChildren();
+            accounts(get().t, state);
+          }
+        } catch {
+          if (timer.isConnected)
+            dialog.querySelector("#desktopView")?.replaceChildren();
+        } finally {
+          checking = false;
+        }
+      }
+      function tick() {
+        if (!timer.isConnected || !dialog.open) return;
+        const remaining = Math.max(0, Math.ceil((end - Date.now()) / 1000));
+        timer.textContent = remaining
+          ? `窗口剩余 ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, "0")}`
+          : "登录窗口已过期";
+        if (!remaining) {
+          dialog.querySelector("#desktopView")?.replaceChildren();
+          void changeAccount(t).catch(() => {});
+          return;
+        }
+        if (remaining % 10 === 0) void checkWindow();
+        setTimeout(tick, 1000);
+      }
+      tick();
+      dialog.addEventListener(
+        "close",
+        () => {
+          if (timer.isConnected) {
+            dialog.querySelector("#desktopView")?.replaceChildren();
+            const key = dialog.querySelector("#deskKey");
+            if (key) key.value = "";
+          }
+        },
+        { once: true },
       );
       return;
     }
     modal(
       "平台登录",
-      `<p>${t.browser && t.window ? "在部署电脑上扫码或按平台提示登录。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
+      (resume?.code === t.code &&
+      list.some((x) => x.id === resume.id && x.saved && !x.blocked)
+        ? btn(
+            "resumeReading",
+            "继续读取刚才的" + resume.source + "页面",
+            "refresh-cw",
+            "primary",
+          )
+        : "") +
+        `<p>${t.browser && t.window ? "打开官方登录窗口后，可在本机操作或连接已配置的远程桌面。每个平台都有独立的浏览器资料，限本次旅行使用。" : "要开启登录窗口，请在部署电脑安装 Chrome，设置 TRAVEL_BROWSER=chrome 和 BROWSER_WINDOW=1 后重启。"}</p>${join(list, (v) => `<section class="option"><div class="line"><b>${esc(v.name)}</b><span class="fill"></span><small class="${v.blocked ? "warn" : ""}">${v.blocked ? "需要验证" : v.saved ? (v.background ? "已保存 · 允许后台" : "已保存 · 仅手动") : v.exists ? "待确认" : "未连接"}</small></div>${v.saved ? `<small>确认于 ${when(v.at)}${v.lastRead ? " · 最近读取 " + when(v.lastRead) : ""}</small>` : ""}${row((t.browser && t.window ? btn("startAccount", v.saved ? "重新登录" : "打开登录窗口", "external-link", "soft", v.id) : "") + (v.saved ? btn(v.background ? "disableAccount" : "enableAccount", v.background ? "停用后台" : "允许后台", "", "link", v.id) : "") + (v.exists ? btn("forgetAccount", "清除", "", "link", v.id) : ""))}</section>`)}<small>已保存表示你确认过登录，实际有效期由平台决定。停用后台后，定时任务只读取公开页面。清除会移除本次旅行在这台机器上的该平台资料。</small>`,
     );
   }
   let connecting = false;
@@ -296,19 +481,74 @@ export function imports(
         op,
         background,
       });
+      if (["cancel", "forget"].includes(op) && resume?.id === id) clearResume();
       if (["confirm", "forget", "background"].includes(op))
         await get().refresh(true);
       if (
         t.code === get().t.code &&
         (!state || (state.isConnected && state.closest("dialog").open))
       )
-        accounts(get().t, r.accounts);
+        accounts(get().t, r);
     } finally {
       connecting = false;
     }
   }
   Object.assign(actions, {
+    fillGuide: (t, d, id) => {
+      const input = document.querySelector("dialog [name=link]");
+      input.value = t.guideInbox.find((x) => x.id === id).url;
+      input.focus();
+    },
+    dismissGuide: async (t, d, id) => {
+      await mutate("dismissGuide", { id });
+      actions.video(get().t);
+    },
     accounts: (t) => changeAccount(t),
+    loginToResume: (t, d, id) => changeAccount(t, "start", id),
+    resumeReading: (t) => {
+      if (!resume || resume.code !== t.code)
+        throw Error("链接已过期，请重新粘贴");
+      return read(resume.p, resume.type, resume.watch);
+    },
+    connectDesktop: async (t, d, id) => {
+      const input = document.querySelector("#deskKey"),
+        box = document.querySelector("#desktopView");
+      const key = input.value;
+      input.value = "";
+      const expires = Number(document.querySelector("#deskTime").dataset.end);
+      const status = input.closest("dialog").querySelector("[role=alert]");
+      status.textContent = "";
+      const r = await request("desktop", { id, key, expires });
+      if (Date.now() >= Number(input.dataset.until)) return;
+      if (
+        document.hidden ||
+        !box.closest("details")?.open ||
+        !box.isConnected ||
+        !input.closest("dialog").open ||
+        get().t.code !== t.code
+      )
+        return;
+      const url = new URL(r.url);
+      if (
+        !isSecureContext ||
+        url.protocol !== "https:" ||
+        url.origin === location.origin
+      )
+        throw Error("请使用独立的 HTTPS 远程桌面");
+      box.innerHTML = `<p>核对桌面地址　<b>${esc(url.host)}</b></p>
+      <a target="_blank" href="${esc(url.href)}" rel="noreferrer noopener">新标签打开桌面</a>
+      ${r.embed ? `<iframe title="部署者远程桌面" referrerpolicy="no-referrer" sandbox="allow-same-origin allow-scripts allow-forms allow-pointer-lock" src="${esc(url.href)}"></iframe><small>若服务禁止嵌入，请在新标签中打开。用完请在远程客户端断开连接。</small>` : ""}
+      ${btn("closeDesktop", "收起桌面", "x", "link")}`;
+      box.closest("details").addEventListener(
+        "toggle",
+        (e) => {
+          if (!e.target.open) box.replaceChildren();
+        },
+        { once: true },
+      );
+    },
+    closeDesktop: () =>
+      document.querySelector("#desktopView").replaceChildren(),
     startAccount: (t, d, id) => changeAccount(t, "start", id),
     confirmAccount: (t, d, id) =>
       changeAccount(
@@ -335,11 +575,33 @@ export function imports(
         "parsePage",
         "提取并核对",
       ),
+    sampleHotel: () =>
+      read(
+        {
+          kind: "price",
+          link: "https://hk.trip.com/hotels/chongqing-hotels-list-4/",
+        },
+        "酒店",
+      ),
+    sampleAir: () =>
+      read(
+        {
+          kind: "price",
+          link: "https://hk.trip.com/flights/hong-kong-to-chongqing/airfares-hkg-ckg/",
+        },
+        "机票",
+      ),
     webPrice: (t) =>
       modal(
         "浏览器查价",
         select("product", "想查什么", ["酒店", "机票"]) +
-          link("携程或美团 · 房型、酒店或航班链接") +
+          link("携程、美团或 Trip.com · 酒店或航班链接") +
+          (t.city?.includes("重庆")
+            ? row(
+                btn("sampleHotel", "重庆酒店参考价", "search", "soft") +
+                  btn("sampleAir", "香港飞重庆参考价", "search", "soft"),
+              ) + "<small>Trip.com 香港站公开推荐，日期以页面为准。</small>"
+            : "") +
           btn("accounts", "管理平台登录", "key-round", "link") +
           `<p>${info(t)}</p><small>仅粘贴商品或搜索页，请勿粘贴付款、订单或个人中心链接。</small>`,
         "pagePrice",
@@ -388,16 +650,19 @@ export function imports(
   return {
     guide: (t) =>
       cap(
-        link("抖音、小红书或 B 站 · 分享链接") +
+        (t.guideInbox?.length
+          ? `<details><summary>聊天里收到的攻略 · ${t.guideInbox.length}</summary><small>仅队长可见。确认来源后再读取，短链接可能跳转。</small>${join(t.guideInbox, (x) => `<section class="option"><b>${esc(x.kind)} · ${esc(x.source)}</b><p>${esc(x.url)}</p>${row(btn("fillGuide", "填入链接", "", "soft", x.id) + btn("dismissGuide", "移出列表", "", "link", x.id))}</section>`)}</details>`
+          : "") +
+          link("抖音、小红书或 B 站 · 分享链接") +
           btn("accounts", "管理平台登录", "key-round", "link") +
           `<small>${info(t)} 仅读取有权使用的内容，提交前可核对。</small>` +
           (t.ai || t.voice
-            ? `<details><summary>选听一段讲解</summary>${choice("audio", "同时读取片段并发送给语音服务")}${grid(field("start", "从第几秒开始", 0, "number", 'min="0" max="36000"') + select("seconds", "片段时长（秒）", ["15", "45", "90"]))}<small>仅在播放器允许时实时读取，可能产生转写费用。</small></details>`
+            ? `<details><summary>选听视频讲解</summary>${choice("audio", "同时读取片段并发送给语音服务")}${choice("spread", "开头、中间、结尾各听 15 秒，忽略下方时段")}<small>不足 45 秒的作品从头听到结束。</small>${grid(field("start", "从第几秒开始", 0, "number", 'min="0" max="36000"') + select("seconds", "片段时长（秒）", ["15", "45", "90"]))}<small>仅在播放器允许时实时读取，可能产生转写费用。</small></details>`
             : ""),
       ),
     watch: (w) =>
       w.page
-        ? `<p>${esc(w.platform)}${w.personal ? " · 专用浏览器" : ""} · ${w.coupon ? "直播优惠 ¥" + w.coupon.amount + " · " + esc(w.coupon.detail) + " · 收藏于 " + new Date(w.coupon.at).toLocaleString() : "浏览器查价"}${w.checked ? " · " + new Date(w.checked).toLocaleString() : ""}</p>${w.candidates?.length ? `<p class="warn">${w.notice ? "发现目标金额，需核实" : "有新金额待核实"} · ${esc([...new Set(w.candidates.map((x) => "¥" + x.price))].join(" / "))}</p>` : ""}${cap(row((w.candidates?.length ? btn("reviewPage", "核对候选金额", "check", "soft", w.id) : "") + btn("reopenPage", "重新打开页面", "external-link", "link", w.id)))}`
+        ? `<p>${esc(w.platform)}${w.personal ? " · 专用浏览器" : ""} · ${w.coupon ? "直播优惠 ¥" + w.coupon.amount + " · " + esc(w.coupon.detail) + " · 收藏于 " + new Date(w.coupon.at).toLocaleString() : "浏览器查价"}${w.checked ? " · " + new Date(w.checked).toLocaleString() : ""}</p>${w.candidates?.length ? `<p class="warn">${w.notice ? "发现目标金额，需核实" : "有新金额待核实"} · ${esc([...new Set(w.candidates.map(display))].join(" / "))}</p>` : ""}${cap(row((w.candidates?.length ? btn("reviewPage", "核对候选金额", "check", "soft", w.id) : "") + btn("reopenPage", "重新打开页面", "external-link", "link", w.id)))}`
         : "",
     async submit(a, p) {
       const { t } = get();
@@ -432,6 +697,7 @@ export function imports(
           audio: p.audio,
           start: p.start,
           seconds: p.seconds,
+          spread: p.spread,
         });
         return true;
       }
@@ -442,13 +708,34 @@ export function imports(
         );
         return true;
       }
+      if (a === "trackReference") {
+        const o = result.offers[p.pick];
+        await mutate("webWatch", {
+          ...p,
+          kind: product,
+          reference: true,
+          currency: o.currency,
+          query: o.name,
+          match: o.name,
+          link: result.productLink,
+        });
+        if (result.retry)
+          await request("closePage", { retry: result.retry }).catch(() => {});
+        if (!document.querySelector("dialog[open]")) actions.watches(get().t);
+        return true;
+      }
       if (a === "saveWeb" || a === "updateWeb") {
         if (a === "updateWeb")
-          await mutate("confirmPrice", { ...p, id: result.watch.id });
+          await mutate("confirmPrice", {
+            ...p,
+            currency: result.currency,
+            id: result.watch.id,
+          });
         else
           await mutate("webWatch", {
             ...p,
             kind: product,
+            currency: result.currency,
             link: result.productLink || result.credit,
             adults: p.adults || 1,
           });
@@ -484,11 +771,15 @@ export function imports(
           ) +
             area(
               "spots",
-              "候选地点 · 每行填 名称｜时码与玩法",
-              lines
-                .filter(spot)
-                .map((x) => x.slice(3))
-                .join("\n"),
+              p.ai
+                ? "候选地点 · 每行填 名称｜时码与玩法"
+                : "从列表与时间标记提取的候选地点 · 可删改",
+              !p.ai
+                ? listedStops(content).join("\n")
+                : lines
+                    .filter(spot)
+                    .map((x) => x.slice(3))
+                    .join("\n"),
             ),
           "note",
           "保存攻略",

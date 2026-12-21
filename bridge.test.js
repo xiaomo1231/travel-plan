@@ -70,6 +70,8 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   let rev = (await call("get", id)).rev;
   const pin = (await chat("绑定")).match(/[A-F0-9]{12}/)[0];
   assert.ok((await call("linkChat", { ...member, pin, rev })).error);
+  assert.ok((await call("platforms", member)).error);
+  assert.ok((await call("desktop", member)).error);
   const linked = await call("linkChat", { ...id, pin, rev });
   assert.equal(linked.links.length, 1);
   assert.match(await chat("集合"), /北广场/);
@@ -82,6 +84,39 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     /北广场/,
   );
   assert.doesNotMatch(await chat("集合", weixin), /北广场/);
+  assert.match(
+    await chat("攻略 https://www.bilibili.com/video/BV12/?p=2&token=private"),
+    /送交/,
+  );
+  assert.match(
+    await chat("攻略 https://www.bilibili.com/video/BV12/?p=2"),
+    /已经/,
+  );
+  assert.equal((await call("get", member)).guideInbox.length, 0);
+  const pending = await call("get", id);
+  assert.equal(
+    pending.guideInbox[0].url,
+    "https://www.bilibili.com/video/BV12/?p=2",
+  );
+  assert.ok(
+    (
+      await call("dismissGuide", {
+        ...member,
+        id: pending.guideInbox[0].id,
+        rev: pending.rev,
+      })
+    ).error,
+  );
+  assert.equal(
+    (
+      await call("dismissGuide", {
+        ...id,
+        id: pending.guideInbox[0].id,
+        rev: pending.rev,
+      })
+    ).guideInbox.length,
+    0,
+  );
   assert.match(await chat("记账 12.05 晚饭"), /尚未入账/);
   assert.match(await chat("记账 12.05 晚饭"), /相同草稿/);
   let trip = await call("get", id);
@@ -109,6 +144,34 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     rev: (await call("get", demo)).rev,
   });
   assert.match(await chat("集合", weixin), /11:00/);
+  assert.doesNotMatch(
+    await chat("集合", { ...weixin, chatType: "group" }),
+    /11:00/,
+  );
+  assert.match(await chat("攻略 http://localhost/internal", weixin), /请发送/);
+  assert.match(await chat("攻略 https://v.douyin.com/abc/", weixin), /送交/);
+  assert.match(await chat("查价", weixin), /还没有/);
+  const current = await call("get", demo);
+  const quote = await call("webWatch", {
+    ...demo,
+    rev: current.rev,
+    kind: "酒店",
+    link: "https://hotels.ctrip.com/hotels/1.html",
+    query: "测试酒店",
+    match: "双床",
+    dateIn: "2098-10-02",
+    dateOut: "2098-10-03",
+    amount: 650,
+    adults: 2,
+    hours: 12,
+    target: 620,
+    checkedPrice: true,
+    detail: "测试私有备注",
+  });
+  assert.ok(!quote.error, quote.error);
+  const text = await chat("酒店价格", weixin);
+  assert.match(text, /CNY 650/);
+  assert.doesNotMatch(text, /测试私有备注|https:/);
   assert.match(await chat("通勤 1", weixin), /已排路程 75 分钟/);
   assert.match(await chat("行李", weixin), /先去.*酒店寄存/);
   assert.match(await chat("几点出发", weixin), /前出发/);

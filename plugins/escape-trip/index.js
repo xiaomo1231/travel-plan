@@ -8,7 +8,12 @@ export function resolveChat(ctx) {
   if (channel === "qqbot" && /^qqbot:group:[^\s:]+$/i.test(from)) kind = "QQ群";
   else if (channel === "qqbot" && /^qqbot:c2c:[^\s:]+$/i.test(from))
     kind = "QQ私聊";
-  else if (channel === "openclaw-weixin") kind = "微信私聊";
+  else if (
+    channel === "openclaw-weixin" &&
+    (!ctx.chatType || ctx.chatType === "direct") &&
+    !/@chatroom$/i.test(from)
+  )
+    kind = "微信私聊";
   else return null;
   const room = createHash("sha256")
     .update(JSON.stringify([channel, ctx.accountId || "default", from]))
@@ -21,7 +26,7 @@ export default {
   register(api) {
     api.registerCommand({
       name: "trip",
-      description: "出逃计划 · 绑定、集合、下一站、行程、记账",
+      description: "出逃计划 · 绑定、集合、下一站、行程、记账、查价、提交攻略",
       acceptsArgs: true,
       requireAuth: true,
       async handler(ctx) {

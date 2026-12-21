@@ -1,3 +1,4 @@
+import { sourceLink } from "./browser.js";
 import { bagResult } from "./public/bags.js";
 import { plan, names, clock } from "./public/legs.js";
 import { randomBytes } from "node:crypto";
@@ -46,7 +47,7 @@ export function makeBridge(db, read, save) {
       let link = db
         .prepare("SELECT code,kind FROM links WHERE room=?")
         .get(room);
-      q = q.trim().slice(0, 160);
+      q = q.trim().slice(0, /^攻略/.test(q.trim()) ? 4096 : 160);
       if (!link) {
         if (q !== "绑定") return "请先发送 /trip 绑定，由队长在网页中确认。";
         for (let [k, v] of pending)
@@ -58,6 +59,69 @@ export function makeBridge(db, read, save) {
       if (link.kind !== kind) throw Error("会话不匹配");
       const t = read(link.code);
       if (q === "绑定") return "已绑定 " + t.title;
+      if (/^攻略(?:\s|$)/.test(q)) {
+        let source, url;
+        try {
+          const item = sourceLink(q.slice(2), "guide");
+          source = item.source;
+          const u = new URL(item.credit);
+          const part = new URL(item.safe).searchParams.get("p");
+          if (source === "B站" && /^[1-9]\d{0,3}$/.test(part))
+            u.searchParams.set("p", part);
+          url = u.href;
+        } catch {
+          return "请发送 /trip 攻略 加上抖音、小红书或 B 站作品链接。";
+        }
+        const inbox = (t.guideInbox ??= []);
+        if (inbox.some((x) => x.url === url))
+          return "这条攻略已经在队长的待处理列表里。";
+        if (inbox.length >= 20) return "请队长先处理待提取的攻略。";
+        inbox.unshift({
+          id: randomBytes(12).toString("hex"),
+          kind,
+          source,
+          url,
+        });
+        save(t);
+        return "已送交队长。进入「提取视频攻略」确认链接后再读取。";
+      }
+      if (/^(查价|酒店价格|机票价格)$/.test(q)) {
+        const prices = (t.watches || []).filter(
+          (w) =>
+            !w.reference &&
+            !w.coupon &&
+            w.history?.length &&
+            (q === "查价" || w.hotel === q.startsWith("酒店")),
+        );
+        return (
+          prices
+            .map((w) => {
+              const v = w.history[0];
+              const state =
+                w.error ||
+                w.candidates?.length ||
+                Date.now() - v.at > w.hours * 3600000
+                  ? "待复核"
+                  : w.page
+                    ? "人工核实"
+                    : "接口查询";
+              const stamp = new Date(v.at).toLocaleString("zh-CN", {
+                timeZone: "Asia/Shanghai",
+                hour12: false,
+              });
+              return [
+                w.hotel ? w.query : w.from + " → " + w.to,
+                w.date + (w.hotel ? " 至 " + w.end : ""),
+                w.adults + " 成人",
+                t.currency + " " + v.price,
+                stamp + " 北京时间 · " + state,
+              ].join("　");
+            })
+            .join("\n")
+            .slice(0, 1400) ||
+          "还没有已记录的酒店或机票总价。公开参考价与优惠券不计入。"
+        );
+      }
       const items = t.items
         .slice()
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
@@ -175,7 +239,7 @@ export function makeBridge(db, read, save) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 攻略 链接 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

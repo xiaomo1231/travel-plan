@@ -25,6 +25,60 @@ export async function readDocument(kind) {
     )
   )
     return { reason: "平台暂时无法展示作品，或直播已结束" };
+  if (kind === "price" && /^(www|hk)\.trip\.com$/.test(location.hostname)) {
+    // Only individual product cards. Editorial charts, parking, guest reviews and strike-through prices are unrelated.
+    const flight = location.pathname.startsWith("/flights/");
+    const cards = [];
+    const put = (name, amount, detail) => {
+      if (name && amount && cards.length < 24)
+        cards.push({
+          name: name.trim().slice(0, 120),
+          amount: amount.trim().slice(0, 32),
+          detail: detail.replace(/\s+/g, " ").slice(0, 240),
+          flight,
+        });
+    };
+    if (flight) {
+      for (const price of document.querySelectorAll(".flightcard_saleprice")) {
+        const card = price.closest(".flightcard-link,.flightcard-app-link");
+        if (!card?.getClientRects().length) continue;
+        const info = card.innerText.split(price.innerText)[0];
+        const airports = info.match(/\b[A-Z]{3}\b/g) || [];
+        if (airports.length >= 2)
+          put(
+            airports[0] +
+              " → " +
+              airports[1] +
+              (airports.length > 2 ? " 往返" : " 单程"),
+            price.innerText,
+            info,
+          );
+      }
+    } else {
+      for (const card of document.querySelectorAll(
+        ".Template-Grid-Hotel-Cards-hotel-card-content",
+      )) {
+        if (!card.getClientRects().length) continue;
+        const [name, address] = card.innerText.split("\n");
+        put(
+          name?.replace(/★/g, ""),
+          card.querySelector(".Template-Grid-Hotel-Cards-hotel-price")
+            ?.innerText,
+          address || "",
+        );
+      }
+      if (!cards.length) {
+        const rows = body.split(/\n+/);
+        for (let i = 1; i < rows.length; i++) {
+          if (!/^每晚價格由/.test(rows[i])) continue;
+          const before = rows.slice(Math.max(0, i - 24), i);
+          const idx = before.findLastIndex((x) => x.startsWith("鄰近"));
+          if (idx > 0) put(before[idx - 1], rows[i + 1], before[idx]);
+        }
+      }
+    }
+    return { title, body: "", cards };
+  }
   if (kind !== "guide") {
     const cards =
       kind === "deal"
@@ -51,7 +105,7 @@ export async function readDocument(kind) {
         ...text(
           '#v_desc,.video-desc-container,.desc-info-text,#detail-desc,.note-content .desc,[data-e2e="video-desc"],[data-e2e="detail-video-desc"]',
         ),
-        meta,
+        meta?.replace(/[,，]?\s*视频播放量\s*\d+[\s\S]*$/, "").trim(),
       ].filter(
         (x) =>
           x &&
@@ -74,6 +128,7 @@ export async function readDocument(kind) {
     }
   const frames = [];
   if (
+    !video?.mediaKeys &&
     video?.readyState >= 2 &&
     isFinite(video.duration) &&
     video.duration > 0 &&
@@ -125,7 +180,16 @@ export async function readDocument(kind) {
   }
   return {
     title,
-    description: descriptions.join("\n").slice(0, 9000),
+    duration: Number.isFinite(video?.duration) ? Math.floor(video.duration) : 0,
+    description: descriptions
+      .filter(
+        (d, i) =>
+          !descriptions.some(
+            (o, j) => j !== i && o.length > d.length && o.includes(d),
+          ),
+      )
+      .join("\n")
+      .slice(0, 9000),
     chapters: [...new Set(chapters)].join("\n").slice(0, 6000),
     captions: captions.join("\n").slice(0, 22000),
     frames,
@@ -145,7 +209,34 @@ export function guideFrom(data) {
       : "",
   };
 }
-export function offersFrom(body, kind) {
+const moneyPattern = () =>
+  /(HK\$|US\$|HKD|USD|RMB|CNY|[¥￥])\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*元/gi;
+function amountOf(m) {
+  const price = Number((m[2] || m[3]).replaceAll(",", ""));
+  if (!(price > 0 && price <= 1000000)) return null;
+  const currency = /^HK/i.test(m[1])
+    ? "HKD"
+    : /^US/i.test(m[1])
+      ? "USD"
+      : "CNY";
+  return { price, currency };
+}
+export function offersFrom(body, kind, cards) {
+  if (cards)
+    return cards.flatMap((c) => {
+      const match = moneyPattern().exec(c.amount);
+      const money = match && amountOf(match);
+      if (!money) return [];
+      return [
+        {
+          ...money,
+          name: c.name,
+          label: c.flight ? "航线参考价" : "每晚参考价",
+          snippet: c.name + " · " + c.detail,
+          reference: true,
+        },
+      ];
+    });
   const lines = body
     .split(/\n+/)
     .map((x) => x.trim().replace(/\s+/g, " "))
@@ -155,43 +246,62 @@ export function offersFrom(body, kind) {
   for (let i = 0; i < lines.length && results.length < 24; i++) {
     const line =
       lines[i] + (/(?:[¥￥]|CNY)$/.test(lines[i]) ? lines[i + 1] || "" : "");
-    const snippet = lines
-      .slice(Math.max(0, i - 5), i + 3)
+    if (!moneyPattern().test(line)) continue;
+    // Stop at a different offer so that its name or date cannot qualify this price.
+    const prev = [];
+    for (let j = i - 1; j >= 0 && j >= i - 7; j--) {
+      if (moneyPattern().test(lines[j])) break;
+      prev.unshift(lines[j].slice(0, 96));
+    }
+    const suffix = lines[i + 1] || "";
+    const snippet = [
+      ...prev,
+      line,
+      ...(/^(?:起|每晚|每人|含税|含稅|已售罄|售罄|无房|暂无余票)/.test(suffix)
+        ? [suffix]
+        : []),
+    ]
       .join(" · ")
-      .slice(-380);
+      .slice(-480);
     if (
-      !/(酒店|客房|间房|晚|房型|大床|双床|机票|航班|舱|直飞|中转|折扣|团购|优惠|套餐|代金券|门票|抢购|预订|房费|含早|不含早|含税|入住|券后|元券|购买)/.test(
+      !/(酒店|民宿|客房|间房|晚|房型|大床|双床|机票|航班|舱|直飞|中转|折扣|满减券|团购|优惠|套餐|代金券|门票|抢购|预订|房费|含早|不含早|含税|入住|券后|元券|购买)/.test(
         snippet,
       )
     )
       continue;
     if (
-      /身份证|手机号|乘机人|入住人|联系方式|订单编号|联系地址|旅客姓名|1[3-9]\d{9}/.test(
+      /身份证|手机号|乘机人|入住人|联系方式|订单编号|联系地址|旅客姓名|1[3-9]\d{9}|已售罄|无房|已订满|已售完|暂无余票|不可预订|售罄|停售/.test(
         snippet,
       )
     )
       continue;
-    for (const m of line.matchAll(
-      /(?:[¥￥]|CNY)\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*元/g,
-    )) {
-      const price = Number((m[1] || m[2]).replaceAll(",", ""));
-      if (
-        !Number.isFinite(price) ||
-        price <= 0 ||
-        price > 1000000 ||
-        seen.has(price + snippet)
+    const context = [prev.at(-1)?.slice(-15) || "", line].join(" ");
+    if (
+      /押金|停车费|接送费|儿童早餐|早餐费|加床费|退改费|行李费|配送费|服务费另|每份|保洁费/.test(
+        context,
       )
-        continue;
-      seen.add(price + snippet);
+    )
+      continue;
+    const matches = [...line.matchAll(moneyPattern())];
+    for (const m of matches) {
+      const money = amountOf(m);
+      if (!money) continue;
+      const key = money.currency + money.price + snippet;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const label =
         kind === "deal"
           ? "直播优惠线索"
-          : /券|抵扣|立减|满减|返现|补贴|原价|划线/.test(line)
+          : /券|抵扣|立减|满减|返现|补贴|原价|划线|已省|节省/.test(context)
             ? "优惠或原价"
-            : /起|每晚|每人|单晚|人均|均价/.test(line)
+            : /起|每晚|每人|单晚|人均|均价|\/晚|\/人/.test(context) ||
+                /^(起|每晚|每人)/.test(suffix)
               ? "起价或单价"
-              : "页面金额";
-      results.push({ price, label, snippet });
+              : matches.length === 1 &&
+                  /(含税总价|含税合计|总价含税|税后总价|全程含税)/.test(context)
+                ? "含税总价"
+                : "页面金额";
+      results.push({ ...money, label, snippet });
     }
   }
   return results.slice(0, 24);

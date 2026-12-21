@@ -81,6 +81,7 @@ function cache(x) {
     history,
     plans,
     drafts,
+    guideInbox,
     links,
     ...shared
   } = t;
@@ -460,6 +461,76 @@ function createForm() {
     "开始规划",
   );
 }
+// The editable sharing field is the sole source, so redacted stops stay redacted.
+function dayImage(text) {
+  if (!text.trim() || text.length > 3600)
+    throw Error("请保留 1 到 3600 字的分享内容");
+  const canvas = document.createElement("canvas"),
+    ctx = canvas.getContext("2d");
+  canvas.width = 900;
+  const lines = [];
+  const font = (bold, size) =>
+    (bold ? "700 " : "400 ") +
+    size +
+    'px "PingFang SC","Microsoft YaHei",sans-serif';
+  for (const [i, raw] of text.trim().split("\n").entries()) {
+    const value = raw.trim();
+    if (!value) continue;
+    const stop = /^\d{1,2}:\d\d\s/.test(raw);
+    const size = !i ? 45 : stop ? 36 : 30;
+    ctx.font = font(!i || stop, size);
+    let row = "";
+    let first = true;
+    for (const char of value) {
+      if (ctx.measureText(row + char).width > 752) {
+        lines.push({ row, size, stop, first, i });
+        first = false;
+        row = "";
+      }
+      row += char;
+    }
+    lines.push({ row, size, stop, first, i });
+  }
+  const height = lines.reduce(
+    (h, l) => h + l.size + 16 + (l.stop && l.first ? 21 : 0),
+    212,
+  );
+  if (height > 7600) throw Error("行程图太长了，请精简文字再试");
+  canvas.height = height;
+  ctx.fillStyle = "#fffaf0";
+  ctx.fillRect(0, 0, 900, height);
+  ctx.fillStyle = "#163f3b";
+  ctx.fillRect(0, 0, 900, 88);
+  ctx.fillStyle = "#fffaf0";
+  ctx.font = font(true, 30);
+  ctx.fillText("出逃计划", 52, 55);
+  ctx.font = font(false, 24);
+  ctx.fillText("同 行 手 记", 705, 54);
+  let y = 112;
+  for (const { row, size, stop, first, i } of lines) {
+    if (stop && first) {
+      y += 21;
+      ctx.fillStyle = "#c04b27";
+      ctx.beginPath();
+      ctx.arc(44, y + size - 12, 9, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = stop ? "#ad391c" : i === 0 ? "#143b37" : "#35544e";
+    ctx.font = font(stop || !i, size);
+    ctx.fillText(row, 72, y + size);
+    y += size + 16;
+  }
+  ctx.fillStyle = "#55706a";
+  ctx.font = font(false, 23);
+  ctx.fillText(
+    "生成于 " +
+      new Date().toLocaleString("zh-CN") +
+      "   ·   最新安排请以队内确认为准",
+    52,
+    height - 39,
+  );
+  return canvas.toDataURL("image/png");
+}
 async function act(a, id) {
   if (await extra.run(a, id)) return;
   let x = t?.items.find((i) => i.id === id);
@@ -491,7 +562,11 @@ async function act(a, id) {
       modal(
         "发给同行朋友",
         area("share", "当天行程与集合点", text) +
-          btn("copyDay", "复制行程", "copy", "primary") +
+          row(
+            btn("copyDay", "复制行程", "copy", "primary") +
+              btn("poster", "生成行程图", "image", "soft"),
+          ) +
+          "<small>可先删去不方便分享的内容。行程图只包含上方文字和生成时间。</small>" +
           cap(
             row(
               btn("makeBrief", "创建群分享链接", "link") +
@@ -499,6 +574,33 @@ async function act(a, id) {
             ),
           ),
       );
+      return;
+    }
+    case "poster": {
+      const image = dayImage(dialog.querySelector("[name=share]").value);
+      modal(
+        "分享行程图",
+        `<img alt="当天行程图预览" class="dayPoster" src="${image}"><p>长按图片可保存。图片不会随行程更新。</p><a download="出逃计划.png" href="${image}">下载行程图</a>` +
+          (navigator.canShare
+            ? btn("sharePoster", "系统分享", "share-2", "soft")
+            : ""),
+      );
+      return;
+    }
+    case "sharePoster": {
+      const data = dialog.querySelector(".dayPoster").src.split(",")[1];
+      const file = new File(
+        [Uint8Array.from(atob(data), (c) => c.charCodeAt(0))],
+        "出逃计划.png",
+        { type: "image/png" },
+      );
+      if (!navigator.canShare({ files: [file] }))
+        throw Error("系统不支持图片分享，请下载后发送");
+      try {
+        await navigator.share({ files: [file] });
+      } catch (e) {
+        if (e.name !== "AbortError") throw e;
+      }
       return;
     }
     case "makeBrief": {
@@ -623,7 +725,7 @@ async function act(a, id) {
     case "chat":
       modal(
         "聊天连接",
-        `<p>在已配置的 QQ 群或微信私聊中发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程与集合点，提交消费草稿。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
+        `<p>在已配置的 QQ 群或微信私聊中发送 /trip 绑定。请核实会话，绑定后聊天成员可以查询行程、集合点与已记录的报价，提交消费草稿和攻略链接。</p><p>/trip 查价　·　/trip 攻略 作品链接<br>攻略仅在队长检查链接并提交后读取。</p>${join(t.links || [], (v) => row(esc(v.kind) + " · " + esc(v.label) + btn("unlinkChat", "解除", "unlink", "link", v.id)))}` +
           (t.gateway
             ? field("pin", "10 分钟会话码", "", "text", "required") +
               field("label", "备注，例如「重庆出游群」", "", "text", "required")
@@ -1299,6 +1401,10 @@ async function previewPhoto(file, { source = "", credit = "本人上传" } = {})
 }
 document.onsubmit = async (e) => {
   e.preventDefault();
+  if (!e.submitter) {
+    e.target.querySelector('[data-a="connectDesktop"]')?.click();
+    return;
+  }
   const form = e.target,
     fd = new FormData(form),
     a = e.submitter.value,
