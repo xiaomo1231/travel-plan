@@ -225,6 +225,22 @@ test("按日期、人数、航班号和币种筛选，只有明确总价才提�
     ).length,
     0,
   );
+  const stay = (dates) =>
+    filterPage(w, {
+      offers: offersFrom("", "price", [
+        {
+          name: "双床房",
+          hotel: "解放碑酒店",
+          amount: "¥290",
+          average: true,
+          dates,
+          stay: "1间房 2成人 0儿童",
+          detail: "2份早餐",
+        },
+      ]),
+    });
+  assert.equal(stay(["3月1日", "3月4日"])[0].eligible, false);
+  assert.throws(() => stay(["3月2日", "3月5日"]));
   const f = { ...w, hotel: false, from: "HKG", to: "CKG", match: "HX123" };
   const flight = (no) =>
     filterPage(f, {

@@ -35,7 +35,13 @@ chromium.launchPersistentContext = async (folder, opt) => {
       contentType: "text/html; charset=utf-8",
       body:
         host === "hotels.ctrip.com"
-          ? "测试酒店 双床房 含税总价 ¥266"
+          ? `<h1>测试酒店</h1><div>1间, 2成人, 0儿童</div>
+          <div class="commonRoomCard__test">双床房
+            <div class="saleRoomItemBox__test">2份早餐
+              <div>均<span class="saleRoomItemBox-priceBox-displayPrice__test">¥266</span></div>
+              <button>预订</button>
+            </div>
+          </div>`
           : "<p>Fixture</p>",
     });
   });
@@ -144,7 +150,15 @@ try {
   await click("confirmAccount");
   await click("resumeReading");
   await p.waitForSelector('dialog:has-text("266")', { timeout: 20000 });
+  await click("saveOffer");
+  assert.equal(await p.inputValue('dialog [name="query"]'), "测试酒店");
+  assert.equal(await p.inputValue('dialog [name="match"]'), "双床房");
+  assert.equal(await p.inputValue('dialog [name="adults"]'), "2");
+  assert.equal(await p.inputValue('dialog [name="amount"]'), "");
+  assert.equal(await p.inputValue('dialog [name="target"]'), "");
+  await click("backToOffers");
   await click("endPage");
+  await p.waitForSelector('dialog:has-text("本次浏览已结束")');
   console.log("平台登录后恢复查价通过");
   console.log("桌面入口检查通过 · 授权、窗口匹配、跨源嵌入、关闭与撤销");
 } finally {

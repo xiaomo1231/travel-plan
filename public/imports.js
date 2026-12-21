@@ -102,7 +102,7 @@ export function imports(
     <div id="desktopView"></div><small>可选择日期、房型、航班或播放视频。限制 5 分钟，不要在这里下单。要保存登录请使用「平台登录」。</small></details>`
       : "") +
     row(
-      (r.reason && r.platformId && get().t.window
+      (r.reason && r.platformId && get().t.window && (!r.retry || !r.personal)
         ? btn(
             "loginToResume",
             "登录" + r.source + "后再读",
@@ -114,8 +114,12 @@ export function imports(
           ? btn("accounts", "管理平台登录", "key-round", "soft")
           : "") +
         (r.retry
-          ? btn("retryPage", "重新读取当前页", "refresh-cw", "soft") +
-            btn("endPage", "关闭浏览窗口", "x")
+          ? btn(
+              "retryPage",
+              "重新读取当前页",
+              "refresh-cw",
+              r.reason && r.personal ? "primary" : "soft",
+            ) + btn("endPage", "关闭浏览窗口", "x")
           : "") +
         btn(actionFor(r.kind), "换个链接", "link") +
         btn("accounts", "平台登录", "key-round", "link"),
@@ -166,6 +170,19 @@ export function imports(
     if ((q.currency || "CNY") !== t.currency)
       throw Error("行程币种为 " + t.currency + "，请切换平台币种后再核对");
     result.currency = q.currency || "CNY";
+    const checkDate = (key, index, fallback) => {
+      if (q.flightNumber && result.productLink) {
+        const date = new URL(result.productLink).searchParams.get("depdate");
+        return /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? date : "";
+      }
+      if (!hotel || !q.hotel || !result.productLink) return fallback;
+      const d = new URL(result.productLink).searchParams.get(key);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d || "")) return "";
+      return q.dates?.[index] ===
+        Number(d.slice(5, 7)) + "月" + Number(d.slice(8, 10)) + "日"
+        ? d
+        : "";
+    };
     const anchor = hotel
       ? `<label>酒店附近地标，供行李路线估算<select name="anchor"><option value="">${w?.history[0]?.loc ? "保留上次位置" : "暂不定位"}</option>${join(
           t.items.filter((x) => coords(x, t)),
@@ -187,7 +204,7 @@ export function imports(
               ? field(
                   "query",
                   deal ? "商品与适用门店" : "酒店全名",
-                  "",
+                  hotel ? q.hotel || "" : "",
                   "text",
                   "required",
                 )
@@ -198,7 +215,7 @@ export function imports(
             field(
               "match",
               deal ? "商品关键词" : hotel ? "房型关键词" : "航班号",
-              "",
+              hotel ? q.name || "" : q.flightNumber || "",
               "text",
               "required",
             ) +
@@ -206,12 +223,18 @@ export function imports(
               field(
                 "dateIn",
                 deal ? "追踪截止" : hotel ? "入住" : "出发",
-                deal ? t.end : t.start,
+                deal ? t.end : checkDate("checkin", 0, t.start),
                 "date",
                 "required",
               ) +
                 (hotel
-                  ? field("dateOut", "退房", t.end, "date", "required")
+                  ? field(
+                      "dateOut",
+                      "退房",
+                      checkDate("checkout", 1, t.end),
+                      "date",
+                      "required",
+                    )
                   : ""),
             ) +
             grid(
@@ -220,24 +243,32 @@ export function imports(
                 : field(
                     "adults",
                     "成人数",
-                    1,
+                    q.hotel ? q.adults || "" : 1,
                     "number",
                     'required min="1" max="9"',
                   )) +
                 field(
                   "target",
                   "提醒金额 · " + esc(t.currency),
-                  q.price,
+                  q.hotel || q.flightNumber ? "" : q.price,
                   "number",
                   'required min="0.01" step="0.01"',
                 ),
             )) +
         anchor +
-        quoteFields(t, deal, deal ? q.price : "") +
+        quoteFields(
+          t,
+          deal,
+          deal ? q.price : "",
+          q.hotel
+            ? [q.name, q.detail].filter(Boolean).join(" · ").slice(0, 120)
+            : "",
+        ) +
         (w
           ? ""
           : `<details><summary>定时复查</summary>${choice("auto", "自动复查网页，提醒候选金额")}${select("hours", "每隔多少小时", ["12", "24", "6", "3"])}<p>部署机需保持运行。开启平台后台授权后，复查沿用已保存的登录。价格、日期或房型变化后需要重新核实。</p></details>`) +
-        `<p>${deal ? "优惠不会计入房价或行程预算。" : "酒店按一间全程，机票按所有人单程。"}保存后小队可见。</p>`,
+        `<p>${deal ? "优惠不会计入房价或行程预算。" : "酒店按一间全程，机票按所有人单程。"}保存后小队可见。</p>` +
+        btn("backToOffers", "返回报价列表", "arrow-left", "link"),
       w ? "updateWeb" : "saveWeb",
       deal ? "收藏线索" : "保存已核实报价",
     );
@@ -248,7 +279,7 @@ export function imports(
     if (r.reason)
       return modal(
         "暂时没读到",
-        `<p>${esc(r.source)} · ${esc(r.reason)}</p><p>${info(t)}</p>${controls(r)}${r.kind !== "rooms" ? btn("pastePage", "改用已复制的页面内容", "clipboard", "link") : ""}`,
+        `<p>${esc(r.source)} · ${esc(r.reason)}</p><p>${r.loginRequired && r.retry ? "请在当前平台窗口亲自完成验证，回到原页面后点「重新读取当前页」。" : info(t)}</p>${controls(r)}${r.kind !== "rooms" ? btn("pastePage", "改用已复制的页面内容", "clipboard", "link") : ""}`,
       );
     if (r.rooms)
       return modal(
@@ -568,7 +599,11 @@ export function imports(
       };
       const [product, link] = examples[id];
       return read(
-        { kind: product === "攻略" ? "guide" : "price", link },
+        {
+          kind: product === "攻略" ? "guide" : "price",
+          link,
+          interactive: true,
+        },
         product,
       );
     },
@@ -787,6 +822,7 @@ export function imports(
     },
     retryPage: () =>
       read({ kind: result.kind, retry: result.retry }, product, result.watch),
+    backToOffers: () => show(result),
     saveOffer: (t, d, i) => saveOffer(t, i, result.watch),
     reviewPage: (t, d, id) => {
       const w = t.watches.find((x) => x.id === id);

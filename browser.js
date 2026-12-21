@@ -414,6 +414,29 @@ export async function browse(code, p, scheduled = false) {
     const page = session.context.pages().at(-1);
     if (!page || page.isClosed()) throw Error("浏览窗口已关闭，请重新打开链接");
     await page.waitForTimeout(p.retry ? 500 : 5500);
+    if (!p.retry && kind === "price" && session.source === "携程") {
+      // The date strip often renders several seconds before the actual offers.
+      await page
+        .waitForFunction(
+          () =>
+            !["hotels.ctrip.com", "flights.ctrip.com"].includes(
+              location.hostname,
+            ) ||
+            /安全验证|验证码登录|请拖动滑块|人机验证|验证后继续|暂无航班|已售罄/.test(
+              document.body.innerText.slice(0, 4000),
+            ) ||
+            [
+              ...document.querySelectorAll(
+                '.flight-box .flight-operate .price,[class*="saleRoomItemBox-priceBox-displayPrice__"]',
+              ),
+            ].some(
+              (el) => el.getClientRects().length && /[¥￥]/.test(el.innerText),
+            ),
+          undefined,
+          { timeout: 9500, polling: 400 },
+        )
+        .catch(() => {});
+    }
     const out = {
       source: session.source,
       platformId: platformFor(session.source)?.id,
@@ -427,12 +450,22 @@ export async function browse(code, p, scheduled = false) {
     };
     const fail = (reason) => {
       const loginRequired = /登录或验证|登录或安全验证/.test(reason);
-      if (loginRequired && session.account)
+      if (loginRequired && session.account) {
+        session.awaitingVerification = true;
         session.account.change({ blocked: Date.now() });
+      }
       return { ...out, reason, loginRequired };
     };
     function success(result) {
-      if (session.account) session.account.change({ lastRead: Date.now() });
+      if (session.account)
+        session.account.change({
+          lastRead: Date.now(),
+          // Only a user-driven retry that recovered the challenged page can clear it.
+          ...(visible && p.retry && session.awaitingVerification
+            ? { blocked: 0 }
+            : {}),
+        });
+      session.awaitingVerification = false;
       return result;
     }
     let target;
@@ -452,6 +485,22 @@ export async function browse(code, p, scheduled = false) {
       return fail("页面跳到了其他平台，停止读取");
     if (session.account && kind === "price" && !isListing(target.url))
       return fail("请回到酒店或机票页面再读取");
+    if (
+      kind === "price" &&
+      target.source === "美团" &&
+      new URL(target.url).pathname === "/awp/h5/hotel/search/search.html" &&
+      (await page
+        .getByRole("button", { name: "查找酒店", exact: true })
+        .first()
+        .isVisible()
+        .catch(() => false))
+    ) {
+      return fail(
+        visible
+          ? "已打开美团酒店搜索。选择目的地和入住日期，点击「查找酒店」。若美团再次要求登录，请在该窗口完成，看到报价后点「重新读取当前页」。"
+          : "当前是美团搜索表单。请打开专用窗口选好目的地和日期，或粘贴酒店详情链接。",
+      );
+    }
     if (kind === "rooms") {
       const rooms = await page.locator("a").evaluateAll((links) =>
         links
@@ -475,7 +524,31 @@ export async function browse(code, p, scheduled = false) {
         ? success({ ...out, rooms })
         : fail("暂无可读旅行直播，试试粘贴具体房间链接");
     }
-    const data = await page.evaluate(readDocument, kind).catch(() => null);
+    let data = await page.evaluate(readDocument, kind).catch(() => null);
+    if (
+      !p.retry &&
+      target.source === "携程" &&
+      kind === "price" &&
+      data?.cards?.length === 0 &&
+      !data.reason
+    ) {
+      // Hydration can replace the placeholder card after the first visible price.
+      // Stay on this exact listing. Do not navigate or submit a second search.
+      for (
+        let n = 0;
+        n < 3 && !data?.reason && data?.cards?.length === 0;
+        n++
+      ) {
+        await page.waitForTimeout(1800);
+        if (page.url() !== target.url)
+          return fail(
+            /login|passport|verify|captcha/i.test(page.url())
+              ? "平台要求登录或验证"
+              : "页面发生跳转，请核对查询条件后再读",
+          );
+        data = await page.evaluate(readDocument, kind).catch(() => null);
+      }
+    }
     if (!data) return fail("页面还在加载或发生了跳转");
     if (data.reason) return fail(data.reason);
     out.credit = target.credit;

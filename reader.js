@@ -25,6 +25,119 @@ export async function readDocument(kind) {
     )
   )
     return { reason: "平台暂时无法展示作品，或直播已结束" };
+  if (
+    kind === "price" &&
+    location.hostname === "flights.ctrip.com" &&
+    location.pathname.startsWith("/online/list/")
+  ) {
+    const cards = [];
+    const seen = new Set();
+    for (const price of document.querySelectorAll(
+      ".flight-box .flight-operate .price",
+    )) {
+      const card = price.closest(".flight-box");
+      if (
+        !price.getClientRects().length ||
+        price.closest("s,del,strike") ||
+        !card
+      )
+        continue;
+      const info = card.innerText;
+      const amount = price.innerText.replace(/\s+/g, "");
+      if (
+        !/^[￥¥][\d,]+(?:\.\d{1,2})?$/.test(amount) ||
+        !info.includes("订票") ||
+        /售罄|暂无余票|停售|已取消|已售完/.test(info)
+      )
+        continue;
+      const numbers = info
+        .match(/\b[A-Z0-9]{2}\s*\d{3,4}[A-Z]?\b/g)
+        ?.filter((s) => /[A-Z]/.test(s));
+      const times = info.match(/\b\d{1,2}:\d{2}\b/g);
+      if (!numbers?.length || !times || times.length < 2) continue;
+      const name = numbers[0].replace(/\s/g, "");
+      const key = name + " " + times.join() + " " + amount;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const detail = info
+        .replace(/[\r\n]+/g, " · ")
+        .replace(/\s+/g, " ")
+        .replace(/ · 订票.*$/, "")
+        .slice(0, 240);
+      cards.push({ airfare: true, name, amount, detail });
+      if (cards.length >= 60) break;
+    }
+    return { title, body: "", cards };
+  }
+  if (
+    kind === "price" &&
+    location.hostname === "hotels.ctrip.com" &&
+    /^\/hotels\/\d+\.html$/.test(location.pathname)
+  ) {
+    // Match one displayed rate to its own room. Never treat extras, nearby hotels
+    // or the previous rate's crossed-out amount as the price of this room.
+    const cards = [];
+    const hotel = text("h1")[0]?.slice(0, 90);
+    if (!hotel) return { title, body: "", cards };
+    const dates = [...document.querySelectorAll("input")]
+      .filter((el) => el.getClientRects().length)
+      .map((el) => el.value.trim().match(/^(\d{1,2})月(\d{1,2})日/)?.[0])
+      .filter(Boolean)
+      .slice(0, 2);
+    const party = body.match(/(\d+)间[,，]\s*(\d+)成人[,，]\s*(\d+)儿童/);
+    const stay = [
+      dates.length === 2 ? dates.join(" 至 ") : "",
+      party ? party[1] + "间房 " + party[2] + "成人 " + party[3] + "儿童" : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    for (const el of document.querySelectorAll(
+      '[class*="saleRoomItemBox-priceBox-displayPrice__"]',
+    )) {
+      const rate = el.closest('[class*="saleRoomItemBox__"]');
+      const room = el.closest('[class*="commonRoomCard__"]');
+      if (
+        !rate ||
+        !room ||
+        !el.getClientRects().length ||
+        el.closest("s,del,strike")
+      )
+        continue;
+      const name = room.innerText.trim().split("\n")[0].trim();
+      const amount = el.innerText.replace(/\s+/g, "");
+      const terms = rate.innerText.split(/\n+/).map((s) => s.trim());
+      if (
+        !name ||
+        name.length > 55 ||
+        !/^[¥￥][\d,]+(?:\.\d{1,2})?$/.test(amount) ||
+        !terms.some((s) => s === "预订") ||
+        /无房|售罄|不可预订|已订满|停售/.test(rate.innerText)
+      )
+        continue;
+      const detail = terms
+        .filter(
+          (s) =>
+            s.length <= 38 &&
+            /^(?:无早餐|含早|不含早|\d+份早餐|.*取消|.*确认|在线付|到店付|仅剩\d+间)$/.test(
+              s,
+            ),
+        )
+        .join(" · ");
+      const average = /(?:^|\s)均\s*[¥￥]/.test(el.parentElement.innerText);
+      cards.push({
+        hotel,
+        name,
+        amount,
+        stay,
+        detail,
+        average,
+        dates,
+        adults: party?.[2],
+      });
+      if (cards.length >= 48) break;
+    }
+    return { title: hotel, body: "", cards };
+  }
   if (kind === "price" && /^(www|hk)\.trip\.com$/.test(location.hostname)) {
     // Only individual product cards. Editorial charts, parking, guest reviews and strike-through prices are unrelated.
     const flight = location.pathname.startsWith("/flights/");
@@ -274,6 +387,30 @@ export function offersFrom(body, kind, cards) {
       const match = moneyPattern().exec(c.amount);
       const money = match && amountOf(match);
       if (!money) return [];
+      if (c.airfare)
+        return [
+          {
+            ...money,
+            flightNumber: c.name,
+            label: "航班报价 · 税费待核对",
+            snippet: c.detail,
+          },
+        ];
+      if (c.hotel)
+        return [
+          {
+            ...money,
+            hotel: c.hotel,
+            name: c.name,
+            detail: c.detail,
+            adults: c.adults,
+            dates: c.dates,
+            label: c.average ? "每晚均价" : "房型报价",
+            snippet: [c.hotel, c.name, c.stay, c.detail]
+              .filter(Boolean)
+              .join(" · "),
+          },
+        ];
       return [
         {
           ...money,

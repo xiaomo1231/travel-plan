@@ -10,8 +10,10 @@ process.env.BROWSER_PROFILE_DIR = mkdtempSync(join(tmpdir(), "travel-check-"));
 const launch = chromium.launchPersistentContext.bind(chromium);
 let starts = 0;
 let expired = false;
+let fixtureContext;
 chromium.launchPersistentContext = async (dir, options) => {
   const context = await launch(dir, { ...options, headless: true });
+  fixtureContext = context;
   await context.route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (
@@ -74,6 +76,57 @@ try {
   assert.match(guideFrom(doc).scope, /笔记配图/);
   assert.match(guideFrom(doc).text, /交通茶馆/);
   console.log("模拟笔记通过 · 正文、配图去重、忽略评论区");
+  const { offersFrom } = await import("../reader.js");
+  const hotel = await gallery.newPage();
+  await hotel.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `
+  <h1>样例酒店</h1><input value="1月11日(周一)"><input value="1月13日(周三)">
+  <div>1间, 2成人, 0儿童</div>
+  <div class="commonRoomCard__A">大床房
+    <div class="saleRoomItemBox__B">无早餐<div>前一晚可免费取消</div><s>¥799</s>
+      <div>均<span class="saleRoomItemBox-priceBox-displayPrice__a">¥485</span></div><button>预订</button>
+    </div>
+    <div class="saleRoomItemBox__C">已售罄<div class="saleRoomItemBox-priceBox-displayPrice__b">¥350</div><button>预订</button></div>
+    <div hidden class="saleRoomItemBox__D"><span class="saleRoomItemBox-priceBox-displayPrice__c">¥1</span><button>预订</button></div>
+  </div>
+  <aside>附近酒店 ¥220</aside>`,
+    }),
+  );
+  await hotel.goto("https://hotels.ctrip.com/hotels/123.html");
+  const roomDoc = await hotel.evaluate(readDocument, "price");
+  const rates = offersFrom(roomDoc.body, "price", roomDoc.cards);
+  assert.equal(rates.length, 1);
+  assert.equal(rates[0].price, 485);
+  assert.equal(rates[0].label, "每晚均价");
+  assert.match(
+    rates[0].snippet,
+    /大床房.*1月11日 至 1月13日.*1间房 2成人.*无早餐.*免费取消/,
+  );
+  console.log("携程样例通过 · 房型、日期、人数、早餐、均价及售罄过滤");
+  const air = await gallery.newPage();
+  await air.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `
+    <p>机票满减券 ¥5</p><div class="price">¥250</div>
+    <div class="flight-box">示例航空<div>9C6107 空客320</div><div>23:00 浦东机场T2</div><div>02:05 +1天 江北机场T3</div>
+    <div class="flight-operate"><s class="price">¥460</s><span class="price">¥300</span>起 经济舱 订票</div></div>
+    <div class="flight-box">示例航空 9C6123 10:30 13:30 售罄 <div class="flight-operate"><span class="price">¥210</span>起 订票</div></div>
+  `,
+    }),
+  );
+  await air.goto("https://flights.ctrip.com/online/list/oneway-sha-ckg");
+  const airDoc = await air.evaluate(readDocument, "price");
+  const flights = offersFrom(airDoc.body, "price", airDoc.cards);
+  assert.deepEqual(
+    flights.map((o) => o.price),
+    [300],
+  );
+  assert.equal(flights[0].flightNumber, "9C6107");
+  assert.match(flights[0].snippet, /23:00.*02:05.*\+1天/);
+  console.log("航班样例通过 · 机票券、日历、售罄航班及划线价不计入报价");
 } finally {
   await gallery.close();
 }
@@ -95,7 +148,21 @@ try {
   expired = true;
   assert.ok((await browse(trip, link, true)).loginRequired);
   assert.ok(logins(trip).find((x) => x.id === "meituan").blocked);
-  console.log("模拟页面检查通过 · 登录一次、后台重开、识别验证");
+  const challenge = await browse(trip, link);
+  assert.equal(challenge.loginRequired, true);
+  assert.ok(challenge.retry);
+  expired = false;
+  await fixtureContext.pages()[0].reload();
+  const restored = await browse(trip, {
+    kind: "price",
+    retry: challenge.retry,
+  });
+  assert.equal(restored.offers[0].price, 260);
+  assert.equal(logins(trip).find((x) => x.id === "meituan").blocked, 0);
+  assert.equal(starts, 1);
+  console.log(
+    "模拟页面检查通过 · 登录一次、后台重开、识别验证、原窗口重新读取",
+  );
 } finally {
   await closeReader(trip);
   await change("forget");

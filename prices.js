@@ -181,6 +181,13 @@ export function filterPage(w, data) {
       (w.hotel && dates[1] && dates[1] !== w.end)
     )
       continue;
+    // Month/day shown in the search form can rule out a different stay.
+    // It is insufficient evidence of year or total tax-inclusive cost.
+    if (w.hotel && o.hotel && o.dates?.length === 2) {
+      const day = (date) =>
+        Number(date.slice(5, 7)) + "月" + Number(date.slice(8, 10)) + "日";
+      if (o.dates[0] !== day(w.date) || o.dates[1] !== day(w.end)) continue;
+    }
     const missing = [];
     if (w.hotel && !name.includes(compact(w.query))) missing.push("酒店全名");
     if (!w.hotel) {
