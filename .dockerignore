@@ -2,6 +2,8 @@
 !package.json
 !package-lock.json
 !server.js
+!trip-actions.js
+!planner.js
 !bridge.js
 !media.js
 !prices.js

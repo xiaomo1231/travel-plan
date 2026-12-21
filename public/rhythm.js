@@ -124,7 +124,10 @@ export function rankLodging(t) {
   const v = t.rhythm || {};
   const offers = (t.lodging || []).map((x) => ({
     ...x,
-    total: x.night * x.rooms * (days(t) - 1) + x.commute * t.size * days(t),
+    total:
+      (x.nightlyCents != null ? x.nightlyCents / 100 : x.night * x.rooms) *
+        (days(t) - 1) +
+      x.commute * t.size * days(t),
     over: v.roundTrip ? Math.max(0, x.minutes - v.roundTrip) : 0,
   }));
   return offers.sort(

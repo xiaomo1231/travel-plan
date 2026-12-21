@@ -101,7 +101,7 @@ export function extras({
             `<p>去${esc(l.b.title)}优先${names[l.choice.mode]}，省 ${l.saved} 分钟。全队费用从 ${esc(pay(l.originalChoice))} 变为 ${esc(pay(l.choice))}。</p>`,
         )}<p>全队已知交通费 ${esc(grouped || "0")}，${unknown} 段缺路线或费用。未计景点、住宿和寄存费。</p>${join(legs, (l) => btn("leg", l.a.title + " → " + l.b.title + " · " + subtitle(l), "chevron-right", "wide", l.a.id))}<p>${later.length ? "照此节奏，最晚会落后 " + Math.max(...later.map((l) => l.late)) + " 分钟。请缩短停留、换交通或调整下站时间。" : "已算出的路段没有排期冲突。"}</p>
 <h3>哪一站最绕？</h3>${options || "<p>至少需要三个已定位的地点。</p>"}<small>按相邻三站比较。直线只用于初筛，山路和过江以路网为准。</small>${row(cap(btn("traffic", "调整交通偏好", "sliders-horizontal", "soft") + btn("bagsForm", "寄存与入住", "luggage")) + btn("shareDay", "复制行程", "copy"))}
-${cap(btn("batch", "联网计算当天已标点路段", "route", "wide"))}<p>${esc(items.length)} 站 · 联网计算可能消耗接口配额，每次最多 10 段。</p>`,
+${row(cap(btn("pinpoint", "批量定位", "map-pin", "soft")) + btn("shift", "晚点出发", "clock", "soft") + btn("mix", "拼备选", "layers", "link"))}${cap(btn("batch", "联网计算当天已标点路段", "route", "wide"))}<p>${esc(items.length)} 站 · 联网计算可能消耗接口配额，每次最多 10 段。</p>`,
       );
     },
     traffic: (t) => {

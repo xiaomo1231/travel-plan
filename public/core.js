@@ -1,19 +1,55 @@
-export function settle(members, bills) {
-  const net = Object.fromEntries(members.map((m) => [m.id, 0]));
-  for (const b of bills) {
-    net[b.payer] += b.cents;
-    b.who.forEach(
-      (id, i) =>
-        (net[id] -=
+// Amounts are always integer minor units. A confirmed transfer reduces both balances.
+export function billParts(b) {
+  return {
+    paid: b.paid || { [b.payer]: b.cents },
+    owed:
+      b.owed ||
+      Object.fromEntries(
+        b.who.map((id, i) => [
+          id,
           Math.floor(b.cents / b.who.length) +
-          (i < b.cents % b.who.length ? 1 : 0)),
-    );
+            (i < b.cents % b.who.length ? 1 : 0),
+        ]),
+      ),
+  };
+}
+export function balances(members, bills, payments = []) {
+  const rows = Object.fromEntries(
+    members.map(({ id }) => [id, { paid: 0, owed: 0, sent: 0, received: 0 }]),
+  );
+  for (const b of bills) {
+    const { paid, owed } = billParts(b);
+    for (const [id, n] of Object.entries(paid)) rows[id].paid += n;
+    for (const [id, n] of Object.entries(owed)) rows[id].owed += n;
   }
+  for (const p of payments) {
+    if (p.status !== "已收款") continue;
+    rows[p.from].sent += p.amount;
+    rows[p.to].received += p.amount;
+  }
+  for (const r of Object.values(rows))
+    r.net = r.paid - r.owed + r.sent - r.received;
+  return rows;
+}
+export function settle(members, bills, payments = [], hub = "") {
+  const rows = balances(members, bills, payments);
+  const net = Object.fromEntries(
+    Object.entries(rows).map(([id, v]) => [id, v.net]),
+  );
+  if (hub && Object.hasOwn(net, hub))
+    return Object.entries(net)
+      .filter(([id, n]) => id !== hub && n)
+      .sort((a, b) => a[1] - b[1])
+      .map(([id, n]) => ({
+        from: n < 0 ? id : hub,
+        to: n < 0 ? hub : id,
+        amount: Math.abs(n),
+      }));
   const transfers = [];
   while (true) {
     const ids = Object.keys(net).sort((a, b) => net[a] - net[b]);
     const from = ids[0],
-      to = ids.at(-1),
+      to = ids.find((id) => net[id] === -net[from]) || ids.at(-1),
       amount = Math.min(-net[from], net[to]);
     if (!amount) break;
     transfers.push({ from, to, amount });

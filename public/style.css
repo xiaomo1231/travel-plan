@@ -1118,3 +1118,80 @@ dialog:has(.browserScreen) {
   max-width: none;
   touch-action: none;
 }
+.tripDrawer {
+  margin: 0.7rem 0 1.1rem;
+  padding: 0.75rem 0;
+  border-block: 1px dashed var(--line);
+  border-radius: 0;
+}
+.tripDrawer > summary {
+  font-size: 0.92rem;
+  color: #42615c;
+  cursor: pointer;
+}
+.tripDrawer[open] > summary {
+  margin-bottom: 0.6rem;
+}
+.splitRow,
+.mixRow {
+  display: grid;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0.4rem 0;
+  overflow-wrap: anywhere;
+}
+.splitRow {
+  grid-template-columns: minmax(4rem, 1fr) repeat(2, minmax(0, 1fr));
+}
+.mixRow {
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+}
+.splitRow input,
+.mixRow input {
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+}
+.mixRow input[type="checkbox"] {
+  width: 1.1rem;
+  min-width: 1.1rem;
+}
+.travelPage {
+  padding: 1rem 0;
+}
+.travelPage h3 {
+  line-height: 1.6;
+}
+.travelPage p,
+.tripDrawer p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.travelPage figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+}
+.fieldReport {
+  border-left: 3px solid #b95335;
+  padding: 0.3rem 0.9rem;
+  margin: 0.8rem 0 1.2rem;
+  background: #fff3e7;
+}
+.fieldReport p:empty,
+#fieldReports:empty,
+#departNotice:empty {
+  display: none;
+}
+.fieldReport small {
+  display: block;
+}
+.tripDrawer .entry .line {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+#departureHint {
+  color: #22544b;
+  font-weight: 600;
+}

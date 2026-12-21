@@ -1,3 +1,4 @@
+import { companion } from "./companion.js";
 import {
   describe,
   rankLodging,
@@ -7,7 +8,7 @@ import {
 import { bagResult } from "./bags.js";
 import { extras } from "./extras.js";
 import { plan, clock, names } from "./legs.js";
-import { day, days, leave, settle } from "./core.js";
+import { day, days, leave } from "./core.js";
 const $ = (s) => document.querySelector(s),
   dialog = $("dialog"),
   ls = localStorage;
@@ -72,6 +73,7 @@ function cache(x) {
   t = x;
   offline = false;
   session.title = t.title;
+  session.me = t.me;
   ls.trips = JSON.stringify(trips);
   let {
     profile,
@@ -92,7 +94,7 @@ function cache(x) {
       drafts: [],
       links: [],
       sources: [],
-      notes: [],
+      notes: ls["saveGuides" + x.code + x.me] ? notes.slice(0, 60) : [],
       history: [],
       plans: [],
     });
@@ -112,26 +114,36 @@ async function enter(a, p) {
 }
 async function refresh(force = false) {
   if (!session || (busy && !force)) return;
-  const code = session.code;
+  const code = session.code,
+    identity = session.token;
   try {
     let x = await request(
       "get",
       !force && !offline && t ? { ifRev: t.rev } : {},
     );
     if (x.unchanged) return;
-    if (code !== session.code || (!force && (dialog.open || busy))) return;
+    if (
+      identity !== session.token ||
+      code !== session.code ||
+      (!force && (dialog.open || busy))
+    )
+      return;
     if (force || offline || x.rev !== t.rev) {
       cache(x);
       render();
     }
   } catch (e) {
-    if (!ls["trip" + code]) {
+    if (session?.token !== identity || (!force && (dialog.open || busy)))
+      return;
+    const saved = JSON.parse(ls["trip" + code] || "null");
+    if (!saved || saved.me !== session.me || !(e instanceof TypeError)) {
       toast(e.message);
       return;
     }
     if (!offline || force) {
       offline = true;
-      t = JSON.parse(ls["trip" + code]);
+      t = saved;
+      kit.offlineView(t);
       render();
     }
   }
@@ -167,6 +179,28 @@ const extra = extras({
   request,
   mutate,
   act,
+  choice: (...args) => choice(...args),
+});
+const kit = companion({
+  get: () => ({ t, d, offline, busy }),
+  btn,
+  field,
+  area,
+  select,
+  grid,
+  row,
+  cap,
+  esc,
+  modal,
+  join,
+  request,
+  mutate,
+  act,
+  name,
+  money,
+  render,
+  toast,
+  hydrate,
   choice: (...args) => choice(...args),
 });
 const tab = (i, l, n) => btn("tab", l, n, page === i ? "active" : "", i);
@@ -208,7 +242,7 @@ const artLabel = (x) => {
 };
 function hydrate() {
   lucide.createIcons();
-  document.querySelectorAll("img[data-id]").forEach(async (img) => {
+  document.querySelectorAll("img[data-id]:not([src])").forEach(async (img) => {
     if (offline) {
       img.alt = "离线";
       return;
@@ -236,13 +270,13 @@ function render() {
   const agenda = page === 0;
 
   $("header").innerHTML =
-    `<div class="bar"><button class="brand" type="button" data-a="trips" aria-label="我的旅行"><b>${icon("send")}</b>出逃计划${icon("chevron-down")}</button><nav>${join(tabs, ([l, n], i) => tab(i, l, n))}</nav><div class="tools">${offline ? "<small>离线只读</small>" : btn("ask", "问助手", "message-circle", "ask")}${btn("bill", "记一笔", "plus", "primary")}${btn("settings", "更多", "menu", "iconOnly")}</div></div>`;
+    `<div class="bar"><button class="brand" type="button" data-a="trips" aria-label="我的旅行"><b>${icon("send")}</b>出逃计划${icon("chevron-down")}</button><nav>${join(tabs, ([l, n], i) => tab(i, l, n))}</nav><div class="tools">${offline ? "<small>离线 · 可暂存</small>" : btn("ask", "问助手", "message-circle", "ask")}${btn("bill", "记一笔", "plus", "primary")}${btn("settings", "更多", "menu", "iconOnly")}</div></div>`;
   const panel = `<div class="mast"><div class="line"><h1>${esc(t.title)}</h1>${t.demo ? '<small class="demo">示例</small>' : ""}<span class="fill"></span>${btn("invite", "邀请", "user-plus", "simple")}</div>
 <div class="line"><span>${t.start.replaceAll("-", ".")} — ${t.end.slice(5).replace("-", ".")}　·　${days(t)} 天</span><button class="crew" data-a="tab" data-id="2">${join(t.members.slice(0, 4), (m) => `<b>${esc(m.name[0])}</b>`)}<small>${t.members.length} 人</small></button></div></div>`;
   $("main").className =
     (agenda ? "workspace" : "sectionPage") + (showMap ? " showing" : "");
   $("main").innerHTML =
-    `<article>${panel}${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !w.error && !w.candidates?.length) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${cap(t.watches?.some((w) => w.active && w.loginRequired) ? btn("accounts", "网页监控等待登录，前往处理", "key-round", "priceAlert") : "")}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
+    `<article>${panel}${kit.banner(t)}<div id="departNotice">${kit.nextAlert(t)}</div>${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !w.error && !w.candidates?.length) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${cap(t.watches?.some((w) => w.active && w.loginRequired) ? btn("accounts", "网页监控等待登录，前往处理", "key-round", "priceAlert") : "")}${[timeline, studio, team, ledger, tasks, album][page]()}</article>` +
     (agenda
       ? `<aside><div id="map"></div><div class="maptop">${btn("fit", "第 " + (d + 1) + " 天 · " + list.filter((x) => coords(x, t)).length + "/" + list.length + " 站已标记", "scan", "float")}${btn("layer", onlineMap ? "默认底图" : "在线地图", "layers", "float")}</div>
 <div class="mapnote" id="mapnote">${placing ? `点击地图标记「${esc(list.find((x) => x.id === placing)?.title)}」 ${btn("cancelPin", "取消")}` : next ? `<small>下一站　${next.time}</small><div class="line"><b>${esc(next.title)}</b>${btn("map", "导航", "navigation", "primary", next.id)}</div><small>${coords(next, t) ? "实线为路网，虚线仅示意方向。" : "尚未定位，点地点详情可手动标记。"}</small>` : "今天没有待完成的安排"}</div></aside>${btn("toggleMap", showMap ? "看行程" : "看地图", showMap ? "list" : "map", "toggle")}`
@@ -291,7 +325,7 @@ function timeline() {
     found = list.filter((x) => x.done).length;
   return `<div class="days">${join(Array.from({ length: days(t) }), (_, i) => `<button data-a="day" data-id="${i}" class="${i === d ? "chosen" : ""}"><b>第 ${i + 1} 天</b><small>${day(t, i).slice(5).replace("-", "/")} 周${"日一二三四五六"[new Date(day(t, i)).getUTCDay()]}</small></button>`)}</div>
 <div class="daily"><div class="line"><b>${list.length} 站　<small>已完成 ${found}</small></b><span class="fill"></span>${btn("shareDay", "复制当天行程", "copy", "iconOnly")}${cap(btn("history", "历史版本", "history", "iconOnly"))}${btn("tab", "规划路线", "route", "simple", 1)}</div>
-${extra.summary(t, d)}${t.weather ? forecast(current) : ""}
+${extra.summary(t, d)}${kit.schedule(t, d)}<div id="fieldReports">${kit.reports(t, d)}</div>${t.weather ? forecast(current) : ""}
 ${
   join(
     list,
@@ -308,10 +342,9 @@ function lodging() {
   const offers = rankLodging(t);
   const cheapest = offers.slice().sort((a, b) => a.total - b.total)[0];
   const limit = t.rhythm?.roundTrip;
-  return `<details><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>${limit ? "优先每天往返不超过 " + limit + " 分钟的住处。" : ""}总价含全队房费和每天往返交通，按同一币种估算。</p>${cap(btn("lodging", "添加报价", "plus", "soft") + btn("traffic", "通勤要求", "sliders-horizontal", "link"))}${join(offers, (x, i) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.rooms} 间 × ${money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)}</p><p class="${x.over ? "warn" : ""}">每天往返 ${x.minutes} 分钟${x.over ? "，超出 " + x.over + " 分钟" : limit ? "，符合偏好" : ""}</p><small>${x === cheapest ? "全队总价最低" : "比最低价多 " + money((x.total - cheapest.total) * 100) + " · 每天" + (x.minutes === cheapest.minutes ? "通勤相同" : (x.minutes < cheapest.minutes ? "少走 " : "多走 ") + Math.abs(cheapest.minutes - x.minutes) + " 分钟")}</small><p>${esc(x.note)}${cap(btn("dropOffer", "移除", "", "link", x.id))}</p></div>`)}</details>`;
+  return `<details><summary>住宿与通勤比价 · ${offers.length} 个报价</summary><p>${limit ? "优先每天往返不超过 " + limit + " 分钟的住处。" : ""}总价含全队房费和每天往返交通，按同一币种估算。</p>${cap(btn("lodging", "添加报价", "plus", "soft") + btn("traffic", "通勤要求", "sliders-horizontal", "link"))}${join(offers, (x, i) => `<div class="entry"><b>${esc(x.title)} · ${money(x.total * 100)}</b><p>${x.nightlyCents != null ? x.rooms + " 间或套 · 合计 " + money(x.nightlyCents) : x.rooms + " 间 × " + money(x.night * 100)} / 夜 · 每人每天交通 ${money(x.commute * 100)}</p><p class="${x.over ? "warn" : ""}">每天往返 ${x.minutes} 分钟${x.over ? "，超出 " + x.over + " 分钟" : limit ? "，符合偏好" : ""}</p><small>${x === cheapest ? "全队总价最低" : "比最低价多 " + money((x.total - cheapest.total) * 100) + " · 每天" + (x.minutes === cheapest.minutes ? "通勤相同" : (x.minutes < cheapest.minutes ? "少走 " : "多走 ") + Math.abs(cheapest.minutes - x.minutes) + " 分钟")}</small><p>${esc(x.note)}${cap(btn("dropOffer", "移除", "", "link", x.id))}</p></div>`)}</details>`;
 }
 function candidateReview(candidate) {
-  if (!describe(t.rhythm)) return "";
   const candidateTrip = { ...t, items: candidate.items };
   return join([...new Set(candidate.items.map((x) => x.d))], (d) => {
     const v = plan(candidateTrip, d);
@@ -321,8 +354,8 @@ function candidateReview(candidate) {
 function studio() {
   return `<h2>路线工坊</h2>${row(btn("watches", "酒店与机票", "bell") + btn("dianping", "大众点评", "bookmark-plus") + btn("video", "链接与视频攻略", "clapperboard") + cap(btn("deals", "直播优惠", "video")))}<p>${esc(t.origin)} → ${esc(t.city)}　·　${esc(t.style)}</p>
 ${describe(t.rhythm) ? `<p>小队偏好 · ${esc(describe(t.rhythm))}</p>` : ""}
-${cap(row(btn("traffic", "通勤与节奏", "sliders-horizontal", "soft") + btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
-<p>${t.ai ? "当前模型 " + esc(t.model) : "未连接 AI，快速规划使用本地模板。重庆以外需手动补充地点。"} 估价、交通和开放时间需复核。</p>
+${cap(row(btn("criteria", "路线要求", "edit", "soft") + btn("traffic", "通勤与节奏", "sliders-horizontal", "soft") + btn("generate", "生成候选路线", "sparkles", "primary") + btn("search", "联网查资料", "search")))}
+<p>${t.ai ? "当前模型 " + esc(t.model) : "可以按收藏地点排路线，未收藏时使用本地模板。"} 估价、交通和开放时间需复核。</p>
 ${join(
   t.plans,
   (plan, k) =>
@@ -331,24 +364,24 @@ ${join(
       .map((x) => esc(x.title))
       .join(
         " → ",
-      )}</span></summary>${candidateReview(plan)}${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`,
+      )}</span></summary>${plan.missing?.length ? `<p class="warn">未匹配到必去项 · ${esc(plan.missing.join("、"))}</p>` : ""}${candidateReview(plan)}${cap(btn("adopt", "整套替换主线", "check", "soft", k))}${join(plan.items, (x, j) => `<div class="entry"><b>D${x.d + 1}　${x.time}　${esc(x.title)}</b><p>${esc(x.note)} ${x.cost ? money(x.cost * 100) : ""}</p>${cap(btn("pick", "单独加入", "plus", "link", k + "-" + j))}</div>`)}</details>`,
 )}
-${lodging()}<h3>攻略与资料</h3>${btn("note", "收藏文字或链接", "bookmark-plus")}${join(t.notes, (x, i) => `<div class="entry"><p>${name(x.by)} · ${esc(x.text)}</p>${join(x.spots || [], (spot, j) => `<div class="line"><b>${esc(spot.title)}</b>${cap(btn("pickSpot", "加入行程", "plus", "link", i + "-" + j))}</div><p>${esc(spot.note)}</p>`)}</div>`)}
+${cap(btn("roomForm", "分房与房费测算", "users", "soft"))}${lodging()}<h3>攻略与资料</h3>${btn("note", "收藏文字或链接", "bookmark-plus")}${join(t.notes, (x, i) => `<div class="entry"><p>${name(x.by)} · ${esc(x.text)}</p>${join(x.spots || [], (spot, j) => `<div class="line"><b>${esc(spot.title)}</b>${cap(btn("pickSpot", "加入行程", "plus", "link", i + "-" + j))}</div><p>${esc(spot.note)}</p>`)}</div>`)}
 ${join([...t.sources].reverse(), (x) => `<div class="entry"><a href="${esc(x.url)}" rel="noreferrer" target="_blank">${esc(x.title)}</a><p>${x.date.slice(0, 10)} · ${esc(x.text)}</p></div>`)}`;
 }
 function team() {
-  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div><h3>集合地点</h3><p>${esc(t.meet || "待定")} ${esc(!t.meetChanged && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
+  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div><h3>集合地点</h3><p>${esc(t.meet || "待定")} ${esc(!t.meetChanged && !t.profile?.zone && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
+${kit.departure(t)}${row(btn("rollForm", "更新集合进度", "users", "soft") + btn("tab", "查看当天分组", "map", "link", 0))}
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 <h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
 ${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
 }
 function ledger() {
-  const transfers = settle(t.members, t.bills);
-  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p><h3>抵扣后的转账建议</h3>${join(transfers, (x) => `<p>${name(x.from)} → ${name(x.to)}　<b>${money(x.amount)}</b></p>`) || "<p>暂无待结算金额</p>"}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div><p>${name(b.payer)} 付款 · ${b.who.map(name).join("、")} 分摊</p>${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
+  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
 }
 function tasks() {
   const groups = ["出发准备", "行李", "出门前"];
-  return `<div class="line"><h2>出发检查</h2>${btn("task", "加待办", "plus", "soft")}</div><p>已核对 ${t.tasks.filter((x) => x.done).length} / ${t.tasks.length} 项</p>${join(
+  return `<div class="line"><h2>出发检查</h2>${btn("task", "加待办", "plus", "soft")}</div>${kit.pack(t)}<h3>全队待办</h3><p>已核对 ${t.tasks.filter((x) => x.done).length} / ${t.tasks.length} 项</p>${join(
     groups,
     (g, i) => {
       const items = t.tasks.filter((x) =>
@@ -363,12 +396,12 @@ function tasks() {
   )}`;
 }
 function album() {
-  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div><p>已走过 ${t.items.filter((x) => x.done).length} 个地点 · ${t.photos.length} 张照片</p><p>${t.items
+  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div>${kit.memory(t)}<p>已走过 ${t.items.filter((x) => x.done).length} 个地点 · ${t.photos.length} 张照片</p><p>${t.items
     .filter((x) => x.done)
     .map((x) => esc(x.title))
     .join(
       " → ",
-    )}</p><div class="grid">${join(t.photos, (x) => `<figure><img data-id="${x.id}" alt="${esc(x.title)}"><p>${name(x.by)} · ${esc(x.title)}</p></figure>`)}</div>`;
+    )}</p><div class="grid">${join(t.photos, (x) => `<figure><img data-id="${x.id}" alt="${esc(x.title)}"><p>${name(x.by)} · ${esc(x.title)}</p>${btn("photoSave", "保存照片", "download", "link", x.id)}</figure>`)}</div>`;
 }
 function stopForm(x = {}) {
   return (
@@ -403,7 +436,10 @@ const hidden = (id) => '<input type="hidden" name="id" value="' + id + '">';
 const choice = (k, x, v = false) =>
   `<label class="choice"><input type="checkbox" name="${k}" ${v ? "checked" : ""}>${x}</label>`;
 function createForm() {
-  let start = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  let start = new Date(now.getTime() - now.getTimezoneOffset() * 60000)
+    .toISOString()
+    .slice(0, 10);
   modal(
     "新建旅行",
     hostField() +
@@ -413,7 +449,7 @@ function createForm() {
       ) +
       field("city", "目的地 · 可填多个城市", "", "text", "required") +
       grid(
-        field("origin", "出发地、途经地与返程地") +
+        field("origin", "出发城市或车站") +
           field("meet", "集合地标或车站出口", "", "text", "required"),
       ) +
       grid(
@@ -455,7 +491,7 @@ function createForm() {
       rhythmFields({ grid, field, select, area, btn }) +
       "</details>" +
       area("rooms", "房间分组、最低评分、民宿与通勤要求") +
-      area("food", "餐次、忌口、评分例外及绕路上限") +
+      kit.requirements({}, true) +
       "</details>",
     "create",
     "开始规划",
@@ -532,6 +568,7 @@ function dayImage(text) {
   return canvas.toDataURL("image/png");
 }
 async function act(a, id) {
+  if (await kit.run(a, id)) return;
   if (await extra.run(a, id)) return;
   let x = t?.items.find((i) => i.id === id);
   switch (a) {
@@ -659,6 +696,7 @@ async function act(a, id) {
         btn("trips", "我的旅行", "folder", "wide") +
           btn("create", "新建旅行", "plus", "wide") +
           btn("profile", "我的出行需求", "sliders-horizontal", "wide") +
+          btn("offlineSettings", "离线与本机偏好", "download", "wide") +
           cap(
             btn("accounts", "平台登录", "key-round", "wide") +
               btn("traffic", "通勤与旅行节奏", "sliders-horizontal", "wide") +
@@ -687,7 +725,10 @@ async function act(a, id) {
                 "soft",
                 x.id,
               ) +
-              btn("idea", "提替代方案", "git-branch", "", x.id),
+              (!x.done
+                ? btn("condition", "现场情况", "bell", "", x.id) +
+                  btn("idea", "提替代方案", "git-branch", "", x.id)
+                : ""),
           ) +
           cap(
             row(
@@ -1029,13 +1070,58 @@ async function act(a, id) {
         "lodging",
       );
       return;
+    case "offlineSettings":
+      modal(
+        "离线与本机偏好",
+        "<p>行程、账本和清单随最近一次联网刷新保存在此设备。断网时可暂存打卡、个人检查和账单，联网后逐条核对。</p>" +
+          choice(
+            "guides",
+            "额外保存本次旅行最近 60 条共享攻略",
+            !!ls["saveGuides" + t.code + t.me],
+          ) +
+          "<p>本机副本未加密。清除浏览数据会丢失未同步内容和本机身份。</p>" +
+          (ls.lastWish || ls.paceSaved
+            ? btn("clearMemory", "清除此设备的跨旅行偏好", "trash-2", "link")
+            : ""),
+        "offlineSettings",
+        "保存设置",
+      );
+      return;
+    case "clearMemory":
+      ls.removeItem("lastWish");
+      ls.removeItem("paceSaved");
+      toast("已清除下次旅行使用的偏好");
+      return act("offlineSettings");
     case "profile": {
       let p = t.profile || {};
       modal(
         "我的出行需求",
         select("scope", "谁可以使用这些需求", ["队长", "AI"], p.scope) +
           "<p>选择 AI 时仅用于模型处理，队长界面看不到原文。服务器管理员有数据库访问权。</p>" +
+          (ls.lastWish || ls.paceSaved
+            ? btn("recall", "套用本机保存的兴趣和通勤偏好", "history", "soft")
+            : "") +
           field("from", "个人出发地、到达车站与出口", p.from) +
+          grid(
+            select(
+              "method",
+              "出行方式",
+              ["自行安排", "飞机", "火车或高铁", "自驾", "市内交通"],
+              p.method,
+            ) +
+              field(
+                "zone",
+                "出发地时区，如 Asia/Shanghai",
+                p.zone || Intl.DateTimeFormat().resolvedOptions().timeZone,
+              ),
+          ) +
+          field(
+            "arrival",
+            "预计抵达目的地（当地）",
+            p.arrival,
+            "datetime-local",
+          ) +
+          area("lastLeg", "从抵达点到集合处怎么走", p.lastLeg) +
           field(
             "meetTime",
             "集合或发车时间（当地）",
@@ -1058,7 +1144,7 @@ async function act(a, id) {
                 'min="0" required',
               ),
           ) +
-          "<p>乘飞机可预留 120–180 分钟，请按实际要求调整。</p>" +
+          '<p id="departureHint" role="status"></p><p>乘飞机可预留 120–180 分钟，请按实际要求调整。出门提醒按出发地时间计算，跨时区请核对日历。</p>' +
           row(
             [
               "热门地标",
@@ -1075,19 +1161,43 @@ async function act(a, id) {
               .map((v) => btn("tag", v))
               .join(""),
           ) +
-          area(
-            "wish",
-            "兴趣、预算、想去的地方与饮食需求",
-            p.wish || ls.lastWish,
-          ) +
+          area("wish", "兴趣、预算、想去的地方与饮食需求", p.wish || "") +
           `<details ${describe(p.rhythm) ? "open" : ""}><summary>我的通勤与作息偏好</summary>${rhythmFields({ grid, field, select, area, btn }, p.rhythm)}<small>按上面选择的可见范围提交。小队路线计算使用队长设置的团队偏好。</small></details>` +
           choice(
             "remember",
-            "在本设备记住以上兴趣文字，供下次旅行使用",
-            !!ls.lastWish,
+            "在本设备记住兴趣、作息和通勤偏好，下次旅行可修改后使用",
+            !!(p.wish && ls.lastWish === p.wish),
           ),
         "profile",
       );
+      kit.profilePreview();
+      return;
+    }
+    case "recall": {
+      const f = dialog.querySelector("form");
+      const saved = JSON.parse(ls.paceSaved || "{}");
+      if (ls.lastWish && !f.elements.wish.value.includes(ls.lastWish))
+        f.elements.wish.value = [f.elements.wish.value, ls.lastWish]
+          .filter(Boolean)
+          .join("、");
+      for (const key of [
+        "rest",
+        "daily",
+        "roundTrip",
+        "single",
+        "beginAt",
+        "finishAt",
+        "priority",
+        "changes",
+        "paceNote",
+      ]) {
+        if (saved[key] != null && f.elements[key])
+          f.elements[key].value = saved[key];
+      }
+      const block = f.elements.daily?.closest("details");
+      if (block) block.open = true;
+      f.querySelector("[role=alert]").textContent =
+        "已填入上次的偏好，请核对使用范围后再保存。";
       return;
     }
     case "pace":
@@ -1095,16 +1205,22 @@ async function act(a, id) {
         dialog.querySelector(`[name="${k}"]`).value = v;
       return;
     case "tag":
-      $("textarea").value += ($("textarea").value ? "、" : "") + eventLabel;
+      {
+        const wish = $('dialog textarea[name="wish"]');
+        if (wish) wish.value += (wish.value ? "、" : "") + eventLabel;
+      }
       return;
     case "generate":
       modal(
         "规划候选路线",
-        select("depth", "规划深度", ["快速", "认真", "深度"]) +
+        select("depth", "规划深度", ["快速", "认真", "深度", "用收藏排路线"]) +
           area("q", "这次需要特别注意什么？") +
+          `<p>已交需求 ${t.submitted.length}/${t.size} 人 · 收藏地点 ${t.notes.reduce((n, x) => n + (x.spots?.length || 0), 0)} 个。收藏排线不调用模型，未查路段暂留 30 分钟。</p>` +
           "<p>生成后先预览，主线保持不变。" +
           (t.search ? "认真与深度会检索并保存资料。" : "尚未配置联网搜索。") +
-          (t.ai ? "" : "未配置 AI 时仅提供快速模板，无法理解补充要求。") +
+          (t.ai
+            ? ""
+            : "未配置模型时，快速规划优先用已收藏的地点，也可选「用收藏排路线」。本地规划不理解自由输入的要求。") +
           "</p>",
         "generate",
         "生成候选",
@@ -1185,9 +1301,10 @@ async function act(a, id) {
               (m) =>
                 `<label class="choice"><input name="who" type="checkbox" checked value="${m.id}">${esc(m.name)}</label>`,
             ),
-          ),
+          ) +
+          kit.billFields(t),
         "bill",
-        "确认记账",
+        offline ? "暂存在本机" : "确认记账",
       );
       return;
     case "idea":
@@ -1195,7 +1312,25 @@ async function act(a, id) {
         "提出替代方案",
         hidden(id) +
           field("why", "为什么想换？", "", "text", "required") +
-          stopForm({ ...x, title: "", note: "" }) +
+          (t.ai && !x.done
+            ? select("topic", "想找什么", [
+                "附近同类",
+                "室内避雨",
+                "人少的小众地点",
+                "就近吃饭",
+                "压缩通勤",
+                "无障碍路线",
+              ]) +
+              (t.search
+                ? choice(
+                    "research",
+                    "同时检索附近公开资料，仅发送城市、地点与类型",
+                    false,
+                  )
+                : "") +
+              btn("alternatives", "请助手给出替代地点", "search", "soft", id)
+            : "") +
+          stopForm({ ...x, title: "", note: "", guide: "", cost: 0 }) +
           choice("anon", "匿名展示"),
         "idea",
         "提交队长审核",
@@ -1266,17 +1401,18 @@ async function act(a, id) {
     }
     case "export": {
       const lines = [
-        ["消费项目", "币种", "金额", "付款人", "参与人"],
-        ...t.bills.map((b) => [
-          b.title,
-          t.currency,
-          (b.cents / 100).toFixed(2),
-          t.members.find((m) => m.id === b.payer).name,
-          t.members
-            .filter((m) => b.who.includes(m.id))
-            .map((m) => m.name)
-            .join("、"),
-        ]),
+        [
+          "消费项目",
+          "币种",
+          "金额",
+          "付款明细",
+          "分摊明细",
+          "日期",
+          "分类",
+          "原币种",
+          "原金额",
+        ],
+        ...t.bills.map((b) => kit.csv(t, b)),
       ];
       const blob = new Blob(
         [
@@ -1307,7 +1443,8 @@ async function act(a, id) {
     case "task":
       modal(
         "添加待办",
-        field("title", "检查事项", "", "text", "required"),
+        select("group", "清单分类", ["出发准备", "行李", "出门前"]) +
+          field("title", "检查事项", "", "text", "required"),
         "task",
       );
       return;
@@ -1322,6 +1459,12 @@ async function act(a, id) {
       modal(
         "分享照片",
         '<input name="file" required type="file" accept="image/*">' +
+          select(
+            "date",
+            "哪一天",
+            Array.from({ length: days(t) }, (_, i) => day(t, i)),
+            day(t, d),
+          ) +
           field("title", "这一刻的故事") +
           "<p>分享压缩副本给全队，最长边 1800 像素。</p>",
         "photo",
@@ -1333,7 +1476,13 @@ async function act(a, id) {
       return;
     case "adopt":
     case "restore":
-      if (confirm("确认替换主线？当前版本会保存在历史中。"))
+      if (
+        confirm(
+          a === "adopt" && t.items.some((x) => x.done)
+            ? "保留所有打卡点，只采用最后打卡时刻之后的候选安排？此前未打卡项将移至历史。"
+            : "确认替换主线？当前版本会保存在历史中。",
+        )
+      )
         await mutate(a, { index: id });
       return;
     case "removeBill":
@@ -1347,7 +1496,23 @@ async function mutate(a, p) {
   if (busy) return;
   busy = true;
   try {
-    const x = await request(a, p);
+    if (a === "done" && p.value == null)
+      p.value = !t.items.find((x) => x.id === p.id)?.done;
+    const canHold = ["done", "pack", "bill"].includes(a);
+    let x;
+    try {
+      if (offline && canHold) throw new TypeError("离线");
+      x = await request(a, p);
+    } catch (e) {
+      if (!(e instanceof TypeError) || !canHold) throw e;
+      kit.hold(t, a, p);
+      kit.offlineView(t);
+      offline = true;
+      dialog.close();
+      render();
+      toast("已暂存在本机，联网后请核对同步");
+      return false;
+    }
     if (a === "ask") {
       modal("助手回复", "<p>" + esc(x.reply) + "</p>");
       return;
@@ -1363,6 +1528,16 @@ async function mutate(a, p) {
       d = 0;
       showMap = false;
     }
+    if (
+      a === "variant" ||
+      a === "activity" ||
+      a === "roll" ||
+      a === "condition" ||
+      a === "multiPin"
+    ) {
+      page = 0;
+      showMap = false;
+    }
     if (a === "edit") {
       d = p.d;
       page = 0;
@@ -1370,7 +1545,7 @@ async function mutate(a, p) {
     }
     render();
     toast(
-      a === "profile" && !t.meetChanged && leave(t.profile)
+      a === "profile" && !t.profile?.zone && !t.meetChanged && leave(t.profile)
         ? "建议出门 " + leave(t.profile)
         : "已保存",
     );
@@ -1424,7 +1599,7 @@ document.onsubmit = async (e) => {
       p.style,
       p.group,
       p.rooms,
-      p.food,
+      p.mealNotes,
       "小众偏好 " +
         p.rare +
         "/100，松弛偏好 " +
@@ -1436,6 +1611,28 @@ document.onsubmit = async (e) => {
   e.submitter.disabled = true;
   $("form [role=alert]").textContent = "正在处理，请稍候…";
   try {
+    if (a === "offlineSettings") {
+      const k = "saveGuides" + t.code + t.me;
+      if (offline && p.guides) throw Error("请联网后再下载共享攻略");
+      if (p.guides) ls[k] = "yes";
+      else ls.removeItem(k);
+      if (!offline) cache(t);
+      else {
+        const k2 = "trip" + t.code;
+        const saved = JSON.parse(ls[k2] || "null");
+        if (saved?.me === t.me)
+          ls[k2] = JSON.stringify({ ...saved, notes: [] });
+        t.notes = [];
+      }
+      dialog.close();
+      render();
+      toast("已更新本机设置");
+      return;
+    }
+    if (a === "bill") kit.collectBill(t, p);
+    if (a === "task" && ["行李", "出门前"].includes(p.group))
+      p.title = p.group + " · " + p.title;
+    if (await kit.submit(a, p)) return;
     if (await extra.submit(a, p, form)) return;
     if (a === "upload") {
       await previewPhoto(p.file);
@@ -1486,9 +1683,25 @@ document.onsubmit = async (e) => {
       history.replaceState(null, "", "/");
     } else {
       await mutate(a, p);
+      if (a === "memory" && p.keepFavorite && p.favorite?.trim()) {
+        ls.lastWish = [
+          ...new Set(
+            [...(ls.lastWish || "").split("、"), p.favorite.trim()].filter(
+              Boolean,
+            ),
+          ),
+        ]
+          .join("、")
+          .slice(-2500);
+      }
       if (a === "profile") {
-        if (p.remember) ls.lastWish = p.wish;
-        else ls.removeItem("lastWish");
+        if (p.remember) {
+          ls.lastWish = p.wish;
+          ls.paceSaved = JSON.stringify(t.profile.rhythm || {});
+        } else {
+          ls.removeItem("lastWish");
+          ls.removeItem("paceSaved");
+        }
       }
     }
   } catch (err) {
@@ -1573,6 +1786,17 @@ async function init() {
   window.addEventListener("hashchange", platformsShortcut);
   platformsShortcut();
   if (location.hash.length === 33) await act("join");
+  window.addEventListener("online", () => {
+    if (!dialog.open && !busy) refresh();
+  });
+  setInterval(() => {
+    if (!t || document.hidden || dialog.open) return;
+    const alert = $("#departNotice"),
+      local = $("#fieldReports");
+    if (alert) alert.innerHTML = kit.nextAlert(t);
+    if (local) local.innerHTML = kit.reports(t, d);
+    if (alert || local) lucide.createIcons();
+  }, 60000);
   setInterval(() => {
     if (!dialog.open && !document.hidden) refresh();
   }, 5000);

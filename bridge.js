@@ -126,6 +126,58 @@ export function makeBridge(db, read, save) {
         .slice()
         .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
       const line = (x) => `${day(t, x.d)} ${x.time}　${x.title}`;
+      if (/^(分组|自由活动|现场|排队|天气)/.test(q)) {
+        const d =
+          Number(
+            q.match(/\d+/)?.[0] || (items.find((x) => !x.done)?.d ?? 0) + 1,
+          ) - 1;
+        if (!Number.isInteger(d) || d < 0 || d >= 60) return "请核对行程天数";
+        if (/^(分组|自由活动)/.test(q))
+          return (
+            (t.groups || [])
+              .filter((g) => g.d === d)
+              .map(
+                (g) =>
+                  g.startAt +
+                  " 分组 · " +
+                  g.choices.join(" / ") +
+                  "\n" +
+                  g.until +
+                  " 回到 " +
+                  g.meet,
+              )
+              .join("\n")
+              .slice(0, 1300) || "当天没有分组安排。"
+          );
+        const w = t.weather?.forecast?.find((x) => x.date === day(t, d));
+        const reports = (t.conditions || []).filter(
+          (x) =>
+            x.until > Date.now() &&
+            x.d === d &&
+            items.some(
+              (s) =>
+                s.id === x.id && !s.done && s.title === x.title && s.d === d,
+            ),
+        );
+        return (
+          [
+            w
+              ? day(t, d) +
+                " " +
+                t.weather.place +
+                " · 降水概率 " +
+                (w.rain ?? "待查") +
+                "%"
+              : "",
+            ...reports.map(
+              (x) => x.title + " · 队友报告" + x.state + "（一小时内）",
+            ),
+          ]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 1300) || "当天暂无天气或有效现场报告。"
+        );
+      }
       if (/集合|在哪见|哪里见|几点见/.test(q) && !q.startsWith("记账")) {
         const first = items[0];
         const match = first?.title === t.meet;

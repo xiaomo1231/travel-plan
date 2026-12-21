@@ -1,0 +1,327 @@
+import { days, settle } from "./public/core.js";
+import { expense } from "./public/expenses.js";
+import { rooms } from "./public/rooms.js";
+
+// All writes run inside the trip's authenticated revision check in server.js.
+export function tripAction(
+  t,
+  me,
+  a,
+  p,
+  { cap, uid, item, check, required, backup },
+) {
+  const member = (id) => t.members.some((m) => m.id === id);
+  const captain = () => check(cap, "仅队长可决定这项变更");
+  const dateIndex = () => {
+    const d = +p.d;
+    check(Number.isInteger(d) && d >= 0 && d < days(t));
+    return d;
+  };
+  const locate = (list) => {
+    const x = list?.find((v) => v.id === p.id);
+    check(x, "内容已变动，请刷新");
+    return x;
+  };
+  const now = Date.now();
+  switch (a) {
+    case "bill": {
+      const bill = expense(t, p);
+      if (p.draft) {
+        check(
+          cap && t.drafts?.some((x) => x.id === p.draft),
+          "这笔草稿已被处理",
+        );
+        t.drafts = t.drafts.filter((x) => x.id !== p.draft);
+      }
+      if (p.entry) {
+        check(
+          typeof p.entry === "string" && /^[a-f0-9-]{32,40}$/i.test(p.entry),
+        );
+        (t.posted ??= {})[me + "-" + p.entry] = true;
+      }
+      t.bills.unshift({ ...bill, id: uid(), by: me, at: now });
+      break;
+    }
+    case "hub":
+      captain();
+      check(!p.hub || member(p.hub));
+      check(
+        !t.payments?.some((x) => x.status === "待收款人确认"),
+        "请先确认待处理的转账",
+      );
+      t.hub = p.hub || "";
+      break;
+    case "sent": {
+      const pay = settle(t.members, t.bills, t.payments, t.hub).find(
+        (x) => x.from === me && x.to === p.to && x.amount === Number(p.amount),
+      );
+      check(pay, "结算已更新，请重新核对金额");
+      const list = (t.payments ??= []);
+      check(
+        !list.some((x) => x.status === "待收款人确认"),
+        "这笔转账正在等待确认",
+      );
+      list.unshift({ ...pay, id: uid(), at: now, status: "待收款人确认" });
+      break;
+    }
+    case "received":
+    case "voidTransfer": {
+      const x = locate(t.payments);
+      check(
+        x.status === "待收款人确认" &&
+          (x.to === me || (a === "voidTransfer" && x.from === me)),
+        "仅限相应收付款人确认",
+      );
+      x.status = a === "received" ? "已收款" : "已撤回";
+      x.updated = now;
+      break;
+    }
+    case "roll": {
+      check(["准备中", "已出发", "已到达", "可能迟到"].includes(p.state));
+      (t.roll ??= {})[me] = {
+        state: p.state,
+        detail: String(p.detail || "")
+          .trim()
+          .slice(0, 100),
+        at: now,
+        meet: t.meet,
+        d: dateIndex(),
+      };
+      break;
+    }
+    case "condition": {
+      const stop = locate(t.items);
+      check(
+        !stop.done &&
+          [
+            "排队较长",
+            "人流正常",
+            "临时关闭",
+            "下雨",
+            "路段受阻",
+            "已恢复",
+          ].includes(p.state),
+        "请核对地点和现场状态",
+      );
+      const history = (t.conditions || []).filter(
+        (v) => v.until > now && v.id !== stop.id,
+      );
+      history.unshift({
+        id: stop.id,
+        title: stop.title,
+        d: stop.d,
+        by: me,
+        at: now,
+        until: now + 3600000,
+        state: p.state,
+        detail: String(p.detail || "")
+          .trim()
+          .slice(0, 160),
+      });
+      t.conditions = history.slice(0, 100);
+      break;
+    }
+    case "pack": {
+      const x = locate(t.tasks);
+      check(p.value === true || p.value === false);
+      const list = (x.checked ??= []);
+      if (p.value === true && !list.includes(me)) list.push(me);
+      if (p.value === false) x.checked = list.filter((id) => id !== me);
+      break;
+    }
+    case "activity": {
+      captain();
+      const d = dateIndex();
+      const choices = String(p.choices || "")
+        .split("\n")
+        .map((s) => s.trim().slice(0, 100))
+        .filter(Boolean);
+      check(
+        choices.length >= 2 &&
+          choices.length <= 8 &&
+          new Set(choices).size === choices.length,
+        "请填写 2 到 8 条不同的路线",
+      );
+      check(
+        /^([01]\d|2[0-3]):[0-5]\d$/.test(p.until) &&
+          /^([01]\d|2[0-3]):[0-5]\d$/.test(p.startAt) &&
+          p.startAt < p.until,
+        "请核对同一天的分组与集合时间",
+      );
+      const list = (t.groups ??= []);
+      check(
+        !list.some(
+          (x) => x.d === d && x.startAt < p.until && x.until > p.startAt,
+        ),
+        "这段时间已有分组",
+      );
+      list.push({
+        id: uid(),
+        d,
+        startAt: p.startAt,
+        until: p.until,
+        meet: required(p.meet, 120),
+        choices,
+        picks: {},
+      });
+      break;
+    }
+    case "pickGroup": {
+      const x = locate(t.groups);
+      if (p.index === -1) delete x.picks[me];
+      else {
+        check(Number.isInteger(p.index) && !!x.choices[p.index]);
+        x.picks[me] = p.index;
+      }
+      break;
+    }
+    case "endGroup":
+      captain();
+      locate(t.groups);
+      t.groups = t.groups.filter((x) => x.id !== p.id);
+      break;
+    case "multiPin": {
+      captain();
+      const d = dateIndex();
+      check(Array.isArray(p.pins) && p.pins.length && p.pins.length <= 10);
+      backup();
+      for (const pin of p.pins) {
+        const x = t.items.find(
+          (v) => v.id === pin.id && v.title === pin.title && v.d === d,
+        );
+        check(x, "地点已更新，请重新核对");
+        const loc = item({ ...x, loc: pin.loc }, t).loc;
+        check(loc, "地点坐标无效");
+        x.loc = loc;
+      }
+      break;
+    }
+    case "variant": {
+      const d = dateIndex();
+      check(
+        Array.isArray(p.stops) && p.stops.length > 0 && p.stops.length <= 40,
+        "请至少选择一站，每天最多 40 站",
+      );
+      const list = (t.variants ??= []);
+      check(list.length < 60, "备选已达 60 条，请先移除不用的方案");
+      const items = p.stops
+        .map((x) => item({ ...x, d }, t))
+        .sort((x, y) => x.time.localeCompare(y.time));
+      check(
+        new Set(items.map((x) => x.time)).size === items.length,
+        "同一时间有多个安排，请调整时间",
+      );
+      list.unshift({
+        id: uid(),
+        d,
+        title: required(p.title, 60),
+        items,
+        by: me,
+        votes: [],
+        at: now,
+      });
+      break;
+    }
+    case "support": {
+      const x = locate(t.variants);
+      x.votes = x.votes.includes(me)
+        ? x.votes.filter((id) => id !== me)
+        : [...x.votes, me];
+      break;
+    }
+    case "removeVariant": {
+      const x = locate(t.variants);
+      check(cap || x.by === me);
+      t.variants = t.variants.filter((v) => v.id !== x.id);
+      break;
+    }
+    case "useVariant": {
+      captain();
+      const x = locate(t.variants);
+      const old = t.items.filter((s) => s.d === x.d && !s.done);
+      const done = t.items.filter((s) => s.d === x.d && s.done);
+      check(
+        !x.items.some((s) =>
+          done.some(
+            (o) =>
+              o.time >= s.time || (s.title === o.title && s.time === o.time),
+          ),
+        ),
+        "备选中有已完成时段，请移除这些站再保存",
+      );
+      backup();
+      t.items = t.items.filter((s) => s.d !== x.d || s.done);
+      for (const candidate of x.items) {
+        const same = old.find(
+          (o) => o.title === candidate.title && o.time === candidate.time,
+        );
+        const next = item(candidate, t);
+        if (same) next.id = same.id;
+        t.items.push(next);
+      }
+      t.variants = t.variants.filter((v) => v.id !== x.id);
+      if (old.length)
+        t.variants.unshift({
+          id: uid(),
+          d: x.d,
+          title: "切换前的安排 · 第 " + (x.d + 1) + " 天",
+          items: old,
+          at: now,
+          by: me,
+          votes: [],
+        });
+      break;
+    }
+    case "roomQuote": {
+      captain();
+      const match = rooms(t, p).find((o) => o.type === p.type);
+      check(match, "报价不足或房型不可用");
+      const minutes = Number(p.minutes),
+        commute = Number(p.commute);
+      check(
+        p.minutes !== "" &&
+          p.commute !== "" &&
+          Number.isInteger(minutes) &&
+          minutes >= 0 &&
+          minutes <= 1440 &&
+          Number.isFinite(commute) &&
+          commute >= 0 &&
+          commute < 1e7,
+      );
+      (t.lodging ??= []).push({
+        title: required(p.title, 80) + " · " + match.type,
+        id: uid(),
+        night: match.nightly / match.units / 100,
+        rooms: match.units,
+        nightlyCents: match.nightly,
+        minutes,
+        commute,
+        note: match.detail + " · " + String(p.note || "").slice(0, 200),
+      });
+      break;
+    }
+    case "memory": {
+      const d = dateIndex();
+      const list = (t.memories ??= []);
+      check(list.length < 400, "回忆条数已满");
+      list.unshift({
+        id: uid(),
+        d,
+        by: me,
+        at: now,
+        text: required(p.text, 900),
+        favorite: String(p.favorite || "").slice(0, 80),
+      });
+      break;
+    }
+    case "forgetMemory": {
+      const x = locate(t.memories);
+      check(x.by === me || cap);
+      t.memories = t.memories.filter((v) => v.id !== p.id);
+      break;
+    }
+    default:
+      return false;
+  }
+  return true;
+}
