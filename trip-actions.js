@@ -1,9 +1,94 @@
+import { createHash } from "node:crypto";
+import { lockedStop, swapKey } from "./public/outing.js";
+import {
+  evidence,
+  support,
+  venueNotes,
+  venueWarnings,
+} from "./public/review.js";
 import { billKey } from "./public/nights.js";
 import { day, days, settle } from "./public/core.js";
 import { meetFor, types } from "./public/field.js";
 import { mins } from "./public/legs.js";
 import { expense } from "./public/expenses.js";
 import { rooms } from "./public/rooms.js";
+
+export function routeStamp(t, stop) {
+  return createHash("sha256").update(swapKey(t, stop.d)).digest("hex");
+}
+// Preserve discussion, but never keep asking the captain to approve a stale
+// proposal after a check-in, route recalculation or a change of date.
+export function retireIdeas(t) {
+  const stamps = new Map();
+  const changed = (stop, stamp) => {
+    if (!stamp) return false;
+    if (!stamps.has(stop.d)) stamps.set(stop.d, routeStamp(t, stop));
+    return stamp !== stamps.get(stop.d);
+  };
+  for (const x of t.ideas || []) {
+    if (x.status) continue;
+    const s = t.items.find((v) => v.id === x.old.id);
+    if (
+      !s ||
+      s.done ||
+      s.title !== x.old.title ||
+      s.time !== x.old.time ||
+      s.d !== x.old.d ||
+      changed(s, x.stamp) ||
+      changed(x.alt, x.targetStamp) ||
+      lockedStop(t, s, !x.around)
+    )
+      x.status = "原安排有变，请重新提议";
+  }
+}
+// Only the server can attach source links to a suggestion.
+export function makeIdea(t, me, id, old, alt, why, around) {
+  const reason = lockedStop(t, old, !around);
+  if (reason) throw Error(reason);
+  if (alt.title === old.title && alt.time === old.time && alt.d === old.d)
+    throw Error("请填写不同的地点或时间");
+  if (
+    (t.ideas || []).some(
+      (x) =>
+        !x.status &&
+        x.old.id === old.id &&
+        x.alt.title === alt.title &&
+        x.alt.time === alt.time &&
+        x.alt.d === alt.d,
+    )
+  )
+    throw Error("已有相同替代方案，请直接赞同");
+  const venue = venueNotes({ notes: t.notes || [] }).find(
+    (v) => v.title === alt.title,
+  );
+  const warnings = venueWarnings(t, alt, venue);
+  if (venue?.disagree) warnings.push("同名资料的评分或人均有差异，请核对分店");
+  const sources = support(evidence(t), alt)
+    .related.filter((x) => x.cues)
+    .slice(0, 3)
+    .map(({ url, platform, title, at, ad, times }) => ({
+      url,
+      platform,
+      title,
+      at,
+      ad,
+      times,
+    }));
+  return {
+    id,
+    by: me,
+    old: structuredClone(old),
+    alt,
+    why,
+    around,
+    warnings,
+    sources,
+    stamp: routeStamp(t, old),
+    ...(alt.d !== old.d ? { targetStamp: routeStamp(t, alt) } : {}),
+    votes: [],
+    comments: [],
+  };
+}
 
 // All writes run inside the trip's authenticated revision check in server.js.
 export function tripAction(
@@ -241,6 +326,15 @@ export function tripAction(
           ].includes(p.state),
         "请核对地点和现场状态",
       );
+      const wait =
+        p.state === "排队较长" && p.wait != null && p.wait !== ""
+          ? Number(p.wait)
+          : undefined;
+      check(
+        wait === undefined ||
+          (Number.isInteger(wait) && wait >= 1 && wait <= 240),
+        "排队时间请填 1 到 240 分钟，未知留空",
+      );
       const history = (t.conditions || []).filter(
         (v) => v.until > now && v.id !== stop.id,
       );
@@ -251,6 +345,7 @@ export function tripAction(
         by: me,
         at: now,
         until: now + 3600000,
+        ...(wait ? { wait } : {}),
         state: p.state,
         detail: String(p.detail || "")
           .trim()

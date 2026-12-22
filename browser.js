@@ -777,8 +777,8 @@ export async function browse(code, p, scheduled = false) {
     let data = await page.evaluate(readDocument, kind).catch(() => null);
     if (
       !p.retry &&
-      ["美团", "携程"].includes(target.source) &&
-      kind === "price" &&
+      ((["美团", "携程"].includes(target.source) && kind === "price") ||
+        kind === "deal") &&
       data?.cards?.length === 0 &&
       !data.reason
     ) {
@@ -803,8 +803,8 @@ export async function browse(code, p, scheduled = false) {
       return fail("页面还在加载或发生了跳转");
     if (data.reason) return fail(data.reason);
     if (
-      kind === "price" &&
-      ["美团", "携程"].includes(target.source) &&
+      ((kind === "price" && ["美团", "携程"].includes(target.source)) ||
+        kind === "deal") &&
       data.cards?.length
     ) {
       data = await stableRates(data, async () => {
@@ -838,6 +838,8 @@ export async function browse(code, p, scheduled = false) {
             const clip = await page
               .evaluate(readClip, { start, seconds: 15 })
               .catch(() => null);
+            if (page.url() !== target.url)
+              return fail("播放期间页面已切换，请重新打开原作品");
             if (clip) out.clips.push(clip);
           }
           out.expected = 3;
@@ -849,6 +851,8 @@ export async function browse(code, p, scheduled = false) {
             })
             .catch(() => null);
       }
+      if (page.url() !== target.url)
+        return fail("播放期间页面已切换，请重新打开原作品");
       if (
         !result.text &&
         !data.frames.length &&

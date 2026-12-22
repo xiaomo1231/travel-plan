@@ -182,13 +182,16 @@ export function publish(t, p, make) {
       }
       const citations = support(t.round?.report?.catalog || [], x).cited;
       if (citations.length)
-        v.citations = citations.map(({ url, platform, title, at, ad }) => ({
-          url,
-          platform,
-          title,
-          at,
-          ad,
-        }));
+        v.citations = citations.map(
+          ({ url, platform, title, at, ad, times }) => ({
+            ...(times?.length ? { times } : {}),
+            url,
+            platform,
+            title,
+            at,
+            ad,
+          }),
+        );
       if (x.match)
         v.guide = (
           "自动匹配高德地点 · " +

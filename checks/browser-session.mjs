@@ -76,6 +76,28 @@ try {
   assert.match(guideFrom(doc).scope, /笔记配图/);
   assert.match(guideFrom(doc).text, /交通茶馆/);
   console.log("模拟笔记通过 · 正文、配图去重、忽略评论区");
+  const media = await gallery.newPage();
+  await media.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `
+    <h1>重庆</h1>
+    <div class="chapter-list">
+    <div class="chapter-item"><div>02:15</div><div>交通茶馆</div></div>
+    <div class="chapter-item"><span>涂鸦街</span><span>03:05</span></div>
+    </div>
+    <div class="comment"><div class="chapter-item">07:00 假地点</div><h1>错误标题</h1></div>
+    <div class="subtitle-item"><span>04:25</span><span>鹅岭公园</span></div>
+    <div class="recommend"><span data-e2e="video-subtitle">忽略推荐</span></div>
+    <div aria-hidden="true"><span class="subtitle-item">隐藏内容</span></div>
+  `,
+    }),
+  );
+  await media.goto("https://www.bilibili.com/video/BV1234/?p=2");
+  const segment = await media.evaluate(readDocument, "guide");
+  assert.equal(segment.chapters, "02:15 交通茶馆\n03:05 涂鸦街");
+  assert.equal(segment.captions, "04:25 鹅岭公园");
+  console.log("模拟章节通过 · 时间和标题分离、屏蔽评论推荐和隐藏字幕");
   const { offersFrom } = await import("../reader.js");
   const hotel = await gallery.newPage();
   await hotel.route("**/*", (r) =>

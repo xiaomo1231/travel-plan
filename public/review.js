@@ -2,7 +2,7 @@ import { weatherWindows } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
 import { scheduled, period } from "./nights.js";
 import { lodgingInputs } from "./quotes.js";
-import { days } from "./core.js";
+import { day, days } from "./core.js";
 import { plan, mins, clock, names } from "./legs.js";
 import { project, timeLimit, recoverTime } from "./outing.js";
 import { meetFor, bookingWarnings, dueList } from "./field.js";
@@ -121,6 +121,171 @@ function runway(t, d, route) {
       (incomplete ? "，另有预约路段待查" : "");
   return { issue, hint };
 }
+// Only explicit labels from a saved place note. A bare video timestamp or
+// transport schedule is never evidence for an admission window.
+function venueLimits(t, stop, venue) {
+  if (!venue?.entries?.length) return [];
+  const weekday = "日一二三四五六"[new Date(day(t, stop.d)).getUTCDay()];
+  const limits = [];
+  const label = "(?:[01]?\\d|2[0-3])[:：][0-5]\\d";
+  const span = new RegExp(
+    "(" + label + ")\\s*(?:[-–—~～至到])\\s*(" + label + "|24:00)",
+    "g",
+  );
+  const cutoff = new RegExp(
+    "(?:最晚入(?:馆|园|场)|停止入(?:馆|园|场)|截止入(?:馆|园|场))\\s*[:：]?\\s*(" +
+      label +
+      ")|(" +
+      label +
+      ")\\s*停止入(?:馆|园|场)",
+  );
+  const tod = (s) => mins(s.replace("：", ":"));
+  for (const { note } of venue.entries) {
+    for (const p of String(note || "").split(/[。\n；;·]/)) {
+      if (/取消闭馆|不闭馆|不休息|暂停执行/.test(p)) continue;
+      if (
+        [
+          ...p.matchAll(
+            /(?:周|星期|礼拜)([一二三四五六日天])\s*(?:全天)?(?:闭馆|闭园|休馆|店休|公休|休息|不营业|不开放)/g,
+          ),
+        ].some((m) => m[1].replace("天", "日") === weekday)
+      )
+        limits.push({ text: "周" + weekday + "可能闭馆或休息", allowed: [] });
+      // Skip conditional schedules instead of applying weekends to weekdays.
+      if (/周|星期|礼拜|节假|工作日|旺季|淡季|季节|夏令|冬令|假日/.test(p))
+        continue;
+      const m = p.match(cutoff);
+      if (m)
+        limits.push({
+          text: "已到或超过入场截止时间 " + (m[1] || m[2]),
+          allowed: [[0, tod(m[1] || m[2]) - 1]],
+        });
+      const hours = p.match(
+        /(?:营业|开放|开馆)(?:时间|时段)?\s*[:：]?\s*(\d.*)/,
+      )?.[1];
+      if (!hours) continue;
+      const slots = [...hours.matchAll(span)].map(([, a, b]) => [
+        tod(a),
+        tod(b),
+      ]);
+      if (!slots.length || slots.some(([a, b]) => a === b)) continue;
+      const windows = slots.flatMap(([a, b]) =>
+        a > b
+          ? [
+              [a, b + 1440],
+              [a - 1440, b],
+            ]
+          : [[a, b]],
+      );
+      limits.push({
+        text:
+          "计划停留超出营业时段 " +
+          slots
+            .map(([a, b]) => clock(a) + "–" + (b === 1440 ? "24:00" : clock(b)))
+            .join("、"),
+        allowed: windows.map(([a, b]) => [a, b - Math.max(1, stop.stay ?? 45)]),
+      });
+    }
+  }
+  return limits;
+}
+const fitsLimit = (rule, n) => rule.allowed.some(([a, b]) => a <= n && n <= b);
+export function venueWarnings(
+  t,
+  stop,
+  venue,
+  limits = venueLimits(t, stop, venue),
+) {
+  return [
+    ...new Set(
+      limits
+        .filter((rule) => !fitsLimit(rule, mins(stop.time)))
+        .map((rule) => rule.text),
+    ),
+  ]
+    .slice(0, 4)
+    .map((m) => stop.title + " · 攻略提示" + m + "，请核对当日公告");
+}
+// Keep both neighbours fixed. Propose one independent change at a time.
+// Shifting a departure invalidates the live route, so never copy leg records.
+export function visitChecks(
+  t,
+  d,
+  v,
+  venues = new Map(
+    venueNotes({ notes: t.notes || [] }).map((x) => [norm(x.title), x]),
+  ),
+) {
+  const warnings = [],
+    timeIdeas = [];
+  const bookings = dueList(t, d).filter((x) => !x.done);
+  const canShift =
+    !t.groups?.some((g) => g.d === d) &&
+    !v.items.some((s) => s.done) &&
+    !bookings.some((r) => !r.stopTitle);
+  for (const [i, s] of v.items.entries()) {
+    const venue = venues.get(norm(s.title));
+    if (!venue) continue;
+    const limits = venueLimits(t, s, venue);
+    const messages = venueWarnings(t, s, venue, limits);
+    warnings.push(...messages);
+    if (
+      !canShift ||
+      !messages.length ||
+      s.bag ||
+      !["游玩", "用餐", "自由"].includes(s.category) ||
+      bookings.some((x) => x.stopTitle === s.title) ||
+      meetFor(t, d).place === s.title
+    )
+      continue;
+    const inbound = v.legs[i - 1],
+      outbound = v.legs[i];
+    if (
+      !inbound?.choice ||
+      !outbound?.choice ||
+      v.legs.slice(0, i).some((l) => !l.choice)
+    )
+      continue;
+    const start = mins(s.time),
+      stay = outbound.stay;
+    const earliest = Math.max(
+      start - inbound.choice.slack + (v.legs[i - 2]?.late || 0),
+      t.criteria?.brunch ? 660 : 0,
+    );
+    let latest = Math.min(start + outbound.choice.slack, 1439 - stay);
+    for (const ticket of bookings.filter(
+      (r) => r.stopTitle === outbound.b.title,
+    ))
+      latest = Math.min(
+        latest,
+        mins(ticket.time) -
+          ticket.buffer -
+          Math.max(
+            ticket.approach || 0,
+            outbound.choice.minutes + outbound.pref.buffer,
+          ) -
+          outbound.rest -
+          stay,
+      );
+    let chosen;
+    for (let n = Math.ceil(earliest / 5) * 5; n <= latest; n += 5)
+      if (
+        (chosen == null || Math.abs(n - start) < Math.abs(chosen - start)) &&
+        limits.every((rule) => fitsLimit(rule, n))
+      )
+        chosen = n;
+    if (chosen != null)
+      timeIdeas.push({
+        title: s.title,
+        from: s.time,
+        to: clock(chosen),
+        stay,
+        slack: latest - chosen,
+      });
+  }
+  return { warnings, timeIdeas };
+}
+
 export function audit(t, items) {
   const trip = {
       ...t,
@@ -148,6 +313,8 @@ export function audit(t, items) {
   for (let d = 0; d < days(t); d++) {
     const v = plan(trip, d);
     const warnings = [...v.warnings, ...bookingWarnings(t, d, v.items)];
+    const visits = visitChecks(t, d, v, venues);
+    warnings.push(...visits.warnings);
     const first = v.items[0],
       meet = meetFor(t, d);
     if (
@@ -250,6 +417,7 @@ export function audit(t, items) {
     minutes += stay?.combined ?? v.minutes;
     daily.push({
       d,
+      timeIdeas: visits.timeIdeas,
       deadline: constraint && !constraint.issue ? constraint.hint : undefined,
       hotel: hotel.map(stayLine),
       minutes: stay?.combined ?? v.minutes,
@@ -338,7 +506,7 @@ export function sourceInfo(raw) {
 export function evidence(t) {
   const entries = [],
     seen = new Set();
-  function put(url, title, text, at, spots = []) {
+  function put(url, title, text, at, spots = [], origin) {
     const meta = sourceInfo(url);
     if (!meta || seen.has(meta.url)) return;
     seen.add(meta.url);
@@ -350,23 +518,31 @@ export function evidence(t) {
         .replace(/https?:\/\/\S+/g, "")
         .slice(0, 410),
       at,
-      ad: /广告|带货|团购|推广|商务合作|返佣|返现|优惠券|直播间|赞助/.test(
-        title + text,
-      ),
-      spots: spots.map((x) => x.title).slice(0, 30),
+      ...(origin ? { cues: origin.cues || [] } : {}),
+      ad:
+        !!origin?.ad ||
+        /广告|带货|团购|推广|商务合作|返佣|返现|优惠券|直播间|赞助/.test(
+          title + text,
+        ),
+      spots: (origin ? origin.cues || [] : spots)
+        .map((x) => x.title)
+        .slice(0, 30),
     });
   }
   for (const x of (t.notes || []).slice(0, 60)) {
-    const url = x.text.match(
-      /https?:\/\/[^\s"'<>【】《》，。！？、（）]+/i,
-    )?.[0];
+    const url =
+      x.origin?.url ||
+      x.text.match(/https?:\/\/[^\s"'<>【】《》，。！？、（）]+/i)?.[0];
     if (url)
       put(
         url,
-        x.text.split("\n")[0].replace(/https?:\/\/\S+/g, ""),
+        x.origin
+          ? x.origin.title
+          : x.text.split("\n")[0].replace(/https?:\/\/\S+/g, ""),
         x.text,
-        x.at,
+        x.origin?.at || x.at,
         x.spots,
+        x.origin,
       );
   }
   for (const x of [...(t.sources || [])].reverse().slice(0, 100))
@@ -376,16 +552,22 @@ export function evidence(t) {
 export function mentions(entries, title) {
   const key = norm(title);
   if (key.length < 2) return [];
-  return entries.filter(
-    (x) =>
-      (x.spots || []).some((s) => norm(s) === key) ||
-      norm(x.title || "").includes(key) ||
-      norm(x.text || "").includes(key),
+  return entries.filter((x) =>
+    x.cues
+      ? x.cues.some((c) => norm(c.title) === key)
+      : (x.spots || []).some((s) => norm(s) === key) ||
+        norm(x.title || "").includes(key) ||
+        norm(x.text || "").includes(key),
   );
 }
 // Same-name coverage is only a reading aid. Two sites can repeat a single claim.
 export function support(entries, item) {
-  const matching = mentions(entries, item.title);
+  const matching = mentions(entries, item.title).map((x) => {
+    const times = x.cues?.find(
+      (c) => norm(c.title) === norm(item.title),
+    )?.times;
+    return times?.length ? { ...x, times } : x;
+  });
   const neutral = matching.filter((x) => !x.ad);
   const platforms = new Set(neutral.map((x) => x.platform)).size;
   const ids = new Set(item.refs || []);

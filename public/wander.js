@@ -244,7 +244,8 @@ export function wander({
       <p>${esc(x.inbound?.a.title || (x.fromHotel ? "计划住处" : "出发位置待定"))} → <b>${esc(x.next.title)}</b></p>
       <div class="browseFind">${field("depart", "当地出发时间", leave, "time", "required")}${btn("delayTry", "晚 15 分钟", "", "soft", "15")}${btn("delayTry", "还原", "", "link", "0")}</div>
       <div class="trialModes">${join(x.inbound?.options || [], (c) => btn("tryMode", names[c.mode] + " " + c.minutes + " 分钟", "", "simple", c.mode))}</div>
-      <div class="grid">${field("approach", "首段含缓冲 / 分", "", "number", 'inputmode="numeric" min=0 max=1440 placeholder="沿用路程"') + field("waitHere", "本站额外排队 / 分", 0, "number", "inputmode=numeric min=0 max=720")}</div>
+      <div class="grid">${field("approach", "首段含缓冲 / 分", "", "number", 'inputmode="numeric" min=0 max=1440 placeholder="沿用路程"') + field("waitHere", "本站额外排队 / 分", x.queueReport?.wait || 0, "number", "inputmode=numeric min=0 max=720")}</div>
+      ${x.queueReport ? `<div class="reportWait"><span>队友${Date.now() - x.queueReport.at < 60000 ? "刚刚" : Math.floor((Date.now() - x.queueReport.at) / 60000) + " 分钟前"}报告，预计排队 ${x.queueReport.wait} 分钟</span>${btn("useQueue", "按报告填", "clock", "link")}${btn("clearQueue", "不计排队", "", "link")}</div>` : ""}
       <small>若已在目的地，首段填 0。临时填的首段时间只用于这次试算。${x.leave < 0 ? "原定前一天出发，这里试算当天出发。" : ""}</small>
       <details class="trialDeadline"><summary>还要赶车或赴约？加一个到达时限</summary>
         <label>要赶到哪里<select name="limitStop"><option value="">不加时限</option>${join(
@@ -457,6 +458,18 @@ export function wander({
       dialog
         .querySelector('[data-a="repairTry"][data-id="' + id + '"]')
         ?.focus({ preventScroll: true });
+      return true;
+    }
+    if (a === "clearQueue" || a === "useQueue") {
+      const report = onDay(t, d).queueReport;
+      if (
+        a === "useQueue" &&
+        (!report || report.at !== preview.x.queueReport.at)
+      )
+        throw Error("报告已更新或过期，请重新打开试算");
+      const input = dialog.querySelector("[name=waitHere]");
+      input.value = a === "clearQueue" ? 0 : report.wait;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
       return true;
     }
     if (a === "tryMode" || a === "delayTry") {

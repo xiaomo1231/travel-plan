@@ -1,8 +1,16 @@
 // Runs in the page. Read public text, native captions and playable pixels only.
 export async function readDocument(kind) {
+  const articleNode = (el) =>
+    el.getClientRects().length &&
+    !el.closest(
+      '[class*="recommend" i],[class*="comment" i],[class*="related-video" i],[class*="live-chat" i],[aria-hidden="true"]',
+    ) &&
+    getComputedStyle(el).visibility !== "hidden";
   const text = (s) =>
     Array.from(document.querySelectorAll(s))
-      .filter((n) => n.getClientRects().length)
+      .filter((n) =>
+        kind === "guide" ? articleNode(n) : n.getClientRects().length,
+      )
       .map((n) => n.innerText?.trim())
       .filter(Boolean);
   const body = (document.body?.innerText || "").slice(0, 90000);
@@ -531,32 +539,77 @@ export async function readDocument(kind) {
       ),
     ),
   ];
-  const chapters = text(
-    '[class*="chapter-list"],[class*="chapter-item"],[class*="transcript-item"],[class*="subtitle-item"]',
-  );
-  const captions = [];
+  const chapters = new Set(),
+    captions = new Set();
   if (video)
     for (const track of video.textTracks) {
-      if (!track.cues || !["captions", "subtitles"].includes(track.kind))
+      if (
+        !track.cues ||
+        !["captions", "subtitles", "chapters"].includes(track.kind)
+      )
         continue;
-      for (const cue of track.cues)
-        if (cue.text && captions.length < 800)
-          captions.push(Math.floor(cue.startTime) + "s " + cue.text);
+      const target = track.kind === "chapters" ? chapters : captions;
+      for (const cue of track.cues) {
+        if (target.size >= 800) break;
+        if (cue.text)
+          target.add(
+            Math.floor(cue.startTime) +
+              "s " +
+              cue.text.trim().replace(/\s+/g, " "),
+          );
+      }
     }
-  // Some players render synchronized captions as ordinary timestamped lines.
-  for (const el of document.querySelectorAll(
-    '[class*="transcript" i] [data-start], [class*="subtitle" i] [data-time], [data-e2e="video-subtitle"], .bpx-player-subtitle-panel-text, .bili-subtitle-x-subtitle-panel-text',
-  )) {
-    if (captions.length >= 800) break;
-    if (
-      !el.getClientRects().length ||
-      el.closest('[class*="recommend" i],[class*="comment" i]')
-    )
-      continue;
-    const line = el.innerText?.trim();
-    if (line && line.length <= 220 && !captions.includes(line))
-      captions.push(line);
+  // Some sites split the clock and caption into sibling blocks. Preserve only
+  // visible clocks, never guess units from undocumented data-start attributes.
+  const chapter =
+    '[class*="chapter-item" i], [class*="chapterItem"], [data-e2e="chapter-item"]';
+  const caption =
+    '[class*="transcript-item" i], [class*="subtitle-item" i], .bpx-player-subtitle-panel-item, .bili-subtitle-x-subtitle-panel-item';
+  function collect(selector, target, skip = "") {
+    for (const el of document.querySelectorAll(selector)) {
+      if (target.size >= 800) break;
+      if (
+        !articleNode(el) ||
+        (skip && el.closest(skip)) ||
+        el.querySelector(selector)
+      )
+        continue;
+      const line = el.innerText?.trim().replace(/\s+/g, " ");
+      if (!line || line.length > 260) continue;
+      const parts = [...el.children]
+        .filter(articleNode)
+        .map((n) => n.innerText?.trim())
+        .filter(Boolean);
+      const clocks = parts.filter((x) =>
+        /^\d{1,2}:[0-5]\d(?::[0-5]\d)?$/.test(x),
+      );
+      target.add(
+        clocks.length === 1 && parts.length > 1
+          ? [clocks[0], ...parts.filter((x) => x !== clocks[0])]
+              .join(" ")
+              .replace(/\s+/g, " ")
+          : line,
+      );
+    }
   }
+  collect(chapter, chapters);
+  if (!chapters.size)
+    for (const n of document.querySelectorAll('[class*="chapter-list" i]')) {
+      if (
+        !articleNode(n) ||
+        n.querySelector(chapter) ||
+        n.querySelector('[class*="comment" i],[class*="recommend" i]')
+      )
+        continue;
+      for (const line of n.innerText.trim().split(/\n/).slice(0, 100))
+        if (line.trim()) chapters.add(line.trim());
+    }
+  collect(caption, captions);
+  collect(
+    '[class*="transcript" i] [data-start], [class*="subtitle" i] [data-time], [data-e2e="video-subtitle"], .bpx-player-subtitle-panel-text, .bili-subtitle-x-subtitle-panel-text',
+    captions,
+    caption,
+  );
   const frames = [];
   if (
     !video?.mediaKeys &&
@@ -663,8 +716,8 @@ export async function readDocument(kind) {
       )
       .join("\n")
       .slice(0, 9000),
-    chapters: [...new Set(chapters)].join("\n").slice(0, 6000),
-    captions: captions.join("\n").slice(0, 22000),
+    chapters: [...chapters].join("\n").slice(0, 6000),
+    captions: [...captions].join("\n").slice(0, 22000),
     frames,
   };
 }

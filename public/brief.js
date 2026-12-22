@@ -1,8 +1,9 @@
 import { forecastFor, timely, weatherSummary } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
 import { day, days } from "./core.js";
-import { plan, names, clock } from "./legs.js";
+import { plan, names, clock, mins } from "./legs.js";
 import {
+  reportText,
   meetFor,
   rolls,
   tripClock,
@@ -112,10 +113,53 @@ export function dailyBrief(t, d, now = Date.now()) {
       r.d === d &&
       open.some((x) => x.id === r.id && x.title === r.title)
     )
-      lines.push("现场反馈　" + r.title + " · " + r.state);
+      lines.push("现场反馈　" + r.title + " · " + reportText(r));
   const n = (t.variants || []).filter((x) => x.d === d).length;
   if (n) lines.push("当天有 " + n + " 条备选，队长确认前仍按主线走");
   return lines.join("\n").slice(0, 1450);
+}
+function activeReport(r, s, now) {
+  return r.reports && !s.done && s.report?.until > now ? s.report : null;
+}
+// Only the shared schedule is available here. Do not infer ticket names,
+// individual approach times, lodging locations or personal commitments.
+function downstream(r, i, now, depart) {
+  const first = r.items[i - 1],
+    report = activeReport(r, r.items[i], now);
+  if (first?.buffer == null || !Number.isFinite(first.minutes)) return "";
+  const wait = report?.wait || 0;
+  let arrival = Math.max(
+    mins(r.items[i].time),
+    depart + first.minutes + first.buffer,
+  );
+  let hint = report ? "队友报告" + reportText(report) + "。" : "";
+  if (report?.state === "临时关闭" || report?.state === "路段受阻")
+    return hint + "请先和队长确认下一站。";
+  if (wait) hint += "已把排队时间加在本站停留之外。";
+  for (let k = i; k < r.items.length - 1; k++) {
+    const stop = r.items[k],
+      next = r.items[k + 1];
+    if (
+      next.done ||
+      stop.visit == null ||
+      stop.leave == null ||
+      stop.minutes == null ||
+      stop.buffer == null
+    )
+      return hint + "后续路程待核对。";
+    const leave = arrival + stop.visit + (k === i ? wait : 0);
+    if (leave > stop.leave)
+      return (
+        hint +
+        "若按原计划停留，去" +
+        next.title +
+        "可能比建议出发时间晚 " +
+        (leave - stop.leave) +
+        " 分钟。"
+      );
+    arrival = Math.max(mins(next.time), leave + stop.minutes + stop.buffer);
+  }
+  return hint;
 }
 export function groupTiming(r, now = Date.now(), delay = 0) {
   const i = r.items.findIndex((x) => !x.done);
@@ -147,6 +191,7 @@ export function groupTiming(r, now = Date.now(), delay = 0) {
         ? "正好到出发时间。"
         : "比建议时间晚 " + -left + " 分钟。") +
     estimate +
+    downstream(r, i, now, local.min + delay) +
     "路况和班次请另查。"
   );
 }
@@ -166,6 +211,7 @@ export function matchQuestion(s) {
     /几点出发|来得及|还要多久|赶得上|出门|动身/,
     /吃|餐|夜宵|午饭|晚饭/,
     /进度|走完|剩几|还有几|还剩/,
+    /排队|现场|人多|拥挤|关闭|人流|受阻/,
   ].findIndex((r) => r.test(text));
   if (index < 0 && /去哪|下一站|接下来/.test(text))
     return { index: 1, delay: 0 };
@@ -176,6 +222,9 @@ export function shareAnswers(r, now = Date.now(), delay = 0) {
   const next = r.items[index],
     before = r.items[index - 1];
   const meal = r.items.find((x) => !x.done && x.meal);
+  const reports = r.items
+    .filter((s) => activeReport(r, s, now))
+    .map((s) => s.title + " · " + reportText(s.report));
   const place = next
     ? next.time + "　" + next.title
     : r.items.length
@@ -183,7 +232,13 @@ export function shareAnswers(r, now = Date.now(), delay = 0) {
       : "还没排当天行程";
   return [
     ["在哪集合？", r.meet],
-    ["下一站去哪？", place],
+    [
+      "下一站去哪？",
+      place +
+        (next && activeReport(r, next, now)
+          ? " · " + reportText(next.report)
+          : ""),
+    ],
     [
       "怎么过去？",
       !next
@@ -216,6 +271,12 @@ export function shareAnswers(r, now = Date.now(), delay = 0) {
           .slice(0, 6)
           .map((x) => x.title)
           .join(" → "),
+    ],
+    [
+      "要排队吗？",
+      r.reports
+        ? reports.join("。") || "近一小时没有现场报告，请现场确认。"
+        : "队长未在这个链接中分享现场情况。",
     ],
   ];
 }
@@ -255,7 +316,7 @@ export function sharedDay(root, share, request, esc) {
  ${mapTarget ? `<p><a rel="noreferrer" target="_blank" href="https://uri.amap.com/search?keyword=${encodeURIComponent(mapTarget)}&amp;callnative=0">高德查地点 ↗</a>　<a rel="noreferrer" target="_blank" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapTarget)}">Google 地图 ↗</a></p><small>按名称搜索，请核对城市和入口。</small>` : ""}
  <button type="button" data-copy-answer>复制到聊天</button>${navigator.share ? '<button type="button" data-send-answer>系统分享</button>' : ""}</div>
  <h3>当天行程</h3>
- ${r.items.map((x) => `<div class="shareStop ${x === next ? "next" : ""}"><time>${esc(x.time)}</time><div><b>${esc(x.title)}${x.done ? " · 已完成" : x === next ? " · 下一站" : ""}</b>${x.ride ? `<p>去下一站 · ${esc(x.ride)}</p>` : ""}</div></div>`).join("")}
+ ${r.items.map((x) => `<div class="shareStop ${x === next ? "next" : ""}"><time>${esc(x.time)}</time><div><b>${esc(x.title)}${x.done ? " · 已完成" : x === next ? " · 下一站" : ""}</b>${activeReport(r, x, Date.now()) ? `<p>队友报告 · ${esc(reportText(x.report))}</p>` : ""}${x.ride ? `<p>去下一站 · ${esc(x.ride)}</p>` : ""}</div></div>`).join("")}
  <p><small>每 30 秒自动更新 · 有效至 ${new Date(r.expires).toLocaleString()}</small></p>
  </section>`;
     const form = root.querySelector("#groupQuestion");

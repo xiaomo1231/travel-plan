@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { basis, openRound, results } from "./rounds.js";
 import {
   audit,
+  visitChecks,
   evidence,
   sourceInfo,
   preflight,
@@ -255,7 +256,11 @@ export function assessOrder(t, items, { d, i, changed }) {
         0,
       ),
       late: v.legs.reduce((n, l) => n + (l.late || 0), 0),
-      warnings: [...v.warnings, ...bookingWarnings(t, d, line)],
+      warnings: [
+        ...v.warnings,
+        ...bookingWarnings(t, d, line),
+        ...visitChecks(t, d, v).warnings,
+      ],
     };
   };
   const a = metrics(original),
@@ -344,6 +349,7 @@ function keepOtherDays(j) {
         x.title === source.title &&
         x.text === source.text &&
         JSON.stringify(x.spots) === JSON.stringify(source.spots) &&
+        JSON.stringify(x.cues) === JSON.stringify(source.cues) &&
         x.at === source.at,
     );
     if (!copy) {
@@ -740,6 +746,8 @@ export function planningQueue({
                 return {
                   d,
                   date: day(t, d),
+                  weekday:
+                    "周" + "日一二三四五六"[new Date(day(t, d)).getUTCDay()],
                   city: routeCity(t, d) || "换城日，请核对住处和接驳",
                   stays: scheduled(t, d).map((s) => ({
                     city: period(t, s).city,
@@ -966,7 +974,9 @@ export function planningQueue({
             x.warnings.some(
               (w) =>
                 !before.daily[i].warnings.includes(w) &&
-                /预约|关联地点|到场|集合|赶不上|迟到|前一段交通/.test(w),
+                /预约|关联地点|到场|集合|赶不上|迟到|前一段交通|攻略提示/.test(
+                  w,
+                ),
             ),
           );
         const risks = [];

@@ -160,6 +160,42 @@ export function pageWatch(t, p) {
     w.coupon = { amount: +p.amount, detail: clean(p.detail), at: Date.now() };
   return w;
 }
+// Untrusted chat and web shares stay inert until a captain opens the form.
+// Keep only product selectors, never a session parameter, fragment or referer.
+export function submitListings(t, type, text, via) {
+  if (!["酒店", "机票", "优惠"].includes(type))
+    throw Error("请选择酒店、机票或优惠");
+  const matches =
+    String(text || "").match(/https?:\/\/[^\s"'<>【】《》，。！？、（）]+/gi) ||
+    [];
+  if (!matches.length || matches.length > 6)
+    throw Error("请一次分享 1 到 6 条同类公开链接");
+  const saved = t.priceInbox || [],
+    rows = [];
+  for (const raw of matches) {
+    if (raw.length > 4096) throw Error("链接过长，请重新分享公开页面");
+    const { safe: url, source } = sourceLink(
+      raw,
+      type === "优惠" ? "deal" : "price",
+    );
+    const u = new URL(url);
+    const flight = /^(flights?|air)\.|\/(?:flights?|airticket)/i.test(
+      u.hostname + u.pathname,
+    );
+    if (
+      type === "优惠"
+        ? source !== "抖音直播"
+        : !isListing(url) || flight !== (type === "机票")
+    )
+      throw Error("链接与类型不符，请分享酒店、单程航班页或抖音直播间");
+    if ([...saved, ...rows].some((r) => r.url === url)) continue;
+    rows.push({ url, source, type, via, at: Date.now(), id: randomUUID() });
+  }
+  if (!rows.length) throw Error("链接已在队长收件箱");
+  if (rows.length + saved.length > 24) throw Error("请队长先清理查价收件箱");
+  t.priceInbox = [...rows, ...saved];
+  return rows.length;
+}
 // A batch is saved only after every URL, date and duplicate has been checked.
 export function queuePages(t, p) {
   const hotel = p.kind === "酒店";

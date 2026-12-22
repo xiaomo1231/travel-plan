@@ -54,6 +54,8 @@ export function spotEvidence(body, spots) {
     if (a) return a[1] + " 秒";
     const b = s.match(/^(\d{1,5}(?:\.\d+)?)[–-](\d{1,5}(?:\.\d+)?)\s*秒/);
     if (b) return b[1] + "–" + b[2] + " 秒";
+    if (/^\d{1,2}:\d\d\s*(?:[-–—~至到]|开门|开馆|闭馆|营业|停止入)/.test(s))
+      return "";
     const c = s.match(/^(\d{1,2}:[0-5]\d(?::[0-5]\d)?)\s+/);
     return c?.[1] || "";
   }
@@ -67,6 +69,63 @@ export function spotEvidence(body, spots) {
     };
   });
 }
+// Never use the editable summary as proof that a place was in the source.
+export function sharedOrigin(row, spots) {
+  const cues = spots.flatMap(({ title }) => {
+    const hit = row.support?.find((x) => x.name === title && x.found);
+    return hit ? [{ title, times: hit.times || [] }] : [];
+  });
+  return {
+    url: credit(row.link),
+    title: clean(row.title).slice(0, 110) || row.source || "攻略",
+    at: row.at,
+    ad: !!row.ad,
+    cues,
+  };
+}
+// Link a single-page review to its original visible text without persisting
+// the full page, playback frames or any account data alongside the trip.
+export function readReceipts() {
+  const cache = new Map();
+  function remember(owner, v) {
+    const id = randomUUID();
+    const body = clean(v.text).slice(0, 45000);
+    const expires = Date.now() + 1800000;
+    while (cache.size >= 64) cache.delete(cache.keys().next().value);
+    cache.set(id, {
+      owner,
+      expires,
+      body,
+      row: {
+        title: clean(v.title),
+        source: v.source,
+        at: v.at || Date.now(),
+        link: credit(v.credit),
+        ad: /广告|带货|团购|推广|合作|返佣|优惠券/.test(body),
+      },
+    });
+    const timer = setTimeout(() => cache.delete(id), 1800000);
+    timer.unref();
+    return id;
+  }
+  function origin(owner, id, spots) {
+    const r = cache.get(id);
+    if (!r || owner !== r.owner || r.expires <= Date.now())
+      throw Error("原文核对已过期，请重新读取，或改存手动笔记");
+    return sharedOrigin(
+      {
+        ...r.row,
+        support: spotEvidence(
+          r.body,
+          spots.map((s) => s.title),
+        ),
+      },
+      spots,
+    );
+  }
+  return { remember, origin };
+}
+
 export function finishInbox(t, match, state) {
   const list = t.guideInbox || [];
   for (const item of list.filter(match))

@@ -1250,7 +1250,7 @@ label.calendarEntry {
   dialog:has(.refineDates, .timelineTry) form > .line:first-child {
     box-shadow: 0 -22px 0 var(--paper);
   }
-  dialog:has(.refineDates) form > .submit {
+  dialog:has(.refineDates, .guideSwap, [name="wait"]) form > .submit {
     box-shadow:
       0 24px 0 var(--paper),
       0 0 0 8px var(--paper);
@@ -1269,5 +1269,103 @@ label.calendarEntry {
   .refineWindow select {
     padding-inline: 4px;
     font-size: 16px;
+  }
+}
+.guideSwap {
+  border-block: 1px solid var(--line);
+  padding-block: 4px;
+}
+.guideSwap summary {
+  color: var(--jade);
+  font-weight: 650;
+  padding-block: 11px;
+  cursor: pointer;
+}
+.guideSwap > div {
+  max-height: min(40dvh, 350px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.guideSwap button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  background: transparent;
+  text-align: left;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 4px;
+}
+.guideSwap button[hidden],
+dialog form label[hidden],
+.guideSwap p[hidden] {
+  display: none;
+}
+.guideSwap button span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.guideSwap button small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.guideSwap button:hover,
+.guideSwap button:active {
+  background: #f6f4ec;
+}
+.guideSwap > small {
+  display: block;
+  padding: 12px 0;
+}
+.reportWait {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  align-items: center;
+  color: var(--jade);
+  font-size: 14px;
+}
+.reportWait span {
+  flex-basis: 100%;
+}
+.reportWait button {
+  min-height: 44px;
+  padding-inline: 0;
+}
+.swapRow {
+  overflow-wrap: anywhere;
+}
+.swapRow .row {
+  margin-top: 10px;
+}
+.swapRow .row button {
+  min-height: 44px;
+  flex: 1;
+}
+.swapRow a {
+  color: var(--jade);
+  display: flex;
+  min-height: 44px;
+}
+@media (max-width: 850px) {
+  dialog:has(.guideSwap) form > .submit {
+    position: static;
+    box-shadow: none;
+  }
+  .swapRow h3 {
+    line-height: 1.5;
+    margin-block: 6px;
+  }
+  .swapRow .row button {
+    padding-inline: 6px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog[open] {
+    animation: none;
   }
 }

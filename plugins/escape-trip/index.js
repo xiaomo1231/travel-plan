@@ -7,7 +7,11 @@ export function resolveChat(ctx) {
   if (typeof from !== "string" || !from.trim()) return null;
   let kind;
   if (channel === "qqbot" && /^qqbot:group:[^\s:]+$/i.test(from)) kind = "QQ群";
-  else if (channel === "qqbot" && /^qqbot:c2c:[^\s:]+$/i.test(from))
+  else if (
+    channel === "qqbot" &&
+    (!ctx.chatType || ctx.chatType === "direct") &&
+    /^qqbot:c2c:[^\s:]+$/i.test(from)
+  )
     kind = "QQ私聊";
   else if (
     channel === "openclaw-weixin" &&
@@ -29,7 +33,7 @@ export default {
     api.registerCommand({
       name: "trip",
       description:
-        "出逃计划 · 绑定、私聊认领、报到、投票、垫付与个人账单、集合、住宿、预约、下一站、延误试算、换站、行程、方案、记账、查价、比价、攻略与进度、晒单与订阅",
+        "出逃计划 · 绑定、私聊认领、报到、投票、垫付与个人账单、集合、住宿、预约、下一站、延误试算、今日站点、报告现场、建议换站与赞同、行程、方案、记账、送查价、查价、比价、攻略与进度、晒单与订阅",
       acceptsArgs: true,
       requireAuth: true,
       async handler(ctx) {

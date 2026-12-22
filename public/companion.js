@@ -3,7 +3,13 @@ import { day, days, settle, billParts, balances, leave } from "./core.js";
 import { expense } from "./expenses.js";
 import { rooms } from "./rooms.js";
 import { plan, clock, mins } from "./legs.js";
-import { variantReview, meetFor, tripClock, rolls } from "./field.js";
+import {
+  reportText,
+  variantReview,
+  meetFor,
+  tripClock,
+  rolls,
+} from "./field.js";
 import { coords } from "./map.js";
 
 const allDates = (t) => Array.from({ length: days(t) }, (_, i) => day(t, i));
@@ -569,7 +575,7 @@ export function companion({
       )
       .map(
         (x) =>
-          `<div class="fieldReport"><b>${esc(x.title)} · ${esc(x.state)}</b><p>${esc(x.detail)}</p><small>${name(x.by)} 报告于 ${new Date(x.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · 1 小时有效</small>${btn("idea", "准备替代方案", "git-branch", "link", x.id)}</div>`,
+          `<div class="fieldReport"><b>${esc(x.title)} · ${esc(reportText(x))}</b><p>${esc(x.detail)}</p><small>${name(x.by)} 报告于 ${new Date(x.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · 1 小时有效</small>${btn("idea", "准备替代方案", "git-branch", "link", x.id)}</div>`,
       )
       .join("");
   }
@@ -588,16 +594,23 @@ export function companion({
           "已恢复",
         ]) +
         field(
-          "detail",
-          "补充说明，如预计排队时间",
+          "wait",
+          "额外排队几分钟？",
           "",
-          "text",
-          'maxlength="160"',
+          "number",
+          'inputmode="numeric" min="1" max="240" placeholder="不清楚可留空"',
         ) +
+        field("detail", "补充说明", "", "text", 'maxlength="160"') +
         "<small>全队可见，一小时内显示最新一条。仅报告亲眼所见，发布后仍保留原行程。</small>",
       "condition",
       "告知小队",
     );
+    const form = document.querySelector("dialog form");
+    form.elements.state.onchange = () => {
+      const hide = form.elements.state.value !== "排队较长";
+      form.elements.wait.disabled = hide;
+      form.elements.wait.parentElement.hidden = hide;
+    };
   }
   function nextAlert(t) {
     const p = t.profile;

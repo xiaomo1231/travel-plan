@@ -459,7 +459,12 @@ function collect(t, now, job, batch) {
       )
     )
       continue;
-    const title = "第 " + (x.d + 1) + " 天 · " + x.state;
+    const title =
+      "第 " +
+      (x.d + 1) +
+      " 天 · " +
+      x.state +
+      (x.wait ? "约 " + x.wait + " 分钟" : "");
     put(
       "spot:" + x.id,
       "journey",
@@ -468,7 +473,7 @@ function collect(t, now, job, batch) {
       "day",
       String(x.d),
       x.until - now,
-      x.state,
+      x.state + (x.wait || ""),
       title + "，队友刚更新了现场情况。",
     );
   }
@@ -482,6 +487,17 @@ function collect(t, now, job, batch) {
       "3",
       7 * 24 * hour,
       t.drafts.at(-1).id,
+    );
+  if (t.priceInbox?.length)
+    put(
+      "listingInbox",
+      "private",
+      "有新的查价链接",
+      t.priceInbox.length + " 条 · 请核对商品、日期和人数",
+      "listingInbox",
+      "",
+      7 * 24 * hour,
+      t.priceInbox[0].id,
     );
   if (t.guideInbox?.length)
     put(
@@ -1095,7 +1111,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
+      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.priceInbox')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
     )) {
       try {
         sync(read(code));

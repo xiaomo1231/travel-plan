@@ -778,6 +778,112 @@ export function imports(
         "lodging",
         "保存并比较",
       ),
+    sendListings: () =>
+      modal(
+        "分享查价链接",
+        select("type", "分享什么", ["酒店", "机票", "优惠"]) +
+          area(
+            "links",
+            "粘贴 1 到 6 条同类公开链接",
+            "",
+            "required maxlength=24576",
+          ) +
+          "<small>酒店和单程航班支持携程、美团、Trip.com，酒店也支持大众点评。优惠请粘贴抖音直播间。请勿发送订单或带个人信息的链接。只有队长能打开收件箱，提交后不会自动查价。</small>",
+        "sendListings",
+        "送交队长",
+      ),
+    listingInbox: (t) => {
+      const list = t.priceInbox || [];
+      modal(
+        "查价收件箱",
+        list.length
+          ? "<p>先核对公开链接。勾选同一家酒店或同一班机的页面，可一起填进监控表。</p>" +
+              row(btn("batchListings", "填写监控条件", "bell", "soft")) +
+              join(
+                list,
+                (v) => `<section class="entry swapRow">
+        ${v.type === "优惠" ? "<b>抖音直播优惠</b>" : `<label class="choice"><input type="checkbox" name="listing" value="${esc(v.id)}">${esc(v.type)} · ${esc(v.source)}</label>`}
+        <small>${esc(v.via)} · ${esc(new Date(v.at).toLocaleString())}</small><p>${esc(v.url)}</p>
+        ${row(btn("openListing", "填入查价页", "search", "soft", v.id) + btn("dismissListing", "移出收件箱", "", "link", v.id))}</section>`,
+              )
+          : "<p>已处理完全部链接。</p>",
+      );
+    },
+    openListing: (t, d, id) => {
+      const v = t.priceInbox?.find((x) => x.id === id);
+      if (!v) throw Error("链接已处理");
+      if (v.type === "优惠") actions.deals(t);
+      else {
+        actions.webPrice(t);
+        document.querySelector("dialog [name=product]").value = v.type;
+      }
+      const input = document.querySelector("dialog [name=link]");
+      input.value = v.url;
+      input.focus();
+    },
+    dismissListing: async (t, d, id) => {
+      await mutate("dismissListing", { id });
+      actions.listingInbox(get().t);
+    },
+    batchListings: (t) => {
+      const rows = [
+        ...document.querySelectorAll("dialog [name=listing]:checked"),
+      ].map((input) => t.priceInbox.find((x) => x.id === input.value));
+      if (
+        !rows.length ||
+        rows.length > 6 ||
+        rows.some((x) => !x || x.type !== rows[0].type)
+      )
+        throw Error("请选择 1 到 6 条同类链接");
+      const type = rows[0].type;
+      actions.monitorBatch(t, 0, type);
+      const form = document.querySelector("dialog form"),
+        f = form.elements;
+      f.links.value = rows.map((v) => v.url).join("\n");
+      const ids = document.createElement("input");
+      Object.assign(ids, {
+        type: "hidden",
+        name: "inboxIds",
+        value: rows.map((x) => x.id).join(","),
+      });
+      form.append(ids);
+      if (f.ctrip) f.ctrip.checked = false;
+      const urls = rows.map((v) => new URL(v.url));
+      const all = (fn) => {
+        const values = urls.map(fn);
+        return values.every((x) => x === values[0]) ? values[0] : null;
+      };
+      const route = all((u) =>
+        u.pathname.match(/oneway-([a-z]{3}-[a-z]{3})/i)?.[1]?.toUpperCase(),
+      );
+      if (f.from && route) [f.from.value, f.to.value] = route.split("-");
+      for (const [field, keys] of [
+        ["dateIn", type === "酒店" ? ["checkin", "checkindate"] : ["depdate"]],
+        ["dateOut", ["checkout", "checkoutdate"]],
+        ["adults", ["adult", "adults"]],
+      ]) {
+        const value = all(
+          (u) =>
+            [...u.searchParams].find(([k]) =>
+              keys.includes(k.toLowerCase()),
+            )?.[1],
+        );
+        if (!f[field] || !value) continue;
+        if (
+          field === "adults"
+            ? /^[1-9]$/.test(value)
+            : /^\d{4}-\d\d-\d\d$/.test(value)
+        )
+          f[field].value = value;
+      }
+      const notice = document.createElement("p");
+      notice.className = "warn";
+      notice.textContent =
+        "已带入 " +
+        rows.length +
+        " 条链接。未识别或不一致的条件沿用行程默认值，请逐项核对。成功后移出已使用的链接。";
+      form.querySelector(".line").after(notice);
+    },
     fillGuide: (t, d, id) => {
       const input = document.querySelector("dialog [name=link]");
       input.value = t.guideInbox.find((x) => x.id === id).url;
@@ -1361,13 +1467,16 @@ export function imports(
           );
         modal(
           "核对攻略",
-          area(
-            "text",
-            "保存后小队可见" +
-              (note.length > 6000 ? " · 已截取前 6000 字" : ""),
-            note.slice(0, 6000),
-            'required maxlength="6000"',
-          ) +
+          (result.receipt
+            ? `<input type="hidden" name="receipt" value="${esc(result.receipt)}"><small>30 分钟内保存可保留原文出处。只标记页面里实际出现的同名地点，补写内容和单独转写的讲解请另行核对。</small>`
+            : "") +
+            area(
+              "text",
+              "保存后小队可见" +
+                (note.length > 6000 ? " · 已截取前 6000 字" : ""),
+              note.slice(0, 6000),
+              'required maxlength="6000"',
+            ) +
             area(
               "spots",
               p.ai

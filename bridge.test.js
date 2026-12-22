@@ -117,6 +117,40 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     ).guideInbox.length,
     0,
   );
+  assert.match(
+    await chat(
+      "送查价 酒店 https://hotels.ctrip.com/hotels/112.html?checkin=2027-03-01&xsec_token=private",
+    ),
+    /送交队长/,
+  );
+  assert.match(
+    await chat("送查价 机票 https://hotel.meituan.com/hotel/112"),
+    /未新增/,
+  );
+  assert.equal((await call("get", member)).priceInbox.length, 0);
+  const listing = await call("get", id);
+  assert.equal(listing.priceInbox.length, 1);
+  assert.doesNotMatch(listing.priceInbox[0].url, /private/);
+  assert.ok(
+    (
+      await call("dismissListing", {
+        ...member,
+        id: listing.priceInbox[0].id,
+        rev: listing.rev,
+      })
+    ).error,
+  );
+  assert.equal(
+    (
+      await call("dismissListing", {
+        ...id,
+        id: listing.priceInbox[0].id,
+        rev: listing.rev,
+      })
+    ).priceInbox.length,
+    0,
+  );
+  assert.match(await chat("报告现场 2 排队 20"), /私聊/);
   assert.match(await chat("记账 12.05 晚饭"), /尚未入账/);
   assert.match(await chat("记账 12.05 晚饭"), /相同草稿/);
   let trip = await call("get", id);
@@ -150,7 +184,63 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   );
   assert.match(await chat("攻略 http://localhost/internal", weixin), /请发送/);
   assert.match(await chat("攻略 https://v.douyin.com/abc/", weixin), /送交/);
+  assert.match(
+    await chat(
+      "送查价 机票 https://flights.ctrip.com/online/list/oneway-sha-ckg?depdate=2029-05-20&adult=2",
+      weixin,
+    ),
+    /送交队长/,
+  );
   assert.match(await chat("查价", weixin), /还没有/);
+  const qqPerson = {
+    ...qq,
+    from: "qqbot:c2c:travelFriend",
+    chatType: "direct",
+  };
+  for (const channel of [qq, qqPerson]) {
+    const pin = (await chat("绑定", channel)).match(/[A-F0-9]{12}/)[0];
+    const bind = await call("linkChat", {
+      ...demo,
+      pin,
+      rev: (await call("get", demo)).rev,
+    });
+    assert.ok(!bind.error, bind.error);
+  }
+  for (const channel of [qqPerson, weixin]) {
+    const pin = (await chat("认领", channel)).match(/[A-F0-9]{12}/)[0];
+    const claim = await call("chatConnect", { ...demo, pin });
+    assert.ok(!claim.error, claim.error);
+  }
+  assert.match(await chat("今日站点"), /2 · 13:00 解放碑步行街/);
+  const report = (await chat("报告现场 2 排队 35", weixin)).match(
+    /\/trip (确认现场 \w+)/,
+  )[1];
+  assert.match(await chat(report, qqPerson), /过期/);
+  assert.match(await chat(report, weixin), /告知/);
+  assert.match(await chat("现场"), /解放碑步行街.*35 分钟/);
+  const propose = (
+    await chat("匿名换站 2 交通茶馆 私聊提议的原因", weixin)
+  ).match(/\/trip (确认换站 \w+)/)[1];
+  assert.match(await chat(propose, weixin), /已提交/);
+  const list = await chat("换站");
+  assert.match(list, /解放碑步行街 → 交通茶馆/);
+  assert.doesNotMatch(list, /私聊提议的原因/);
+  const support = (await chat("赞同换站 1", qqPerson)).match(
+    /\/trip (确认赞同换站 \w+)/,
+  )[1];
+  assert.match(await chat(support, qqPerson), /已赞同/);
+  assert.match(await chat("换站"), /1 人赞同/);
+  const before = await call("get", demo);
+  assert.equal(before.ideas[0].by, "");
+  assert.equal(before.items[1].title, "解放碑步行街");
+  const decision = await call("decide", {
+    ...demo,
+    id: before.ideas[0].id,
+    accept: false,
+    rev: before.rev,
+  });
+  assert.equal(decision.ideas[0].status, "保留原计划");
+  assert.match(await chat("换站"), /暂时没有/);
   const current = await call("get", demo);
   const quote = await call("webWatch", {
     ...demo,
@@ -194,6 +284,10 @@ test("QQ 机器人账号、群和私聊使用不同的会话标识", async () =>
   assert.equal(a.kind, "QQ群");
   const b = resolveChat({ ...ctx, from: "qqbot:c2c:ABC" });
   assert.equal(b.kind, "QQ私聊");
+  assert.equal(
+    resolveChat({ ...ctx, from: "qqbot:c2c:ABC", chatType: "group" }),
+    null,
+  );
   assert.notEqual(a.room, b.room);
   assert.notEqual(a.room, resolveChat({ ...ctx, accountId: "second" }).room);
   assert.equal(resolveChat({ ...ctx, from: "qqbot:group:ABC:other" }), null);

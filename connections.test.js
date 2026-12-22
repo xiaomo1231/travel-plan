@@ -11,6 +11,8 @@ import {
   candidates,
 } from "./discovery.js";
 import { phoneNotices, subscription } from "./push.js";
+import { tripClock } from "./public/field.js";
+import { submitListings } from "./prices.js";
 import { memberChats } from "./chat-travel.js";
 import { groupTiming, matchQuestion, shareAnswers } from "./public/brief.js";
 import { openRound, vote } from "./rounds.js";
@@ -442,4 +444,141 @@ test("站内搜索笔记参数仅供原设备打开同一篇笔记", () => {
   );
   assert.equal(temp.use("second", x.noteKey, link), link);
   assert.equal(temp.use("owner", x.noteKey, link + "1"), link + "1");
+});
+test("查价收件箱只保存公开选择条件，类型和批次一致", () => {
+  const t = trip();
+  const hotel =
+    "https://hotels.ctrip.com/hotels/123.html?checkin=2027-03-01&token=secret#private";
+  assert.throws(() =>
+    submitListings(
+      t,
+      "酒店",
+      hotel + " https://hotel.meituan.com/order/123",
+      "旅行网页",
+    ),
+  );
+  assert.equal(t.priceInbox, undefined);
+  assert.equal(submitListings(t, "酒店", hotel + " " + hotel, "旅行网页"), 1);
+  assert.doesNotMatch(t.priceInbox[0].url, /private|secret/);
+  assert.match(t.priceInbox[0].url, /checkin=/);
+  assert.throws(() => submitListings(t, "机票", hotel, "旅行网页"));
+  assert.throws(() =>
+    submitListings(t, "优惠", "https://www.douyin.com/video/123", "QQ群"),
+  );
+  assert.equal(
+    submitListings(
+      t,
+      "优惠",
+      "https://live.douyin.com/123456?shareid=private",
+      "QQ群",
+    ),
+    1,
+  );
+  assert.equal(t.priceInbox[0].url, "https://live.douyin.com/123456");
+  assert.ok(!t.watches);
+});
+for (const kind of ["微信私聊", "QQ私聊"])
+  test(
+    kind + " 报告排队、匿名提议与赞同需要确认，进度变化阻止误操作",
+    (ctx) => {
+      const db = memory(ctx),
+        t = trip(),
+        link = { id: "L", code: t.code, kind };
+      t.start = t.end = tripClock(t).date;
+      t.size = 2;
+      t.items = [
+        { id: "a", d: 0, time: "10:00", title: "集合地" },
+        { id: "b", d: 0, time: "12:00", title: "长江索道" },
+      ];
+      db.exec("CREATE TABLE links(id,code,kind)");
+      db.prepare("INSERT INTO links VALUES(?,?,?)").run(
+        link.id,
+        link.code,
+        link.kind,
+      );
+      let saves = 0;
+      const chat = memberChats(db, () => saves++);
+      const q = (s) => chat.incoming(t, link, s);
+      const pin = (s) => q(s).match(/\/trip (确认\S+ [A-F0-9]{6})/)[1];
+      assert.match(q("报告现场 2 排队 20"), /认领/);
+      assert.match(
+        chat.incoming(t, { ...link, kind: "QQ群" }, "建议换站 2 茶馆 想喝茶"),
+        /私聊/,
+      );
+      chat.manage(t, "a", {
+        action: "chatConnect",
+        pin: q("认领").match(/[A-F0-9]{12}/)[0],
+      });
+      assert.match(q("报告现场 2 排队 500"), /240/);
+      const code = pin("报告现场 2 排队 35");
+      assert.equal(t.conditions, undefined);
+      assert.match(q(code), /告知/);
+      assert.match(q(code), /过期/);
+      assert.equal(t.conditions[0].wait, 35);
+      const replace = pin("报告现场 2 已恢复");
+      t.conditions[0].at++;
+      assert.match(q(replace), /更新/);
+      const stale = pin("建议换站 2 交通茶馆 避雨");
+      t.items[0].done = true;
+      assert.match(q(stale), /变化/);
+      t.meet = "集合地";
+      t.items[0].done = false;
+      assert.match(q("建议换站 1 茶馆 避雨"), /集合点/);
+      t.notes = [
+        {
+          text: "旅行笔记",
+          spots: [{ title: "交通茶馆", note: "营业时间 15:00-20:00" }],
+        },
+      ];
+      const proposal = pin("匿名换站 2 交通茶馆 避雨");
+      assert.equal(t.ideas, undefined);
+      assert.match(q(proposal), /主线未变/);
+      assert.equal(t.ideas[0].by, "");
+      assert.equal(t.ideas[0].alt.title, "交通茶馆");
+      assert.match(t.ideas[0].warnings[0], /营业/);
+      assert.equal(t.items[1].title, "长江索道");
+      const endorse = pin("赞同换站 1");
+      assert.deepEqual(t.ideas[0].votes, []);
+      assert.match(q(endorse), /已赞同/);
+      assert.deepEqual(t.ideas[0].votes, ["a"]);
+      const remove = pin("撤回赞同 1");
+      t.ideas[0].status = "已采纳";
+      assert.match(q(remove), /变化/);
+      assert.equal(saves, 3);
+    },
+  );
+test("群分享仅在队长开启后计入现场等待，过期后自动排除", () => {
+  const now = Date.parse("2027-03-12T03:20:00Z");
+  const r = {
+    date: "2027-03-12",
+    zone: "Asia/Shanghai",
+    items: [
+      {
+        title: "码头",
+        time: "10:30",
+        done: true,
+        leave: 690,
+        minutes: 28,
+        buffer: 2,
+      },
+      {
+        title: "午餐",
+        time: "12:00",
+        report: { state: "排队较长", wait: 35, until: now + 1000 },
+        leave: 780,
+        minutes: 15,
+        buffer: 5,
+        visit: 45,
+      },
+      { title: "博物馆", time: "13:20" },
+    ],
+  };
+  assert.doesNotMatch(groupTiming(r, now), /排队/);
+  assert.match(shareAnswers(r, now)[8][1], /未在/);
+  r.reports = true;
+  assert.equal(matchQuestion("现场人多吗").index, 8);
+  assert.match(groupTiming(r, now), /排队较长.*博物馆.*晚 20 分钟/);
+  assert.match(shareAnswers(r, now)[8][1], /35 分钟/);
+  assert.doesNotMatch(groupTiming(r, now + 1000), /排队/);
+  assert.match(shareAnswers(r, now + 1000)[8][1], /没有现场/);
 });

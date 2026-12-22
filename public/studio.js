@@ -53,7 +53,7 @@ export function workshop({
   function ref(x) {
     const v = sourceInfo(x.url);
     return v
-      ? `<a href="${esc(v.url)}" target="_blank" rel="noreferrer">${esc(v.platform)} · ${esc(x.title || "打开原文")}${icon("external-link")}</a><small>${stamp(x.at || x.date)}${x.ad ? " · 可能含推广" : ""}</small>`
+      ? `<a href="${esc(v.url)}" target="_blank" rel="noreferrer">${esc(v.platform)} · ${esc(x.title || "打开原文")}${icon("external-link")}</a><small>${stamp(x.at || x.date)}${x.times?.length ? " · 原文时间标记 " + esc(x.times.join("、")) : ""}${x.ad ? " · 可能含推广" : ""}</small>`
       : "";
   }
   function checks(report) {
@@ -113,6 +113,7 @@ export function workshop({
         .filter(({ x }) => x.d === z.d)
         .sort((a, b) => a.x.time.localeCompare(b.x.time));
       return `<section class="routeDay"><div class="line"><b>${day(t, z.d).slice(5)}　第 ${z.d + 1} 天</b><small>${z.minutes} 分钟在路上${score?.days[z.d] ? " · " + score.days[z.d] + " 人偏爱这天" : ""}</small></div>
+      ${join(z.timeIdeas || [], (v) => `<p class="stayHint">按攻略时段，可试把${esc(v.title)}从 ${v.from} 改到 ${v.to}，停留 ${v.stay} 分钟。按原路程余 ${v.slack} 分钟，改后需重查交通。</p>`)}
       ${z.deadline ? `<p class="stayHint">${esc(z.deadline)}</p>` : ""}
       ${join(z.hotel, (s) => `<p class="stayHint">${esc(s)}</p>`)}
       ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
@@ -228,7 +229,7 @@ export function workshop({
     const b = t.guideBatch || [];
     return `<div class="studio"><div class="workHeading"><h2>路线工坊</h2>${offline ? "" : section === 0 ? cap(!t.planning ? btn("generate", t.plans.length ? "再规划" : "开始规划", "sparkles", "primary") : "") : section === 1 ? cap(btn("accounts", "平台登录", "key-round", "link")) : btn("watches", "查看监控", "bell", "primary")}</div>
    <p>${esc(t.origin)}${t.origin ? " → " : ""}${esc(t.city)} · ${days(t)} 天 · ${t.size} 人</p>
-   <div class="studioTabs">${join(labels, (l, i) => btn("studioTab", l + (i === 1 && b.length ? " " + b.length : ""), "", i === section ? "selected" : "", i))}</div>
+   <div class="studioTabs">${join(labels, (l, i) => btn("studioTab", l + (i === 1 && b.length ? " " + b.length : i === 2 && t.priceInbox?.length ? " " + t.priceInbox.length : ""), "", i === section ? "selected" : "", i))}</div>
    ${
      offline
        ? "<p>回到网络后再核对路线和报价。已发布的行程可离线查看。</p>" +
@@ -237,7 +238,7 @@ export function workshop({
          ? routes(t)
          : section === 1
            ? library(t)
-           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("findHotelPages", "找酒店", "bed") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("inbox", "提醒设置", "bell"))}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
+           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("findHotelPages", "找酒店", "bed") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("sendListings", "分享查价链接", "send", "link") + btn("inbox", "提醒设置", "bell"))}${cap(t.priceInbox?.length ? btn("listingInbox", "查价收件箱 · " + t.priceInbox.length + " 条待核对", "inbox", "wide") : "")}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
    }</div>`;
   }
 

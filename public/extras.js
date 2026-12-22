@@ -498,7 +498,10 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
           ? `<h3>到达后</h3><p class="arrivalGuide">${esc(x.guide)}</p>`
           : "") +
         (x.citations?.length
-          ? `<details><summary>规划时的依据 · ${x.citations.length} 条</summary><small>引用由模型选择，营业和预约请以出发当天为准。</small>${join(x.citations, (s) => `<p><a target="_blank" rel="noreferrer" href="${esc(s.url)}">${esc(s.platform)} · ${esc(s.title)}</a>${s.ad ? "可能含推广" : ""} ${s.at ? esc(new Date(s.at).toLocaleDateString()) : ""}</p>`)}</details>`
+          ? `<details><summary>规划时的依据 · ${x.citations.length} 条</summary><small>引用由模型选择，营业和预约请以出发当天为准。</small>${join(x.citations, (s) => `<p><a target="_blank" rel="noreferrer" href="${esc(s.url)}">${esc(s.platform)} · ${esc(s.title)}</a>${s.times?.length ? "原文时间标记 " + esc(s.times.join("、")) : ""} ${s.ad ? "可能含推广" : ""} ${s.at ? esc(new Date(s.at).toLocaleDateString()) : ""}</p>`)}</details>`
+          : "") +
+        (x.guideSources?.length
+          ? `<details><summary>换站时的同名攻略 · ${x.guideSources.length} 条</summary><small>请核对分店和当天开放时间。</small>${join(x.guideSources, (s) => `<p><a target="_blank" rel="noreferrer" href="${esc(s.url)}">${esc(s.platform)} · ${esc(s.title)}</a> ${esc(s.times?.join("、") || "")} ${s.ad ? "可能含推广" : ""}</p>`)}</details>`
           : "") +
         (x.title.includes("重庆北站北广场") ? guide : "") +
         row(

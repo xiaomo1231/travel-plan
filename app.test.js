@@ -178,4 +178,56 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
       })
     ).error,
   );
+  const report = await call("condition", {
+    ...m,
+    rev: old.rev,
+    id: old.items[0].id,
+    state: "排队较长",
+    wait: 28,
+    detail: "现场备注不外传",
+  });
+  assert.ok(!report.error, report.error);
+  const plain = await call("shareDay", { ...c, d: 0 });
+  assert.equal(
+    (await call("brief", { share: plain.token })).items[0].report,
+    undefined,
+  );
+  const shared = await call("shareDay", { ...c, d: 0, reports: true });
+  assert.ok((await call("brief", { share: plain.token })).error);
+  const payload = await call("brief", { share: shared.token });
+  assert.equal(payload.items[0].report.wait, 28);
+  assert.doesNotMatch(JSON.stringify(payload), /现场备注不外传|"by"/);
+  const idea = await call("idea", {
+    ...m,
+    id: old.items[0].id,
+    rev: report.rev,
+    title: "山城博物馆",
+    why: "下雨",
+    time: "14:00",
+    d: 0,
+  });
+  const done = await call("done", {
+    ...c,
+    id: old.items[0].id,
+    rev: idea.rev,
+    value: true,
+  });
+  assert.match(done.ideas[0].status, /有变/);
+  assert.equal(
+    (await call("brief", { share: shared.token })).items[0].report,
+    undefined,
+  );
+  assert.ok(
+    (await call("vote", { ...m, id: done.ideas[0].id, rev: done.rev })).error,
+  );
+  assert.ok(
+    (
+      await call("decide", {
+        ...c,
+        id: done.ideas[0].id,
+        rev: done.rev,
+        accept: true,
+      })
+    ).error,
+  );
 });

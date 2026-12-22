@@ -68,6 +68,14 @@ chromium.launch = async (opts) => {
         return serve(
           '<div class="flight-box"><div>MU1234</div><p>上海 10:20 重庆 13:50</p><div class="flight-operate"><span class="price">¥598</span></div><button>订票</button></div>',
         );
+      if (u.hostname === "www.bilibili.com")
+        return serve(
+          '<h1>山城半日</h1><div class="video-desc-container">走过小路去美术馆喝下午茶</div><div class="chapter-item"><span>02:40</span><span>交通茶馆</span></div><div class="chapter-item"><span>03:10</span><span>南岸新艺馆</span></div>',
+        );
+      if (u.hostname === "live.douyin.com")
+        return serve(
+          '<h1>山城酒店直播</h1><div class="product-card">山城酒店双人住宿 到手价 ¥168 立即抢购</div><div class="chatroom"><div class="product-card">酒店双人住宿 到手价 ¥2 立即抢购</div></div>',
+        );
       if (u.hostname === "search.bilibili.com")
         return r.fulfill({
           contentType: "text/html; charset=utf-8",
@@ -175,6 +183,41 @@ try {
   if (process.env.PHONE_CAPTURE)
     await page.screenshot({ path: join(dir, "journey.png") });
   await page.setViewportSize({ width: 320, height: 740 });
+  const session = await page.evaluate(() => JSON.parse(localStorage.trips)[0]);
+  const app = async (action, p = {}) => {
+    const resp = await fetch(url + "/api", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...session, action, ...p }),
+    });
+    const data = await resp.json();
+    assert.ok(!data.error, data.error);
+    return data;
+  };
+  const initial = await app("batchRead", {
+    links: "https://www.bilibili.com/video/BV12345/?p=2&token=drop",
+  });
+  const gid = initial.guideBatch[0].id;
+  let guide;
+  for (let i = 0; i < 100; i++) {
+    guide = await app("guideDraft", { id: gid });
+    if (["ready", "failed"].includes(guide.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  assert.equal(guide.state, "ready", guide.reason);
+  assert.ok(guide.spots.some((s) => s.includes("交通茶馆")));
+  const shared = await app("shareGuide", {
+    id: gid,
+    rev: initial.rev,
+    text: "山城半日",
+    spots:
+      "交通茶馆｜营业时间 13:00-19:00\n南岸新艺馆｜可避雨\n无依据地点｜手动补充",
+  });
+  assert.equal(shared.notes[0].origin.cues.length, 2);
+  assert.deepEqual(shared.notes[0].origin.cues[0].times, ["02:40"]);
+  assert.doesNotMatch(JSON.stringify(shared.notes[0]), /token=drop/);
+  await page.reload();
+  await page.locator("#roadPanel").waitFor();
   await click("toggleMap");
   await page.locator(".showing aside").waitFor();
   await click("toggleMap");
@@ -188,8 +231,8 @@ try {
   await page.selectOption('dialog [name="limitStop"]', { index: 2 });
   await page.fill('dialog [name="limitTime"]', "13:05");
   await page.locator("#simulation").waitFor();
-  await page.fill('dialog [name="depart"]',"12:05");
-  await click("repairTry",0);
+  await page.fill('dialog [name="depart"]', "12:05");
+  await click("repairTry", 0);
   await page.locator(".trimmed").first().waitFor();
   await page.locator(".travelFix").scrollIntoViewIfNeeded();
   await fits();
@@ -198,6 +241,52 @@ try {
   await click("delayTry", 0);
   assert.equal(await page.inputValue("[name=limitStop]"), "");
   await close();
+  const reportStop = await page.locator(".roadStop").getAttribute("data-id");
+  await click("changePlan", reportStop);
+  await click("condition", reportStop);
+  await page.fill("dialog [name=wait]", "35");
+  await submit();
+  await page
+    .locator("#roadPanel .fieldAlert")
+    .filter({ hasText: "35 分钟" })
+    .first()
+    .click();
+  assert.equal(await page.inputValue("dialog [name=waitHere]"), "35");
+  await click("clearQueue");
+  assert.equal(await page.inputValue("dialog [name=waitHere]"), "0");
+  await click("useQueue");
+  assert.equal(await page.inputValue("dialog [name=waitHere]"), "35");
+  await fits();
+  await close();
+  const altStop = await page
+    .locator(".upcoming")
+    .first()
+    .getAttribute("data-id");
+  await click("stop", altStop);
+  await click("idea", altStop);
+  await page.click(".guideSwap summary");
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({ path: join(dir, "saved.png") });
+  await page
+    .locator(".guideSwap button")
+    .filter({ hasText: "南岸新艺馆" })
+    .click();
+  assert.equal(await page.inputValue("dialog [name=title]"), "南岸新艺馆");
+  await page.fill("dialog [name=why]", "下雨找室内");
+  await submit();
+  await click("roadIdeas");
+  await page.locator(".swapRow").filter({ hasText: "南岸新艺馆" }).waitFor();
+  assert.match(await page.locator(".swapRow").textContent(), /03:10/);
+  await fits();
+  if (process.env.PHONE_CAPTURE) {
+    await page
+      .locator("dialog")
+      .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await page.screenshot({ path: join(dir, "proposal.png") });
+  }
+  await page.click("dialog [data-a=no]");
+  await page.locator("dialog").waitFor({ state: "hidden" });
   await click("day", 0);
   await click("inbox");
   await click("phoneSettings");
@@ -260,7 +349,10 @@ try {
   }
   await submit();
   await click("previewDraft");
-  await page.locator("dialog[open] h2").filter({hasText:"审阅规划草稿"}).waitFor();
+  await page
+    .locator("dialog[open] h2")
+    .filter({ hasText: "审阅规划草稿" })
+    .waitFor();
   assert.deepEqual(
     modelRequests.map((x) => x.range),
     [
@@ -268,6 +360,8 @@ try {
       [1, 1],
     ],
   );
+  assert.match(JSON.stringify(modelRequests[1].routeChecks), /超出营业时段/);
+  assert.match(JSON.stringify(modelRequests[1].catalog), /02:40/);
   const draft = await page.locator("dialog").textContent();
   assert.match(draft, /交通茶馆/);
   assert.match(draft, /重庆北站北广场/);
@@ -309,7 +403,14 @@ try {
     await page.locator("dialog").innerHTML(),
     /onlyForFixture/,
   );
-  await close();
+  await page.uncheck("dialog [name=ai]");
+  await submit();
+  await page.fill("dialog [name=spots]", "交通茶馆｜喝茶\n另添地点｜手动增加");
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  const solo = (await app("get")).notes[0];
+  assert.deepEqual(solo.origin.cues, [{ title: "交通茶馆", times: [] }]);
+  assert.doesNotMatch(JSON.stringify(solo), /onlyForFixture/);
   const localRequest = async (kind, link) => {
     const session = await page.evaluate(
       () => JSON.parse(localStorage.trips)[0],
@@ -351,7 +452,44 @@ try {
     ).offers[0].flightNumber,
     "MU1234",
   );
+  const deals = await localRequest("deal", "https://live.douyin.com/123456");
+  assert.deepEqual(
+    deals.offers.map((o) => o.price),
+    [168],
+  );
   await click("studioTab", 2);
+  await click("sendListings");
+  await page.selectOption("dialog [name=type]", "机票");
+  await page.fill(
+    "dialog [name=links]",
+    "https://flights.ctrip.com/online/list/oneway-sha-ckg?depdate=2029-05-20&adult=2&token=remove",
+  );
+  await submit();
+  await click("listingInbox");
+  await fits();
+  assert.doesNotMatch(await page.locator("dialog").innerHTML(), /token=remove/);
+  await page.check("dialog [name=listing]");
+  await click("batchListings");
+  for (const [k, v] of Object.entries({
+    from: "SHA",
+    to: "CKG",
+    dateIn: "2029-05-20",
+    adults: "2",
+  }))
+    assert.equal(await page.inputValue("dialog [name=" + k + "]"), v);
+  assert.equal(await page.isChecked("dialog [name=ctrip]"), false);
+  await fits();
+  await close();
+  await click("listingInbox");
+  await click("openListing");
+  assert.equal(await page.inputValue("dialog [name=product]"), "机票");
+  await submit();
+  await page.locator("dialog .option").first().waitFor();
+  assert.match(
+    await page.locator("dialog .option").first().textContent(),
+    /598/,
+  );
+  await close();
   await click("watches");
   await click("monitorBatch", "酒店");
   await page.fill("dialog [name=query]", "江边酒店");
@@ -376,6 +514,7 @@ try {
   await close();
   await click("tab", 0);
   await click("shareDay");
+  await page.check("dialog [name=shareReports]");
   page.once("dialog", (dialog) => dialog.accept());
   await click("makeBrief");
   const share = await page.inputValue("dialog [name=link]");
@@ -396,6 +535,12 @@ try {
       .locator('[aria-pressed="true"]')
       .filter({ hasText: "晚 15 分钟" })
       .waitFor({ timeout: 2000 });
+    await friend.fill("#groupQuestion input", "要排队吗");
+    await friend.click("#groupQuestion button");
+    await friend
+      .locator(".shareAnswer strong")
+      .filter({ hasText: "没有现场报告" })
+      .waitFor();
   } finally {
     await friend.close();
   }

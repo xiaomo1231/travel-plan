@@ -1,7 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { support, roomBudget, audit } from "./public/review.js";
+import { openRound, publish } from "./rounds.js";
+import { readReceipts, sharedOrigin } from "./guide-queue.js";
+import {
+  evidence,
+  venueWarnings,
+  support,
+  roomBudget,
+  audit,
+} from "./public/review.js";
 import { legKey } from "./public/legs.js";
 import { onDay } from "./public/field.js";
 import {
@@ -384,4 +392,128 @@ test("同一次调度同一页不同房型只读取一次，筛选独立，手�
   await run(t.code, t.watches[1].id, true);
   assert.equal(count, 2);
   assert.equal(t.watches[0].history.length, 0);
+});
+test("出处只认实际读取到的地点，分集和时间标记一直保留到发布", () => {
+  const t = team();
+  const spots = [{ title: "交通茶馆" }, { title: "虚构店" }];
+  const origin = sharedOrigin(
+    {
+      link: "https://www.bilibili.com/video/BV1234?p=2&secret=private",
+      at: 100,
+      ad: true,
+      support: spotEvidence("02:05 交通茶馆\n13:00 - 19:00 交通茶馆", [
+        "交通茶馆｜攻略",
+        "虚构店｜推断",
+      ]),
+    },
+    spots,
+  );
+  t.notes = [{ text: "虚构店推荐 https://unknown.invalid", origin, spots }];
+  const catalog = evidence(t);
+  assert.equal(catalog.length, 1);
+  assert.equal(catalog[0].url, "https://www.bilibili.com/video/BV1234?p=2");
+  assert.equal(support(catalog, { title: "虚构店", refs: [1] }).rejected, 1);
+  const x = {
+    id: "s",
+    title: "交通茶馆",
+    refs: [1],
+    category: "用餐",
+    time: "12:00",
+    d: 0,
+  };
+  assert.equal(support(catalog, x).platforms, 0);
+  openRound(t, [{ name: "一日", items: [x] }], "深度", { catalog });
+  publish(t, { round: t.round.id, picks: [0], confirmed: true }, (v) => ({
+    ...v,
+  }));
+  assert.deepEqual(t.items[0].citations[0].times, ["02:05"]);
+  assert.equal(t.items[0].citations[0].ad, true);
+  assert.doesNotMatch(JSON.stringify(t.items[0].citations), /虚构店|private/);
+});
+test("规划复核用停留、休息和相邻路程找可行营业时段，未知路段与预约不挪动", () => {
+  const t = team();
+  t.items = stops();
+  connect(t, t.items, 10);
+  t.rhythm = { rest: 5 };
+  t.notes = [
+    {
+      text: "攻略",
+      spots: [{ title: "美术馆", note: "开放时间 11:10-13:00、15:00-18:00" }],
+    },
+  ];
+  const report = () => audit(t, t.items).daily[0];
+  assert.match(report().warnings.join(" "), /超出营业/);
+  assert.deepEqual(report().timeIdeas, [
+    { title: "美术馆", from: "11:00", to: "11:10", stay: 25, slack: 5 },
+  ]);
+  t.reservations = [
+    {
+      title: "门票",
+      d: 0,
+      date: t.start,
+      time: "11:30",
+      stop: "s1",
+      stopTitle: "美术馆",
+      buffer: 10,
+    },
+  ];
+  assert.deepEqual(report().timeIdeas, []);
+  t.reservations = [];
+  t.notes[0].spots[0].note += " · 11:05 停止入场";
+  assert.deepEqual(report().timeIdeas, []);
+  t.notes[0].spots[0].note = "开放时间 11:10-13:00";
+  t.legs = {};
+  assert.deepEqual(report().timeIdeas, []);
+});
+test("攻略营业提示按当地星期和跨午夜窗口核对，视频时码和例外不误报", () => {
+  const t = team();
+  t.start = "2027-02-01";
+  const check = (note, time = "17:00") =>
+    venueWarnings(
+      t,
+      { d: 0, title: "茶馆", time, stay: 40 },
+      { entries: [{ note }] },
+    ).join(" ");
+  assert.match(check("每周一闭馆"), /周一/);
+  assert.equal(check("周二闭馆 · 17:00 茶馆 · 周末营业 10:00-16:30"), "");
+  assert.match(check("最晚入场 16:45"), /入场/);
+  assert.equal(check("营业时间 17:00–01:00", "00:15"), "");
+  assert.match(check("营业时间 17:00–01:00", "00:35"), /超出/);
+});
+test("群聊试算采用下一站有效排队分钟，隐藏姓名、自由文本和过期报告", () => {
+  const t = team();
+  t.items = stops();
+  t.items[0].done = true;
+  connect(t, t.items, 8);
+  t.conditions = [
+    {
+      id: "s1",
+      title: "美术馆",
+      d: 0,
+      by: "小林",
+      state: "排队较长",
+      detail: "私人补充",
+      wait: 35,
+      until: now + 1000,
+    },
+  ];
+  assert.match(timingReply(t, "现在出发", now), /额外排队 35/);
+  assert.doesNotMatch(timingReply(t, "现在出发", now), /小林|私人补充/);
+  assert.doesNotMatch(timingReply(t, "现在出发", now + 2000), /额外排队/);
+});
+test("单条导入的本机原文凭据不跨会话，手动补写内容不视为原文", () => {
+  const store = readReceipts();
+  const id = store.remember("本机", {
+    credit:
+      "https://www.xiaohongshu.com/explore/aaaaaaaaaaaaaaaaaaaaaaaa?xsec_token=onlyHere",
+    source: "小红书",
+    title: "山城",
+    text: "广告合作\n56s 交通茶馆",
+  });
+  const places = [{ title: "交通茶馆" }, { title: "别的茶馆" }];
+  assert.throws(() => store.origin("其他设备", id, places), /过期/);
+  const origin = store.origin("本机", id, places);
+  assert.equal(origin.ad, true);
+  assert.deepEqual(origin.cues, [{ title: "交通茶馆", times: ["56 秒"] }]);
+  assert.doesNotMatch(JSON.stringify(origin), /onlyHere|xsec_token|广告合作/);
 });

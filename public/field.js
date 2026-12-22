@@ -181,6 +181,9 @@ export function delaySummary(t, d) {
     : "";
   return { count: late.length, latest, extra, summary };
 }
+export const reportText = (r) =>
+  r.state +
+  (r.state === "排队较长" && r.wait ? " · 约 " + r.wait + " 分钟" : "");
 export function onDay(t, d, now = Date.now()) {
   const local = tripClock(t, now),
     today = d === local.index;
@@ -227,6 +230,9 @@ export function onDay(t, d, now = Date.now()) {
     open,
     group,
     reports,
+    queueReport: reports.find(
+      (r) => r.id === next?.id && r.state === "排队较长" && r.wait,
+    ),
     spent,
   };
 }

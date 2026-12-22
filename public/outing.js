@@ -4,7 +4,7 @@ import { coords } from "./map.js";
 import { dueList, meetFor, bookingWarnings } from "./field.js";
 import { routeCity } from "./nights.js";
 
-export function lockedStop(t, s) {
+export function lockedStop(t, s, manual = false) {
   if (!s || s.done) return "这站已打卡或移除";
   const m = meetFor(t, s.d);
   if (m.confirmed && m.stop?.id === s.id)
@@ -12,8 +12,24 @@ export function lockedStop(t, s) {
   if (dueList(t, s.d).some((x) => !x.done && x.stop === s.id))
     return "这站已关联预约，请先与队长确认改签";
   if (s.bag || s.category === "住宿") return "涉及行李或住宿，请队长先确认交接";
-  if (!routeCity(t, s.d)) return "换城日请先确认两地接驳，再手工提出方案";
+  if (!manual && !routeCity(t, s.d))
+    return "换城日请先确认两地接驳，再手工提出方案";
   return "";
+}
+
+export function pendingIdeas(t) {
+  return (t.ideas || []).filter(
+    (v) =>
+      !v.status &&
+      t.items.some(
+        (s) =>
+          s.id === v.old.id &&
+          !s.done &&
+          s.time === v.old.time &&
+          s.title === v.old.title &&
+          s.d === v.old.d,
+      ),
+  );
 }
 
 // Only fields affecting the comparison. Votes and unrelated bills do not invalidate it.

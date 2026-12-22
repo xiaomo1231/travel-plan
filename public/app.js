@@ -1,3 +1,5 @@
+import { pendingIdeas, lockedStop } from "./outing.js";
+import { venueNotes, venueWarnings, sourceInfo } from "./review.js";
 import { slipBook } from "./slips.js";
 import { billKey, mine, period } from "./nights.js";
 import { priceStay } from "./stay.js";
@@ -93,6 +95,7 @@ async function request(action, data = {}, image = false) {
   return x;
 }
 function modal(title, body, action = "", submit = "保存") {
+  if (!$("output").querySelector(".undo")) $("output").textContent = "";
   dialog.innerHTML = `<form><div class="line"><h2>${title}</h2>${btn("close", "", "x")}</div>${body}${action ? `<button class="primary submit" name="submitAction" value="${action}">${submit}</button>` : ""}<p role="alert"></p></form>`;
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
@@ -121,6 +124,7 @@ function cache(x) {
     plans,
     drafts,
     guideInbox,
+    priceInbox,
     planning,
     guideBatch,
     jobStamp,
@@ -573,7 +577,36 @@ function team() {
 ${kit.departure(t)}${row(btn("gather", "查看集合进度", "users", "soft") + btn("roadPlans", "当天分组", "map", "link"))}
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 ${t.round && !t.round.closed ? btn("goPlans", "路线投票 · " + t.round.count + " 人已选", "layers", "wide") : ""}<h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
-${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${x.around?.summary ? `<div class="swapNote"><b>${esc(x.around.summary.label)}</b><small>${esc(new Date(x.around.at).toLocaleString("zh-CN"))} · 高德相邻路段估算，未含餐费。${Date.now() - x.around.at > 3600000 ? "采纳后需重查路线。" : ""}</small>${join(x.around.summary.after.segments, (l) => `<p>${esc(l.from)} → ${esc(l.to)}　${l.mode ? esc(l.mode) + " " + l.minutes + " 分钟" : "待查"}</p>`)}${join(x.around.summary.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}</div>` : ""}${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
+${join(t.ideas, ideaRow)}`;
+}
+function savedOptions(x) {
+  const votes = new Map((t.hearts || []).map((h) => [h.title, h.count]));
+  const venues = venueNotes(t)
+    .filter((v) => !t.items.some((s) => s.d === x.d && s.title === v.title))
+    .map((v) => ({
+      ...v,
+      votes: votes.get(v.title) || 0,
+      warning: venueWarnings(t, { ...x, title: v.title }, v)[0],
+    }))
+    .sort(
+      (a, b) => Number(!!a.warning) - Number(!!b.warning) || b.votes - a.votes,
+    );
+  if (!venues.length) return "";
+  return `<details class="guideSwap"><summary>从小队攻略里选 · ${venues.length} 处</summary>
+    ${venues.length > 5 ? field("filterSpot", "筛选地点", "", "search", 'placeholder="搜名称或关键词"') : ""}
+    <p role="status" hidden>没有匹配的地点，试试其他关键词。</p>
+    <div>${join(venues, (v) => `<button type="button" data-a="chooseVenue" data-id="${v.entries[0].i}-${v.entries[0].j}"><span><b>${esc(v.title)}</b><small>${esc([v.votes ? v.votes + " 人想去" : "", v.range, v.disagree ? "同名资料有差异" : ""].filter(Boolean).join(" · ") || v.entries[0].note || "仅有地点名称")}</small>${v.warning ? "<small class='warn'>" + esc(v.warning) + "</small>" : ""}</span>${icon("chevron-right")}</button>`)}</div>
+    <small>不含当天已安排地点。选中后请核对日期、分店和路程。</small></details>`;
+}
+function ideaRow(x) {
+  const mine = x.votes.includes(t.me);
+  return `<div class="entry swapRow"><small>${name(x.by)} · ${x.status || "待决定"} · ${x.votes.length} 人赞同</small>
+ <h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>第 ${x.alt.d + 1} 天 ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>
+ ${join(x.warnings || [], (w) => '<p class="warn">' + esc(w) + "</p>")}
+ ${join(x.sources || [], (s) => (sourceInfo(s.url) ? `<a target="_blank" rel="noreferrer" href="${esc(sourceInfo(s.url).url)}">同名线索 · ${esc(s.platform)} ${esc(s.times?.join("、") || "")}${s.ad ? " · 可能含推广" : ""}</a>` : ""))}
+ ${x.around?.summary ? `<div class="swapNote"><b>${esc(x.around.summary.label)}</b><small>${esc(new Date(x.around.at).toLocaleString("zh-CN"))} · 高德相邻路段估算，未含餐费。${Date.now() - x.around.at > 3600000 ? "采纳后需重查路线。" : ""}</small>${join(x.around.summary.after.segments, (l) => `<p>${esc(l.from)} → ${esc(l.to)}　${l.mode ? esc(l.mode) + " " + l.minutes + " 分钟" : "待查"}</p>`)}${join(x.around.summary.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}</div>` : !x.status ? "<small>换站后的交通和到达时间待核对。</small>" : ""}
+ ${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}
+ ${offline ? "" : row((x.status ? "" : btn("vote", mine ? "撤回赞同" : "赞同", "thumbs-up", mine ? "soft" : "", x.id)) + btn("comment", "评论", "message-square", "", x.id)) + cap(x.status ? "" : row(btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}</div>`;
 }
 function ledger() {
   return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${x.payer ? esc(t.members.find((m) => m.id === x.payer)?.name || "成员") + " 垫付 · " : ""}${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}${btn("slipBook", "本机票夹", "scan-line", "soft")}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
@@ -960,10 +993,14 @@ async function act(a, id) {
           ) +
           "<small>可先删去不方便分享的内容。行程图只包含上方文字和生成时间。</small>" +
           cap(
-            row(
-              btn("makeBrief", "创建群分享链接", "link") +
-                btn("revokeBrief", "撤销本日链接", "unlink"),
-            ),
+            choice(
+              "shareReports",
+              "群分享页显示一小时内的现场状态和排队分钟，隐藏姓名与备注",
+            ) +
+              row(
+                btn("makeBrief", "创建群分享链接", "link") +
+                  btn("revokeBrief", "撤销本日链接", "unlink"),
+              ),
           ),
       );
       return;
@@ -996,13 +1033,16 @@ async function act(a, id) {
       return;
     }
     case "makeBrief": {
+      const reports = !!dialog.querySelector("[name=shareReports]")?.checked;
       if (
         !confirm(
-          "持链接者在 24 小时内可看今天的地点、时间、集合点、交通、天气、行李建议与完成进度，旧链接失效。继续？",
+          "持链接者在 24 小时内可看所选日期的地点、时间、集合、交通、天气、行李建议与进度" +
+            (reports ? "，包括现场状态和排队时间" : "") +
+            "。旧链接将失效。继续？",
         )
       )
         return;
-      const r = await request("shareDay", { d });
+      const r = await request("shareDay", { d, reports });
       modal(
         "发到群里的只读行程",
         field(
@@ -1056,6 +1096,12 @@ async function act(a, id) {
       return;
     case "stop": {
       if (!x) return;
+      const blocked = lockedStop(t, x, true);
+      const risks = venueWarnings(
+        t,
+        x,
+        venueNotes(t).find((v) => v.title === x.title),
+      );
       if (!matchMedia("(max-width:850px)").matches && coords(x, t))
         focusStop(x.id);
       modal(
@@ -1070,14 +1116,18 @@ async function act(a, id) {
                 "soft",
                 x.id,
               ) +
-              (!x.done
+              (!x.done && !offline
                 ? btn("condition", "现场情况", "bell", "", x.id) +
-                  btn("idea", "提替代方案", "git-branch", "", x.id) +
+                  (blocked
+                    ? ""
+                    : btn("idea", "提替代方案", "git-branch", "", x.id)) +
                   (t.amap && !offline && x.d === d
                     ? btn("poiSearch", "找附近", "search", "link", x.id)
                     : "")
                 : ""),
           ) +
+          (!x.done && blocked ? `<small>${esc(blocked)}</small>` : "") +
+          join(risks, (w) => `<p class="warn">${esc(w)}</p>`) +
           extra.detail(t, x, d) +
           cap(
             row(
@@ -1798,7 +1848,40 @@ async function act(a, id) {
       );
       road.estimate();
       return;
+    case "roadIdeas": {
+      const current = pendingIdeas(t).filter((v) => v.old.d === d);
+      modal(
+        "第 " + (d + 1) + " 天 · 换站建议",
+        current.length ? join(current, ideaRow) : "这天没有待决定的建议。",
+      );
+      return;
+    }
+    case "chooseVenue": {
+      const [i, j] = id.split("-").map(Number);
+      const v = t.notes[i]?.spots[j],
+        form = dialog.querySelector("form");
+      if (!v || !form?.elements.why) throw Error("攻略有更新，请重开建议。");
+      const fields = form.elements;
+      if (
+        (fields.title.value ||
+          fields.note.value ||
+          fields.guide.value ||
+          +fields.cost.value) &&
+        !confirm("用攻略替换已填的地点、说明和估价？")
+      )
+        return;
+      fields.title.value = v.title;
+      fields.note.value = v.note || "";
+      fields.guide.value = "";
+      fields.cost.value = 0;
+      fields.exposure.value = "未标注";
+      dialog.querySelector(".guideSwap").open = false;
+      fields.title.focus();
+      return;
+    }
     case "idea":
+      if (offline) throw Error("请联网后提交换站建议");
+      if (lockedStop(t, x, true)) throw Error(lockedStop(t, x, true));
       modal(
         "提出替代方案",
         hidden(id) +
@@ -1810,6 +1893,7 @@ async function act(a, id) {
             "text",
             "required",
           ) +
+          savedOptions(x) +
           (t.ai && !x.done
             ? select("topic", "想找什么", [
                 "附近同类",
@@ -1828,11 +1912,35 @@ async function act(a, id) {
                 : "") +
               btn("alternatives", "请助手给出替代地点", "search", "soft", id)
             : "") +
-          stopForm({ ...x, title: "", note: "", guide: "", cost: 0 }) +
+          stopForm({
+            ...x,
+            title: "",
+            note: "",
+            guide: "",
+            cost: 0,
+            exposure: "未标注",
+          }) +
           choice("anon", "匿名展示"),
         "idea",
         "提交队长审核",
       );
+      {
+        const input = dialog.querySelector("[name=filterSpot]");
+        if (input)
+          input.oninput = () => {
+            const query = input.value.trim().toLowerCase();
+            let count = 0;
+            for (const b of dialog.querySelectorAll("[data-a=chooseVenue]")) {
+              const [i, j] = b.dataset.id.split("-").map(Number);
+              const v = t.notes[i]?.spots[j];
+              b.hidden = !(
+                v && (v.title + " " + v.note).toLowerCase().includes(query)
+              );
+              if (!b.hidden) count++;
+            }
+            dialog.querySelector(".guideSwap [role=status]").hidden = !!count;
+          };
+      }
       return;
     case "edit":
       modal(
@@ -1956,8 +2064,11 @@ async function act(a, id) {
     case "no":
       if (
         a === "yes" &&
-        t.ideas.find((x) => x.id === id)?.around &&
-        !confirm("确认替换这站？将保留原版，超过一小时的路程估算需重查。")
+        !confirm(
+          t.ideas.find((x) => x.id === id)?.around
+            ? "确认替换这站？将保留原版，超过一小时的路程估算需重查。"
+            : "确认替换这站？原版会保留，请重新核对前后交通和预约。",
+        )
       )
         return;
       await mutate("decide", { id, accept: a === "yes" });
@@ -2058,7 +2169,7 @@ async function mutate(a, p) {
       bench.select(2);
     }
     if (a === "idea") {
-      page = 2;
+      page = roadMode && page === 0 ? 0 : 2;
       showMap = false;
     }
     if (a === "adopt" || a === "restore" || a === "publishPlan") {
@@ -2088,6 +2199,10 @@ async function mutate(a, p) {
       return true;
     }
     const messages = {
+      idea: "已提交建议，队长确认前保留原安排",
+      condition: "已告知小队，现场报告保留 1 小时",
+      decide: p.accept ? "已换站，请核对新路程" : "已保留原安排",
+      sendListings: "链接已送交队长，尚未开启监控",
       startPlan: "已在后台规划，完成后会提醒你",
       sharePlan: "小队现在可以投票了",
       batchRead: "已开始读取，完成后会提醒你",

@@ -1,4 +1,6 @@
 import { tripCalendar } from "./calendar.js";
+import { pendingIdeas, lockedStop } from "./outing.js";
+import { venueNotes, venueWarnings } from "./review.js";
 import { wander } from "./wander.js";
 import { forecastFor, timely, weatherWindows } from "./weather.js";
 import { stayStrip } from "./stay-ui.js";
@@ -9,6 +11,7 @@ import { coords } from "./map.js";
 import { bagResult } from "./bags.js";
 import {
   onDay,
+  reportText,
   tripClock,
   dueList,
   meetFor,
@@ -112,6 +115,11 @@ export function onRoad({
   function panel(t, d) {
     const x = onDay(t, d),
       { next, route, inbound, ride, status, meet, local, today, group } = x;
+    const proposals = pendingIdeas(t).filter((v) => v.old.d === d);
+    const report =
+      x.queueReport || x.reports.find((r) => r.id === next?.id) || x.reports[0];
+    const venue = next && venueNotes(t).find((v) => v.title === next.title);
+    const caution = next && venueWarnings(t, next, venue)[0];
     const date = day(t, d),
       total = route.items.length,
       done = route.items.filter((s) => s.done).length;
@@ -169,7 +177,9 @@ export function onRoad({
     ${stayStrip(t, d, btn)}
     ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚出发会影响哪几站" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}${shift && !get().offline ? btn("catchUp", "补登进度", "list-checks", "link") : ""}</div>` : ""}
     ${wet?.length ? btn("roadWeather", wet[0].time + " " + wet[0].title + " · 时段降水概率最高 " + wet[0].peak + "%", "cloud-rain", "fieldAlert") : ""}
-    ${x.reports.length ? btn("changePlan", x.reports[0].title + " · " + x.reports[0].state, "bell", "fieldAlert", x.reports[0].id) : ""}
+    ${report ? btn(report.wait && report.id === next?.id ? "scheduleTry" : "changePlan", report.title + " · " + reportText(report) + (report.wait && report.id === next?.id ? "，试算延误" : ""), "bell", "fieldAlert", report.id) : ""}
+    ${caution ? btn("stop", caution, "clock", "fieldAlert", next.id) : ""}
+    ${proposals.length ? line("roadIdeas", "git-branch", "换站建议 · " + proposals.length, proposals[0].old.title + " → " + proposals[0].alt.title, t.captain ? "待决定" : "查看") : ""}
     ${delay.count ? btn("gather", delay.summary, "users", "fieldAlert", d) : ""}
     ${join(prep, ({ r, v }) => btn("booking", "明天的" + r.kind + " · 今晚 " + clock(v.leave ?? v.due).slice(-5) + (v.leave != null ? " 前出发" : " 前到场"), "moon", "fieldAlert", r.id))}
     ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
@@ -394,7 +404,7 @@ export function onRoad({
     const rain = forecastFor(t, day(t, d))?.forecast?.find(
       (f) => f.date === day(t, d),
     )?.rain;
-    const active = reports.map((x) => x.title + " · " + x.state);
+    const active = reports.map((x) => x.title + " · " + reportText(x));
     const rainPlan = weatherWindows(t, d);
     const change = new Set(
       rainPlan.affected
@@ -473,6 +483,7 @@ export function onRoad({
   function options(t, d, id) {
     const { next, route } = onDay(t, d);
     const current = route.items.find((x) => x.id === id) || next;
+    const restriction = current && lockedStop(t, current, true);
     modal(
       "临时改安排",
       (current
@@ -486,10 +497,21 @@ export function onRoad({
                 current.id,
               )
             : "") +
-          row(
-            btn("condition", "报告现场", "bell", "soft", current.id) +
-              btn("idea", "建议换一站", "git-branch", "soft", current.id),
-          )
+          (get().offline
+            ? "<small>联网后可报告现场或提议换站。</small>"
+            : row(
+                btn("condition", "报告现场", "bell", "soft", current.id) +
+                  (restriction
+                    ? ""
+                    : btn(
+                        "idea",
+                        "建议换一站",
+                        "git-branch",
+                        "soft",
+                        current.id,
+                      )),
+              ) +
+              (restriction ? "<small>" + esc(restriction) + "</small>" : ""))
         : "") +
         kit.reports(t, d) +
         (next && t.ai
@@ -703,7 +725,7 @@ export function onRoad({
           "关联私聊",
           `<p>只有你能通过已关联的 QQ 或微信私聊为自己报到、查分组住宿和行李。报到状态对小队可见。</p>
         ${join(box.links, (x) => `<div class="line"><b>${esc(x.kind)}</b>${btn("chatDisconnect", "断开关联", "", "link", x.id)}</div>`)}
-        ${box.links.length ? "<p>/trip 出发　 /trip 迟到 11:40　 /trip 到了<br>/trip 我的报到　 /trip 我的行李　 /trip 我的住宿 2</p>" : ""}
+        ${box.links.length ? "<p>/trip 出发　 /trip 迟到 11:40　 /trip 到了<br>/trip 我的报到　 /trip 我的行李　 /trip 我的住宿 2<br>/trip 今日站点　 /trip 换站<br>/trip 报告现场 2 排队 35<br>/trip 匿名换站 2 交通茶馆 避雨<br>请核对机器人回复的站名再确认。</p>" : ""}
         ${box.enabled ? "<p>先请队长在「聊天连接」绑定你的私聊。再向机器人发 /trip 认领，将回复中的私聊码填在这里。只输入自己收到的码。</p>" + field("pin", "私聊码 · 5 分钟有效", "", "text", "required maxlength=12 autocomplete=off") : "请部署者先启用聊天网关。"}`,
           box.enabled ? "chatConnect" : "",
           "确认关联",

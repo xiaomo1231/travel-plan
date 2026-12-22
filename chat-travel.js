@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { tripAction } from "./trip-actions.js";
+import { pendingIdeas, lockedStop } from "./public/outing.js";
+import { dayList } from "./public/legs.js";
+import { tripAction, makeIdea, routeStamp } from "./trip-actions.js";
 import {
   meetFor,
   tripClock,
@@ -150,12 +152,168 @@ export function memberChats(db, save) {
       )
     );
   }
+  function fieldRequest(t, link, person, q) {
+    const voteRequest = q.match(/^(赞同换站|撤回赞同)\s*(\d+)$/);
+    if (voteRequest) {
+      const idea = pendingIdeas(t)[Number(voteRequest[2]) - 1];
+      if (!idea) return "请发 /trip 换站 查看待决定的建议编号。";
+      const remove = voteRequest[1] === "撤回赞同";
+      if (idea.votes.includes(person) !== remove)
+        return remove ? "还没赞同这项建议。" : "已经赞同这项建议。";
+      return confirmable(
+        link,
+        person,
+        remove ? "撤回赞同" : "赞同换站",
+        {
+          idea: idea.id,
+          remove,
+          id: idea.old.id,
+          key: routeStamp(t, idea.old),
+        },
+        voteRequest[1] +
+          " · 第 " +
+          (idea.old.d + 1) +
+          " 天 " +
+          idea.old.time +
+          " " +
+          idea.old.title +
+          " → " +
+          idea.alt.title +
+          "\n网页可见赞同者，仍需队长决定。",
+      );
+    }
+    if (/^(赞同换站|撤回赞同)/.test(q))
+      return "请发 /trip 换站 查看编号，例如 /trip 赞同换站 1";
+    const local = tripClock(t);
+    if (!local.active) return "今天不在旅行日期内，改其他日期请用旅行网页。";
+    const report = q.match(
+      /^报告现场\s+(\d+)\s+(排队(?:较长)?|人流正常|临时关闭|下雨|路段受阻|已恢复)(?:\s+(\d{1,3})(?:分(?:钟)?)?)?$/,
+    );
+    const swap = q.match(
+      /^(匿名换站|建议换站)\s+(\d+)\s+("[^"\n]{1,90}"|\S{1,90})\s+(.{1,90})$/,
+    );
+    const s = dayList(t, local.index)[Number(report?.[1] || swap?.[2]) - 1];
+    if (!s || s.done)
+      return "请先发 /trip 今日站点 核对编号。示例\n/trip 报告现场 2 排队 35\n/trip 建议换站 2 交通茶馆 下雨想找室内";
+    const base = { id: s.id, key: routeStamp(t, s), date: local.date };
+    if (report) {
+      const state = report[2] === "排队" ? "排队较长" : report[2],
+        wait = Number(report[3]);
+      if (report[3] && (state !== "排队较长" || wait < 1 || wait > 240))
+        return "只有排队可带分钟数，范围 1 到 240 分钟。";
+      return confirmable(
+        link,
+        person,
+        "现场",
+        {
+          ...base,
+          state,
+          wait: wait || undefined,
+          last: t.conditions?.find((x) => x.id === s.id)?.at,
+        },
+        s.time +
+          " " +
+          s.title +
+          " · " +
+          state +
+          (wait ? "约 " + wait + " 分钟" : "") +
+          "\n实名向小队更新，保留 1 小时，不改行程。",
+      );
+    }
+    const title = swap[3].replace(/^"|"$/g, "").trim(),
+      why = swap[4].trim();
+    if (!title || !why || /https?:\/\//i.test(title + why))
+      return "请直接填地点和原因，不要附链接。";
+    const anon = swap[1] === "匿名换站";
+    const alt = {
+      d: s.d,
+      time: s.time,
+      title,
+      stay: s.stay,
+      note: "",
+      guide: "",
+      cost: 0,
+      exposure: "未标注",
+    };
+    const idea = makeIdea(
+      t,
+      anon ? "" : person,
+      randomBytes(16).toString("hex"),
+      s,
+      alt,
+      why,
+    );
+    return confirmable(
+      link,
+      person,
+      "换站",
+      { ...base, alt, anon, why },
+      [
+        s.time + " " + s.title + " → " + title,
+        why,
+        ...idea.warnings,
+        "建议和原因" +
+          (anon ? "匿名" : "实名") +
+          "展示给全队。路程和费用待查，队长同意前仍走原路线。",
+      ].join("\n"),
+    );
+  }
+  function commitField(t, person, v) {
+    const p = v.details,
+      s = t.items.find((x) => x.id === p.id);
+    if (
+      !s ||
+      s.done ||
+      (p.date && tripClock(t).date !== p.date) ||
+      routeStamp(t, s) !== p.key
+    )
+      return "日期、行程或进度已变化，请重新核对。";
+    if (p.idea) {
+      const x = pendingIdeas(t).find((x) => x.id === p.idea);
+      if (
+        !x ||
+        (x.stamp && x.stamp !== p.key) ||
+        lockedStop(t, s, !x.around) ||
+        x.votes.includes(person) !== p.remove
+      )
+        return "建议或赞同状态已变化，请重新核对。";
+      x.votes = p.remove
+        ? x.votes.filter((id) => id !== person)
+        : [...x.votes, person];
+      save(t);
+      return p.remove ? "已撤回赞同。" : "已赞同，等待队长决定。";
+    }
+    if (p.state) {
+      if (t.conditions?.find((x) => x.id === s.id)?.at !== p.last)
+        return "已有更新的现场报告，请先核对。";
+      tripAction(t, person, "condition", p, {
+        check: (ok, message) => {
+          if (!ok) throw Error(message);
+        },
+      });
+      save(t);
+      return "已告知小队。发 /trip 现在出发 试算剩余安排。";
+    }
+    const idea = makeIdea(
+      t,
+      p.anon ? "" : person,
+      randomBytes(16).toString("hex"),
+      s,
+      p.alt,
+      p.why,
+    );
+    (t.ideas ??= []).unshift(idea);
+    save(t);
+    return "已提交队长，主线未变。发 /trip 换站 查看进度。";
+  }
   function decide(t, link, person, q) {
     if (q === "取消操作") {
       pending.delete(link.id);
       return "当前私聊没有待确认的操作了。";
     }
-    const ack = q.match(/^确认(投票|撤票|垫付)\s+([a-f0-9]{6})$/i);
+    const ack = q.match(
+      /^确认(投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
+    );
     if (q.startsWith("确认")) {
       const v = pending.get(link.id);
       if (
@@ -169,6 +327,7 @@ export function memberChats(db, save) {
       )
         return "确认码不匹配、已使用或已过期，请重新发起。";
       pending.delete(link.id);
+      if (v.details.key) return commitField(t, person, v);
       if (v.type === "垫付") {
         if (v.details.currency !== t.currency)
           return "结算币种变了，请重新提交。";
@@ -201,6 +360,8 @@ export function memberChats(db, save) {
             (v.details.pick + 1) +
             "，可以发 /trip 我的投票 核对。";
     }
+    if (/^(报告现场|建议换站|匿名换站|赞同换站|撤回赞同)/.test(q))
+      return fieldRequest(t, link, person, q);
     if (q === "我的账单" || q === "我该转给谁") return ledger(t, person);
     if (q.startsWith("我垫付")) {
       const match = q.match(/^我垫付\s+(\d{1,7}(?:\.\d{1,2})?)\s+(.{1,80})$/);
@@ -282,7 +443,7 @@ export function memberChats(db, save) {
   }
   function incoming(t, link, q) {
     const decision =
-      /^(?:我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|确认(?:投票|撤票|垫付)(?:\s.*)?)$/.test(
+      /^(?:我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
         q,
       );
 
@@ -324,7 +485,15 @@ export function memberChats(db, save) {
     }
     if (!person || !t.members.some((m) => m.id === person))
       return "请先发送 /trip 认领，并在本人旅行页确认。";
-    if (decision) return decide(t, link, person, q);
+    if (decision) {
+      try {
+        return decide(t, link, person, q);
+      } catch (e) {
+        return /^(这站|这是|涉及|已有相同|请填写不同)/.test(e.message)
+          ? e.message
+          : "提交未完成，请在旅行网页核对。";
+      }
+    }
     const local = tripClock(t),
       d = local.active ? local.index : 0;
     if (/住宿|我的出发|我的预约/.test(q)) {
