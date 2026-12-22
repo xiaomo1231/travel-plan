@@ -1,4 +1,10 @@
-import { weatherSummary, weatherWindows } from "./public/weather.js";
+import { scheduled, period, nightSheet, changeover } from "./public/nights.js";
+import {
+  forecastFor,
+  timely,
+  weatherSummary,
+  weatherWindows,
+} from "./public/weather.js";
 import { activeStay } from "./public/stay.js";
 import { quoteState, movement, lodgingInputs } from "./public/quotes.js";
 import {
@@ -95,6 +101,25 @@ function collect(t, now, job, batch) {
       send,
       expires: now + duration,
     });
+  if (t.lodging?.some((x) => x.block)) {
+    const gaps = nightSheet(t).filter(
+      (x) => x.date >= here.date && x.covered < t.size,
+    );
+    if (gaps.length)
+      put(
+        "rooms",
+        "private",
+        gaps.length + " 晚住宿还没排满",
+        gaps[0].date +
+          " 还差 " +
+          (t.size - gaps[0].covered) +
+          " 人，请核对分组。",
+        "showHousing",
+        "",
+        24 * hour,
+        JSON.stringify(gaps.map((x) => [x.date, x.covered])),
+      );
+  }
   const completed = batch.filter((x) => ["ready", "failed"].includes(x.state));
   if (completed.length)
     put(
@@ -276,6 +301,28 @@ function collect(t, now, job, batch) {
         String(w.change.at),
       );
     }
+    if (
+      w.lead &&
+      !w.lead.seen &&
+      !w.notice &&
+      w.checked + w.hours * hour > now
+    ) {
+      put(
+        "lead:" + w.id,
+        "private",
+        label + " · 页面金额在目标以内",
+        w.lead.label +
+          " · " +
+          w.currency +
+          " " +
+          w.lead.price +
+          "，请复核适用日期、规格与限制。暂不计入实价。",
+        "watches",
+        w.id,
+        w.checked + w.hours * hour - now,
+        String(w.lead.at),
+      );
+    }
     if (w.notice) {
       put(
         "review:" + w.id,
@@ -302,7 +349,13 @@ function collect(t, now, job, batch) {
       );
     }
   }
-  if (t.weather?.error && here.date <= t.end)
+  if (
+    (t.weather?.error ||
+      t.skies?.some(
+        (x) => x.report.error && x.dates.some((s) => s >= here.date),
+      )) &&
+    here.date <= t.end
+  )
     put(
       "forecast-error",
       "private",
@@ -310,8 +363,11 @@ function collect(t, now, job, batch) {
       "正在保留上一次预报，稍后自动重试。",
       "watch",
     );
-  if (t.weather && !t.weather.error && now - t.weather.date < 3 * hour) {
-    for (const f of t.weather.forecast) {
+  for (const sky of [t.weather, ...(t.skies || []).map((x) => x.report)].filter(
+    Boolean,
+  )) {
+    for (const f of sky.forecast || []) {
+      if (forecastFor(t, f.date) !== sky || !timely(t, now, f.date)) continue;
       if (
         f.date < here.date ||
         f.date < t.start ||
@@ -339,7 +395,7 @@ function collect(t, now, job, batch) {
         "weather:" + f.date,
         "weather",
         text,
-        t.weather.place +
+        sky.place +
           " · " +
           (byTime ||
             (options
@@ -348,8 +404,10 @@ function collect(t, now, job, batch) {
         "forecastDay",
         String(d),
         12 * hour,
-        [rain, hot, t.weather.city].join("-"),
-        text +
+        [rain, hot, sky.city].join("-"),
+        sky.place +
+          " · " +
+          text +
           (wet.length
             ? "，有 " + wet.length + " 站可能受影响。"
             : "，请留意当天安排。"),
@@ -462,6 +520,40 @@ function collect(t, now, job, batch) {
     }
   }
   if (d >= 0 && d < days(t)) {
+    const homes = scheduled(t, d).filter((x) => x.block);
+    const leave = homes.filter((x) => period(t, x).end === d);
+    const checkin = homes.filter((x) => period(t, x).start === d);
+    if (leave.length && here.min < 14 * 60) {
+      const times = leave
+        .map((x) => x.block.outAt)
+        .filter(Boolean)
+        .sort();
+      put(
+        "checkout:" + d,
+        "journey",
+        "今天退房" + (times.length ? " · 最早截止 " + times[0] : ""),
+        changeover(t, d) || "取齐证件、充电器和寄存的行李。",
+        "showHousing",
+        "",
+        14 * hour,
+        JSON.stringify(times),
+        "今天有退房安排" +
+          (times.length ? "，最早需在 " + times[0] + " 前退房" : "") +
+          "。请检查行李和证件。",
+      );
+    }
+    if (checkin.length && here.min >= 11 * 60)
+      put(
+        "checkin:" + d,
+        "journey",
+        "今天有 " + checkin.length + " 处入住安排",
+        "请核对分组、办理时间和寄存条件。",
+        "showHousing",
+        "",
+        12 * hour,
+        String(checkin.length),
+        "今天有入住安排，请在旅行页确认分组和导航。",
+      );
     const delay = delaySummary(t, d);
     if (
       delay.count &&
@@ -683,6 +775,13 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           "SELECT l.id,l.kind,l.label,topics,subscribed,slips,lastIn,lastOut,lastFail FROM links l LEFT JOIN prefs p ON p.link=l.id WHERE l.code=?",
           t.code,
         );
+        for (const link of result.links)
+          link.queue = all(
+            "SELECT q.seq,q.status,n.send FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND n.live=1 AND n.expires>? AND q.status!='sent' ORDER BY q.seq DESC LIMIT 30",
+            link.id,
+            t.code,
+            Date.now(),
+          );
         result.pulses = Object.fromEntries(pulses);
       }
     }
@@ -718,8 +817,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       topics,
       +!!p.slips,
     );
-    if (prior !== topics)
-      run("DELETE FROM pushq WHERE link=? AND status='ready'", link.id);
+    if (prior !== topics) run("DELETE FROM pushq WHERE link=?", link.id);
     if (!topics || prior !== topics)
       run("UPDATE prefs SET subscribed=0 WHERE link=?", link.id);
   }
@@ -760,6 +858,28 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           .join("\n") || "暂无可分享的提醒。"
       );
     }
+  }
+  function retry(t, p) {
+    const item = get(
+      "SELECT n.topic,n.send,l.kind,p.topics,p.subscribed FROM notices n JOIN pushq q ON n.seq=q.seq JOIN links l ON l.id=q.link JOIN prefs p ON p.link=l.id WHERE l.code=? AND n.code=? AND l.id=? AND q.seq=? AND q.status IN ('failed','unknown') AND n.live=1 AND n.expires>?",
+      t.code,
+      t.code,
+      p.id,
+      +p.seq,
+      Date.now(),
+    );
+    if (
+      !item?.subscribed ||
+      !item.topics.split(",").includes(item.topic) ||
+      !item.send ||
+      p.content !== item.send
+    )
+      throw Error("提醒已变更或失效，请刷新后再试");
+    run(
+      "UPDATE pushq SET status='ready',claim=NULL,claimed=NULL WHERE link=? AND seq=?",
+      p.id,
+      +p.seq,
+    );
   }
   function relay(p) {
     if (!["qqbot", "openclaw-weixin"].includes(p.channel))
@@ -823,7 +943,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0",
+      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
     )) {
       try {
         sync(read(code));
@@ -847,5 +967,5 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       Date.now() - 120000,
     );
   }
-  return { sync, inbox, mark, update, unlink, incoming, relay, tick };
+  return { sync, inbox, mark, update, unlink, incoming, relay, tick, retry };
 }

@@ -1,3 +1,4 @@
+import { groupBase, scheduled } from "./nights.js";
 import { quoteState } from "./quotes.js";
 import { day } from "./core.js";
 import { plan, dayList, mins, clock, leg, straight, legKey } from "./legs.js";
@@ -8,11 +9,10 @@ export function baggage(t, p) {
     second = all[1],
     last = all.at(-1);
   if (!second) throw Error("请先排好集合点和下一站");
-  const base = t.lodging?.find(
-    (x) => x.base && x.id === t.stayId && "stay-" + x.id === p.hotel,
-  );
-  if (String(p.hotel).startsWith("stay-") && (!base || first.d !== 0))
-    throw Error("计划住处已变动或首日已过，请重新选择位置");
+  const house = groupBase(t, first.d),
+    base = house && p.hotel === "stay-" + house.id ? house : null;
+  if (String(p.hotel).startsWith("stay-") && !base)
+    throw Error("计划住处或入住名单已变动，请重新选择");
   const watch = t.watches?.find(
       (w) => w.id === (base?.watch || p.hotel) && w.hotel,
     ),
@@ -390,7 +390,7 @@ export function bagResult(t, x) {
   const saved = t.bagAdvice?.[x.d];
   const demo =
     (!saved || saved.first !== x.id) &&
-    !t.stayId &&
+    !scheduled(t, x.d).length &&
     t.demo &&
     x.note === "全员集合，确认行李寄存" &&
     x.title.includes("重庆北站北广场");

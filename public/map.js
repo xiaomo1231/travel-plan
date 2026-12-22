@@ -1,3 +1,4 @@
+import { scheduled, routeCity } from "./nights.js";
 const points = {
   重庆北站北广场: [29.61484, 106.54744],
   重庆北站: [29.611, 106.546],
@@ -24,7 +25,7 @@ const points = {
 };
 export const coords = (x, t) =>
   x.loc ||
-  (t.city.includes("重庆") && Object.hasOwn(points, x.title)
+  (routeCity(t, x.d)?.includes("重庆") && Object.hasOwn(points, x.title)
     ? points[x.title]
     : null);
 let map,
@@ -146,21 +147,24 @@ export async function draw(
   onPlace,
   online = false,
   legs = [],
+  currentDay = list[0]?.d ?? 0,
 ) {
   closeMap();
   const locations = list
     .map((x, i) => ({ x, i, pos: coords(x, t) }))
     .filter((m) => m.pos);
-  const home = t.stayId && t.lodging?.find((x) => x.id === t.stayId)?.base;
-  if (home)
-    locations.push({
-      x: {
-        id: "stayBase",
-        title: "计划住处 · " + home.name + (home.nearby ? "附近" : ""),
-      },
-      i: -1,
-      pos: home.loc,
-    });
+  for (const row of scheduled(t, currentDay)) {
+    const home = row.base;
+    if (home)
+      locations.push({
+        x: {
+          id: "stayBase:" + row.id,
+          title: "计划住处 · " + home.name + (home.nearby ? "附近" : ""),
+        },
+        i: -1,
+        pos: home.loc,
+      });
+  }
   const local =
     !online &&
     t.city.includes("重庆") &&

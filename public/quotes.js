@@ -101,8 +101,8 @@ export function lodgingInputs(t, now = Date.now()) {
     if (reason) return { ...row, stale: reason };
     if (
       !w.hotel ||
-      w.date !== t.start ||
-      w.end !== t.end ||
+      w.date !== (row.range?.from || t.start) ||
+      w.end !== (row.range?.until || t.end) ||
       w.date === w.end ||
       q.name !== row.product ||
       t.currency !== (w.currency || t.currency)

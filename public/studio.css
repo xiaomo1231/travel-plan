@@ -659,3 +659,150 @@ dialog:has(.routeSheet) {
   outline: 3px solid #21292a;
   outline-offset: 2px;
 }
+.nightPlan {
+  margin: 20px 0 12px;
+  padding: 16px 0 12px;
+  border-block: 2px solid #296052;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.nightPlan .stayHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.nightPlan strong {
+  color: #24594d;
+  font-size: 14px;
+}
+.nightPlan p {
+  margin: 5px 0;
+}
+.nightRow {
+  display: grid;
+  grid-template-columns: 4.25rem minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+  padding: 7px 0;
+  margin-top: 9px;
+}
+.nightRow time {
+  font-weight: 700;
+  padding-top: 14px;
+  font-size: 15px;
+}
+.nightRow small {
+  display: block;
+}
+.nightRow .link {
+  font-size: 16px;
+  text-align: left;
+  justify-content: flex-start;
+  padding: 6px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-height: 40px;
+}
+.nightParty {
+  margin: 12px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.nightParty :is(input[type="checkbox"], input[type="radio"]),
+.nightConfirm input {
+  width: 18px;
+  height: 18px;
+  margin: 0 9px 0 0;
+  accent-color: #23604e;
+}
+.nightParty label:has(input[type="radio"], input[type="checkbox"]),
+label.nightConfirm {
+  display: inline-flex;
+  margin: 0 14px 0 0;
+  min-height: 44px;
+  align-items: center;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.nightParty:has(input[value="on"]:checked) > div {
+  display: none;
+}
+.nightParty > div {
+  border-top: 1px solid var(--line);
+}
+.stayStrip .link {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dayShare {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 14px 4px 60px;
+  overflow-wrap: anywhere;
+}
+.dayShare h1 {
+  font-size: clamp(25px, 5vw, 39px);
+  line-height: 1.25;
+  margin: 10px 0;
+}
+.quickQuestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 18px 0 10px;
+}
+.dayShare button {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 14px;
+  border-radius: 12px;
+  background: #fffaf0;
+  color: #19483d;
+  border: 1px solid #d7ded2;
+}
+.quickQuestions button[aria-pressed="true"] {
+  background: #225846;
+  color: white;
+  border-color: transparent;
+}
+.shareAnswer {
+  padding: 18px;
+  border-radius: 14px;
+  background: #ecf3eb;
+  color: #173d33;
+  margin-bottom: 24px;
+}
+.shareAnswer strong {
+  font-size: 21px;
+  display: block;
+  line-height: 1.5;
+}
+.shareAnswer a {
+  color: #215948;
+  text-underline-offset: 4px;
+  padding-block: 8px;
+  display: inline-block;
+}
+.shareAnswer button {
+  display: block;
+  margin-top: 14px;
+}
+.shareStop {
+  display: grid;
+  grid-template-columns: 4rem minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.shareStop p {
+  color: #466259;
+  margin: 6px 0 0;
+  font-size: 14px;
+}
+.shareStop.next {
+  color: #ab3a1c;
+}
+.shareStop time {
+  font-variant-numeric: tabular-nums;
+}

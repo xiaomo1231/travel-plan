@@ -123,6 +123,7 @@ export function audit(t, items) {
         );
     const stay = activeStay(trip, d);
     const hotel = stay?.edges || [];
+    unknown += stay?.unmapped || 0;
     if (stay) warnings.push(...stay.warnings.map((s) => "住处 · " + s));
     for (const e of hotel) {
       if (!e.mode) unknown++;
@@ -134,7 +135,9 @@ export function audit(t, items) {
       d,
       hotel: hotel.map(stayLine),
       minutes: stay?.combined ?? v.minutes,
-      unknown: [...routes, ...hotel].filter((x) => !x.mode).length,
+      unknown:
+        [...routes, ...hotel].filter((x) => !x.mode).length +
+        (stay?.unmapped || 0),
       warnings: [...new Set(warnings)],
       routes,
     });

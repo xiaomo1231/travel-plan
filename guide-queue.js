@@ -167,17 +167,31 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
           try {
             if (halted.has(row.source))
               throw Error("该平台前一条要求验证，本条已跳过");
-            const v = await browse(
-              code,
-              {
-                kind: "guide",
-                link: url,
-                ...(row.audio
-                  ? { audio: true, spread: true, start: 0, seconds: 15 }
-                  : {}),
-              },
-              true,
-            );
+            const retrieve = () =>
+              browse(
+                code,
+                {
+                  kind: "guide",
+                  link: url,
+                  ...(row.audio
+                    ? { audio: true, spread: true, start: 0, seconds: 15 }
+                    : {}),
+                },
+                true,
+              );
+            if (!get(code, row.id)) continue;
+            let v = await retrieve();
+            for (let attempt = 0; v.busy && attempt < 4; attempt++) {
+              if (!get(code, row.id)) break;
+              row.stage = "等待专用浏览器 · 第 " + (attempt + 1) + " 次";
+              write(code, row);
+              await new Promise((resolve) =>
+                setTimeout(resolve, 5000 * (attempt + 1)),
+              );
+              if (!get(code, row.id)) break;
+              v = await retrieve();
+            }
+            delete row.stage;
             if (!get(code, row.id)) continue;
             if (v.busy) throw Error("专用浏览器忙，请关闭登录或查价窗口后重读");
             if (v.loginRequired) {
@@ -289,6 +303,7 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
             row.ad = /广告|带货|团购|推广|合作|返佣|优惠券/.test(body);
             row.state = "ready";
           } catch (e) {
+            delete row.stage;
             row.state = "failed";
             row.reason = /登录|验证|窗口|页面|平台|专用浏览器|取得可用/.test(
               e.message,

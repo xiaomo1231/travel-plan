@@ -14,7 +14,7 @@ export async function readDocument(kind) {
     .split(/_哔哩哔哩| - 抖音| - 小红书/)[0]
     .slice(0, 140);
   if (
-    /验证码中间页|whaleguard|blockId:|请完成安全验证|访问过于频繁|请拖动滑块|安全校验|异常访问|您当前的网络存在异常|请按住滑块|验证码登录|扫码登录后|登录后查看全文|验证后继续|人机验证|登录后继续访问/i.test(
+    /请先登录后查看|请完成下方验证|请通过验证后继续|安全验证中|点击完成验证|扫码登录后继续|验证码中间页|whaleguard|blockId:|请完成安全验证|访问过于频繁|请拖动滑块|安全校验|异常访问|您当前的网络存在异常|请按住滑块|验证码登录|扫码登录后|登录后查看全文|验证后继续|人机验证|登录后继续访问/i.test(
       body.slice(0, 4000) + title,
     )
   )
@@ -25,6 +25,66 @@ export async function readDocument(kind) {
     )
   )
     return { reason: "平台暂时无法展示作品，或直播已结束" };
+  // Mobile OTA lists render their booking button and price as siblings.
+  // Only accept one live price inside a single identifiable flight.
+  if (
+    kind === "price" &&
+    /(?:^|\.)(?:meituan|ctrip)\.com$/.test(location.hostname) &&
+    /flight|airticket|jipiao/i.test(location.hostname + location.pathname) &&
+    location.hostname !== "flights.ctrip.com"
+  ) {
+    const cards = [],
+      seen = new Set();
+    const nodes = document.querySelectorAll(
+      '[class*="flight-item" i],[class*="flightItem" i],[class*="flight-card" i],[class*="flightCard" i],[data-testid*="flight" i],.flight-box',
+    );
+    for (const row of nodes) {
+      const s = row.innerText?.replace(/\s+/g, " ").trim();
+      if (
+        !s ||
+        s.length > 520 ||
+        !row.getClientRects().length ||
+        /售罄|停售|暂不可|取消航班|已取消|售完|票已购|订单|乘机人|联系方式|1[3-9]\d{9}/.test(
+          s,
+        )
+      )
+        continue;
+      const flights = new Set(
+        (s.match(/\b[A-Z\d]{2}\s?\d{3,4}[A-Z]?\b/g) || [])
+          .filter((x) => /[A-Z]/.test(x))
+          .map((x) => x.replace(/\s/g, "")),
+      );
+      if (flights.size !== 1 || (s.match(/\d{1,2}:\d\d/g) || []).length < 2)
+        continue;
+      const fares = new Set();
+      for (const node of row.querySelectorAll(
+        '[class*="price" i],[class*="fare" i],[data-testid*="price" i]',
+      )) {
+        if (
+          !node.getClientRects().length ||
+          node.closest(
+            'del,s,strike,[class*="origin" i],[class*="discount" i],[class*="oldPrice" i]',
+          ) ||
+          getComputedStyle(node).textDecorationLine.includes("line-through")
+        )
+          continue;
+        const m = node.innerText
+          ?.replace(/\s+/g, "")
+          .match(/^([¥￥]\d[\d,]*(?:\.\d{1,2})?)(?:起|\/人)?$/);
+        if (m) fares.add(m[1]);
+      }
+      if (fares.size !== 1 || seen.has(s)) continue;
+      seen.add(s);
+      cards.push({
+        airfare: true,
+        name: [...flights][0],
+        amount: [...fares][0],
+        detail: s.slice(0, 300),
+      });
+      if (cards.length === 60) break;
+    }
+    if (nodes.length) return { title, cards, body: "" };
+  }
   if (
     kind === "price" &&
     location.hostname === "flights.ctrip.com" &&
@@ -142,8 +202,8 @@ export async function readDocument(kind) {
   // cards or use a search-list "from" amount as a stay total.
   if (
     kind === "price" &&
-    /(^|\.)meituan\.com$/.test(location.hostname) &&
-    /hotel|jiudian/i.test(location.pathname)
+    /(^|\.)(meituan|ctrip)\.com$/.test(location.hostname) &&
+    /hotel|jiudian/i.test(location.hostname + location.pathname)
   ) {
     const hotel = text(
       'h1,[class*="hotel-name" i],[class*="hotelName" i]',
@@ -210,9 +270,27 @@ export async function readDocument(kind) {
           )
           .join(" · ")
           .slice(0, 150);
+        const dates = [
+          ...new Set(
+            [
+              ...document.querySelectorAll(
+                'input[type=date],[class*="checkin" i],[class*="check-out" i],[class*="checkout" i],[class*="stay-date" i]',
+              ),
+            ]
+              .filter((x) => x.getClientRects().length)
+              .flatMap((x) =>
+                [
+                  ...(x.value || x.innerText || "").matchAll(
+                    /(?:20\d\d[./年-])?(\d\d?)[./月-](\d\d?)(?:日)?/g,
+                  ),
+                ].map((m) => Number(m[1]) + "月" + Number(m[2]) + "日"),
+              ),
+          ),
+        ];
         cards.push({
           hotel,
           name,
+          ...(dates.length === 2 ? { dates, stay: dates.join(" 至 ") } : {}),
           amount: [...amounts][0],
           from: /\d\s*起/.test(value),
           average: /均价|每晚|\/晚/.test(value),
@@ -525,7 +603,7 @@ export function guideFrom(data) {
       : "",
   };
 }
-const moneyPattern = () =>
+export const moneyPattern = () =>
   /(HK\$|US\$|HKD|USD|RMB|CNY|[¥￥])\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*元/gi;
 function amountOf(m) {
   const price = Number((m[2] || m[3]).replaceAll(",", ""));

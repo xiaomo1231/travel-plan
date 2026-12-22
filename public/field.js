@@ -189,7 +189,7 @@ export function onDay(t, d, now = Date.now()) {
     next = route.items[index];
   const inbound = route.legs[index - 1],
     ride = inbound?.choice;
-  const fromHotel = index === 0 ? activeStay(t, d)?.out : null;
+  const fromHotel = index === 0 ? activeStay(t, d, t.me)?.out : null;
   const leave = next
     ? (ride?.latest ?? fromHotel?.leave ?? leaveBy(t, next))
     : null;
@@ -303,7 +303,8 @@ export function variantReview(t, d, items) {
     stay = activeStay(trip, d);
   const missing =
     route.legs.filter((x) => !x.choice).length +
-    (stay?.edges.filter((x) => !x.mode).length || 0);
+    (stay?.edges.filter((x) => !x.mode).length || 0) +
+    (stay?.unmapped || 0);
   const issues = [
     ...route.warnings,
     ...bookingWarnings(t, d, proposed),

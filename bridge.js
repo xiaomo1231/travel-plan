@@ -1,4 +1,5 @@
-import { weatherSummary, timely } from "./public/weather.js";
+import { memberChats, normalizeQuestion } from "./chat-travel.js";
+import { forecastFor, weatherSummary, timely } from "./public/weather.js";
 import { activeStay, stayLine } from "./public/stay.js";
 import { dailyBrief } from "./public/brief.js";
 import { compareQuotes, quoteState } from "./public/quotes.js";
@@ -16,6 +17,7 @@ import {
 } from "./public/field.js";
 import { day, days } from "./public/core.js";
 export function makeBridge(db, read, save, monitor, guides) {
+  const personal = memberChats(db, save);
   const tickets = new Map();
   const scans = new Map();
   let origin = "";
@@ -50,6 +52,7 @@ export function makeBridge(db, read, save, monitor, guides) {
   const enabled = Boolean(key && key.length >= 24);
   return {
     enabled,
+    personal: personal.manage,
     slips: enabled && !!origin,
     revoke,
     slip(token, action) {
@@ -95,6 +98,7 @@ export function makeBridge(db, read, save, monitor, guides) {
           .changes
       ) {
         revoke(id);
+        personal.forget(id);
         monitor?.unlink(id);
       }
     },
@@ -143,6 +147,9 @@ export function makeBridge(db, read, save, monitor, guides) {
         );
       }
       const t = read(link.code);
+      const own = personal.incoming(t, link, q);
+      if (own) return own;
+      q = normalizeQuestion(q);
       if (q === "绑定") return "已绑定 " + t.title;
       if (q === "攻略进度")
         return guideProgress(t, link.id, guides?.summary(t.code) || []);
@@ -193,6 +200,37 @@ export function makeBridge(db, read, save, monitor, guides) {
               " 票",
           ),
         ].join("\n");
+      }
+      if (q === "监控" || q === "查价进度") {
+        const running = (t.watches || []).filter((w) => w.active);
+        const valid = running.filter((w) => !quoteState(w)).length;
+        const overdue = running.filter(
+          (w) => w.error || w.loginRequired,
+        ).length;
+        const next = running
+          .filter((w) => !w.loginRequired && w.next)
+          .map((w) => w.next);
+        return !running.length
+          ? "目前没有进行中的价格监控。"
+          : [
+              "正在跟踪 " +
+                running.length +
+                " 项，已核实或接口有效 " +
+                valid +
+                " 项。",
+              overdue ? "有 " + overdue + " 项复查受阻，请队长查看。" : "",
+              next.length
+                ? "下一轮计划复查 · " +
+                  (Math.min(...next) > Date.now()
+                    ? new Date(Math.min(...next)).toLocaleString("zh-CN", {
+                        timeZone: tripClock(t).zone,
+                      })
+                    : "已到期，等待调度")
+                : "",
+              "发 /trip 比价 查看近期总价。",
+            ]
+              .filter(Boolean)
+              .join("\n");
       }
       if (q === "比价") {
         return (
@@ -257,9 +295,32 @@ export function makeBridge(db, read, save, monitor, guides) {
         if (!stay) return "请队长在住宿比价里标记并选定计划住处。";
         return [
           day(t, number),
-          ...stay.edges.map(stayLine),
+          ...(stay.change ? ["换住处，请核对行李和跨城交通。"] : []),
+          ...stay.rows.flatMap((row, i) => {
+            const legs = stay.edges.filter((e) => e.owner === row.id);
+            const prefix =
+              stay.rows.length > 1 ? "住处 " + (i + 1) + " · " : "";
+            return legs.length
+              ? legs.map((e) => prefix + stayLine(e))
+              : [prefix + "通勤待核实"];
+          }),
+          ...stay.rows
+            .filter(
+              (x) =>
+                x.block &&
+                (x.block.from === day(t, number) ||
+                  x.block.until === day(t, number)),
+            )
+            .map((x) =>
+              x.block.until === day(t, number)
+                ? "退房 " + (x.block.outAt || "时限待确认")
+                : "入住 " +
+                  (x.block.inAt || "时间待确认") +
+                  "，行李" +
+                  x.block.bags,
+            ),
           stay.edges.length
-            ? "请在旅行页核对入口与实时班次。"
+            ? "请在旅行页核对分组、入口与实时班次。私聊可查 /trip 我的住宿。"
             : "当天没有首末站，暂时算不了通勤。",
         ].join("\n");
       }
@@ -330,7 +391,8 @@ export function makeBridge(db, read, save, monitor, guides) {
               .slice(0, 1300) || "当天没有分组安排。"
           );
         const w =
-          timely(t) && t.weather.forecast?.find((x) => x.date === day(t, d));
+          timely(t, Date.now(), day(t, d)) &&
+          forecastFor(t, day(t, d)).forecast?.find((x) => x.date === day(t, d));
         const reports = (t.conditions || []).filter(
           (x) =>
             x.until > Date.now() &&
@@ -345,7 +407,7 @@ export function makeBridge(db, read, save, monitor, guides) {
             w
               ? day(t, d) +
                 " " +
-                t.weather.place +
+                forecastFor(t, day(t, d)).place +
                 " · 降水概率 " +
                 (w.rain ?? "待查") +
                 "%"
@@ -485,7 +547,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 认领 · /trip 我的住宿 · /trip 我的报到 · /trip 我的行李 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

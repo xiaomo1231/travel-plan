@@ -124,6 +124,7 @@ export function rhythmFields({ grid, field, select, area, btn }, v = {}) {
 export function rankLodging(t) {
   const v = t.rhythm || {};
   const offers = lodgingInputs(t)
+    .filter((x) => !x.block && !x.range)
     .map((x) => priceStay(t, x))
     .filter((x) => !x.paused);
   return offers.sort(

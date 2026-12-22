@@ -1,4 +1,4 @@
-import { weatherWindows } from "./weather.js";
+import { forecastFor, timely, weatherWindows } from "./weather.js";
 import { stayStrip } from "./stay-ui.js";
 import { activeStay } from "./stay.js";
 import { day, days } from "./core.js";
@@ -97,9 +97,9 @@ export function onRoad({
     const closed = !!total && !next;
     const booking =
       (today && x.open.find((r) => mins(r.time) >= local.min)) || x.open[0];
-    const f = t.weather?.forecast.find((w) => w.date === date);
-    const stale =
-      f && (t.weather.error || Date.now() - t.weather.date >= 10800000);
+    const sky = forecastFor(t, date),
+      f = sky?.forecast.find((w) => w.date === date);
+    const stale = f && !timely(t, Date.now(), date);
     const rain = f && !stale && f.rain >= (t.monitor?.rain ?? 50);
     const wet = rain && weatherWindows(t, d).affected;
     const soon = booking && accessTime(t, booking);
@@ -152,7 +152,7 @@ export function onRoad({
     ${line("near", "locate-fixed", "附近", "按距离找当天的站点", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
     ${unchecked.length && !done ? line("tab", "list-checks", "出门检查", unchecked[0].title.split(" · ").pop(), unchecked.length + " 项待核对", "4") : ""}
-    ${f ? line("roadWeather", "cloud-sun", t.weather.city, (stale ? "旧预报 · " : "") + "降水 " + (f.rain ?? "—") + "% · 最高 " + (f.high ?? "—") + "°C", rain ? "看备选" : "天气") : ""}</div>
+    ${f ? line("roadWeather", "cloud-sun", sky.city, (stale ? "旧预报 · " : "") + "降水 " + (f.rain ?? "—") + "% · 最高 " + (f.high ?? "—") + "°C", rain ? "看备选" : "天气") : ""}</div>
     ${remaining.length ? `<div class="line"><h3>接下来</h3>${btn("journey", "当天交通", "route", "link")}</div>${join(remaining, (s) => `<button class="upcoming" data-a="stop" data-id="${s.id}"><time>${s.time}</time>${art(s)}<b>${esc(s.title)}</b>${icon("chevron-right")}</button>`)}` : ""}
     ${
       done
@@ -207,7 +207,9 @@ export function onRoad({
                 i,
               ),
             )
-            .join("") + btn("rollForm", "补充备注", "", "link"),
+            .join("") +
+            btn("rollForm", "补充备注", "", "link") +
+            btn("personalChat", "关联私聊", "messages-square", "link"),
         ) +
         (delay.count
           ? `<div class="delayNotice"><b>${esc(delay.summary)}</b>
@@ -359,7 +361,9 @@ export function onRoad({
 
   function proposeDay(t, d, wet = false) {
     const { route, open, meet, reports, local, today } = onDay(t, d);
-    const rain = t.weather?.forecast?.find((f) => f.date === day(t, d))?.rain;
+    const rain = forecastFor(t, day(t, d))?.forecast?.find(
+      (f) => f.date === day(t, d),
+    )?.rain;
     const active = reports.map((x) => x.title + " · " + x.state);
     const rainPlan = weatherWindows(t, d);
     const change = new Set(
@@ -370,7 +374,7 @@ export function onRoad({
     if (wet && !change.size)
       throw Error("没有需要换的时段，或预报已失效，请手动选择");
     const forecast =
-      rain != null && !t.weather.error && Date.now() - t.weather.date < 10800000
+      rain != null && timely(t, Date.now(), day(t, d))
         ? "当天降水概率 " + rain + "%"
         : "";
     const suggestion = wet
@@ -649,6 +653,22 @@ export function onRoad({
             btn("changePlan", "看看其他安排", "git-branch", "soft"),
         );
         break;
+      case "personalChat":
+      case "chatDisconnect": {
+        if (offline) throw Error("请联网后再管理私聊");
+        const box = await request(a === "personalChat" ? "myChats" : a, { id });
+        if (get().t?.me !== t.me) return true;
+        modal(
+          "关联私聊",
+          `<p>只有你能通过已关联的 QQ 或微信私聊为自己报到、查分组住宿和行李。报到状态对小队可见。</p>
+        ${join(box.links, (x) => `<div class="line"><b>${esc(x.kind)}</b>${btn("chatDisconnect", "断开关联", "", "link", x.id)}</div>`)}
+        ${box.links.length ? "<p>/trip 出发　 /trip 迟到 11:40　 /trip 到了<br>/trip 我的报到　 /trip 我的行李　 /trip 我的住宿 2</p>" : ""}
+        ${box.enabled ? "<p>先请队长在「聊天连接」绑定你的私聊。再向机器人发 /trip 认领，将回复中的私聊码填在这里。只输入自己收到的码。</p>" + field("pin", "私聊码 · 5 分钟有效", "", "text", "required maxlength=12 autocomplete=off") : "请部署者先启用聊天网关。"}`,
+          box.enabled ? "chatConnect" : "",
+          "确认关联",
+        );
+        break;
+      }
       case "gather": {
         const i = id !== "" && id != null ? Number(id) : d;
         if (d !== i) openDay(i, true);
@@ -817,9 +837,17 @@ export function onRoad({
       }
       case "stayHome": {
         const stay = activeStay(t, d);
-        if (!stay) throw Error("请先选择计划住处");
-        const b = stay.row.base;
-        mapLinks(t, b.name + (b.nearby ? "附近" : ""), b.loc, stay.back?.mode);
+        const row =
+          t.lodging?.find((x) => x.id === id) ||
+          (!id && stay?.rows.length === 1 && stay.row);
+        if (!row?.base) throw Error("请选择已标点的住处");
+        const b = row.base;
+        mapLinks(
+          t,
+          b.name + (b.nearby ? "附近" : ""),
+          b.loc,
+          stay?.backs.find((e) => e.owner === row.id)?.mode,
+        );
         break;
       }
       case "map": {

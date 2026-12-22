@@ -1,3 +1,4 @@
+import { billKey } from "./public/nights.js";
 import { day, days, settle } from "./public/core.js";
 import { meetFor, types } from "./public/field.js";
 import { mins } from "./public/legs.js";
@@ -28,6 +29,18 @@ export function tripAction(
   switch (a) {
     case "bill": {
       const bill = expense(t, p);
+      if (p.stayBill) {
+        const row = t.lodging?.find((x) => x.id === p.stayBill);
+        check(
+          row?.block && p.stayKey === billKey(row),
+          "入住日期或分组已变，请重新核对",
+        );
+        check(
+          !t.bills.some((b) => b.stayBill === row.id),
+          "这笔住宿已经入账，请到账本核对",
+        );
+        bill.stayBill = row.id;
+      }
       if (p.draft) {
         check(
           cap && t.drafts?.some((x) => x.id === p.draft),

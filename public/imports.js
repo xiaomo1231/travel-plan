@@ -752,6 +752,26 @@ export function imports(
       actions.video(get().t);
     },
     observeOffer: (t, d, i) => saveOffer(t, i, null, true),
+    monitorBatch: (t, d, id) => {
+      const stay = t.lodging?.find((x) => x.id === id),
+        hotel = id !== "机票";
+      const start = stay?.block?.from || t.start,
+        end = stay?.block?.until || t.end;
+      modal(
+        hotel ? "跨平台盯酒店" : "盯单程机票",
+        `<input type="hidden" name="kind" value="${hotel ? "酒店" : "机票"}">
+       ${hotel ? field("query", "酒店全名（含分店）", stay?.product || stay?.title || "", "text", "required maxlength=100") : grid(field("from", "出发三字码", "", "text", "required maxlength=3") + field("to", "到达三字码", "", "text", "required maxlength=3"))}
+       ${grid(field("match", hotel ? "房型关键词" : "航班号", "", "text", "required") + field("adults", hotel ? "每间成人" : "成人", hotel ? Math.min(9, stay?.block?.capacity || 2) : Math.min(9, t.size), "number", "required min=1 max=9"))}
+       ${grid(field("dateIn", hotel ? "入住" : "出发", start, "date", "required") + (hotel ? field("dateOut", "离店", end, "date", "required") : ""))}
+       ${hotel ? "" : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
+       ${area("links", hotel ? "每行一条酒店详情链接或携程酒店编号" : "其他航班列表链接 · 每行一条")}
+       <small>每批最多 6 页。${hotel ? "支持携程、美团、大众点评。请选同一家酒店。" : "支持携程、美团的航班页面。"} 请粘贴已选好日期、人数的公开链接。不会提交订单。</small>
+       ${grid(field("target", "提醒金额 · " + esc(t.currency), "", "number", "required min=0.01 step=0.01") + select("hours", "每隔多少小时复查", ["12", "24", "6", "3"]))}
+       <p>后台将分批打开这些页面。仅在你允许时使用已保存登录，遇到验证暂停。网页起价和券价不能直接当成总价。</p>${!t.browser ? esc(info(t)) : ""}`,
+        "queuePages",
+        "开始监控",
+      );
+    },
     testPlatform: (t, d, id) => {
       if (id === "hotel" || id === "air") {
         const hotel = id === "hotel";
@@ -1096,6 +1116,11 @@ export function imports(
         : "",
     async submit(a, p) {
       const { t } = get();
+      if (a === "queuePages") {
+        await mutate("queuePages", p);
+        if (!document.querySelector("dialog[open]")) actions.watches(get().t);
+        return true;
+      }
       if (a === "findHotel" || a === "findFlight") {
         const hotel = a === "findHotel";
         let link;

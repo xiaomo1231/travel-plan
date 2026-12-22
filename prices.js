@@ -1,5 +1,7 @@
+import { tripClock } from "./public/field.js";
+import { moneyPattern } from "./reader.js";
 import { coords } from "./public/map.js";
-import { browse, sourceLink } from "./browser.js";
+import { browse, sourceLink, isListing } from "./browser.js";
 import { randomUUID } from "node:crypto";
 const airport = /^[A-Z]{3}$/;
 // A city-code search can cover several airports. Matching the URL alone
@@ -150,6 +152,94 @@ export function pageWatch(t, p) {
     w.coupon = { amount: +p.amount, detail: clean(p.detail), at: Date.now() };
   return w;
 }
+// A batch is saved only after every URL, date and duplicate has been checked.
+export function queuePages(t, p) {
+  const hotel = p.kind === "酒店";
+  if (!["酒店", "机票"].includes(p.kind)) throw Error("选择酒店或单程票");
+  const proposed = makeWatch(p);
+  if (
+    !proposed.match ||
+    (!hotel && !/^[A-Z0-9]{2}\s*\d{3,4}[A-Z]?$/i.test(proposed.match))
+  )
+    throw Error("请填写具体房型或航班号");
+  const links = String(p.links || "")
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (!hotel && p.ctrip)
+    links.unshift(
+      "https://flights.ctrip.com/online/list/oneway-" +
+        proposed.from.toLowerCase() +
+        "-" +
+        proposed.to.toLowerCase() +
+        "?depdate=" +
+        proposed.date +
+        "&adult=" +
+        proposed.adults,
+    );
+  if (!links.length || links.length > 6)
+    throw Error("每批 1 到 6 条链接，酒店也可填携程酒店编号");
+  if ((t.watches?.length || 0) + links.length > 20)
+    throw Error("每队最多 20 项监控，请先清理旧任务");
+  const draft = { ...t, pageSources: { ...t.pageSources } };
+  const identity = (w) =>
+    JSON.stringify([
+      draft.pageSources[w.id],
+      w.hotel,
+      w.date,
+      w.end,
+      w.adults,
+      w.match.toLowerCase().replace(/\s/g, ""),
+      w.from,
+      w.to,
+    ]);
+  const keys = new Set(
+    (t.watches || [])
+      .filter((w) => w.page === "price" && !w.reference)
+      .map(identity),
+  );
+  const list = links.map((text, i) => {
+    try {
+      const link =
+        hotel && /^\d{1,18}$/.test(text)
+          ? "https://hotels.ctrip.com/hotels/" +
+            text +
+            ".html?checkin=" +
+            proposed.date +
+            "&checkout=" +
+            proposed.end +
+            "&adult=" +
+            proposed.adults +
+            "&rooms=1"
+          : text;
+      const target = sourceLink(link, "price");
+      if (!isListing(target.safe)) throw Error("请提供酒店或单程航班详情链接");
+      const u = new URL(target.safe);
+      if (
+        hotel
+          ? /^(flights?|air)\./.test(u.hostname) || /\/flight/.test(u.pathname)
+          : /^hotels?\./.test(u.hostname) || /\/hotel/.test(u.pathname)
+      )
+        throw Error("链接与查价类型不一致");
+      const w = pageWatch(draft, {
+        ...p,
+        link: target.safe,
+        observe: true,
+        reference: false,
+        currency: t.currency,
+      });
+      const key = identity(w);
+      if (keys.has(key)) throw Error("相同链接与查询条件已经在监控中");
+      keys.add(key);
+      w.next = Date.now() + i * 60000;
+      return w;
+    } catch (e) {
+      throw Error("第 " + (i + 1) + " 条 · " + e.message);
+    }
+  });
+  t.pageSources = draft.pageSources;
+  t.watches = [...list, ...(t.watches || [])];
+}
 export function confirmPrice(t, w, p) {
   if (
     !p.checkedPrice ||
@@ -176,6 +266,7 @@ export function confirmPrice(t, w, p) {
     link: sourceLink(t.pageSources[w.id], w.page).credit,
   };
   delete w.observing;
+  delete w.lead;
   delete w.change;
   w.failures = 0;
   w.lastSuccess = q.at;
@@ -195,6 +286,30 @@ export function filterPage(w, data) {
       .toLowerCase()
       .replace(/\s+/g, "");
   const found = [];
+  if (data.productLink && ["美团", "大众点评"].includes(w.platform)) {
+    const u = new URL(data.productLink);
+    const dates = {
+      checkin: w.date,
+      checkindate: w.date,
+      checkout: w.end,
+      checkoutdate: w.end,
+      depdate: w.date,
+    };
+    for (const [key, value] of u.searchParams) {
+      const k = key.toLowerCase();
+      if (
+        Object.hasOwn(dates, k) &&
+        dates[k] &&
+        /^\d{4}-?\d\d-?\d\d$/.test(value) &&
+        dates[k].replaceAll("-", "") !== value.replaceAll("-", "")
+      )
+        throw Error("页面日期已变，请重新查价");
+      if (["adult", "adults"].includes(k) && +value !== w.adults)
+        throw Error("页面人数已变，请重新查价");
+      if (w.hotel && k === "rooms" && +value !== 1)
+        throw Error("页面房间数已变，请重新查价");
+    }
+  }
   if (data.productLink && w.platform === "携程") {
     const u = new URL(data.productLink);
     const pairs = [
@@ -461,6 +576,8 @@ function observePage(w, offers) {
 }
 export function attachPrices(db, read, save, readPage = browse) {
   const pending = new Set();
+  const waiting = new Map();
+  const waiter = (code, id) => code + ":" + id;
   async function run(code, id, manual = false) {
     const t = read(code),
       w = t.watches?.find((x) => x.id === id);
@@ -470,9 +587,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       (!manual && (!w.active || w.loginRequired || w.next > Date.now()))
     )
       return;
-    if (
-      new Date(Date.now() - 12 * 3600000).toISOString().slice(0, 10) > w.date
-    ) {
+    if (tripClock(t).date > w.date) {
       w.active = false;
       w.error = "日期已过，监控结束";
       save(t);
@@ -493,7 +608,15 @@ export function attachPrices(db, read, save, readPage = browse) {
             true,
           );
           if (data.busy) {
-            if (!manual) return;
+            if (!manual) {
+              const k = waiter(code, id);
+              const delays = (waiting.get(k)?.delays || 0) + 1;
+              waiting.set(k, {
+                delays,
+                until: Date.now() + Math.min(delays, 5) * 60000,
+              });
+              return;
+            }
             throw Error("请先关闭本次浏览或登录窗口，再复查");
           }
           loginRequired = !!data.loginRequired;
@@ -507,6 +630,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       const fresh = read(code),
         now = fresh.watches.find((x) => x.id === id);
       if (!now || now.version !== w.version) return;
+      waiting.delete(waiter(code, id));
       now.checked = Date.now();
       now.failures = error ? (now.failures || 0) + 1 : 0;
       if (!error) now.lastSuccess = now.checked;
@@ -537,6 +661,21 @@ export function attachPrices(db, read, save, readPage = browse) {
         now.personal = personal;
         now.candidates = result || [];
         observePage(now, result);
+        const leads = (result || []).filter(
+          (x) => !x.eligible && x.price <= w.target && !w.reference,
+        );
+        const hit = leads.sort((a, b) => a.price - b.price)[0];
+        if (hit) {
+          const stamp = [hit.price, hit.label, hit.snippet].join("|");
+          if (now.lead?.stamp !== stamp)
+            now.lead = {
+              price: hit.price,
+              label: hit.label,
+              stamp,
+              at: now.checked,
+            };
+        } else delete now.lead;
+        if (error) delete now.change;
         if (w.reference && result?.length) {
           const price = Math.min(...result.map((x) => x.price));
           now.samples = [
@@ -567,18 +706,41 @@ export function attachPrices(db, read, save, readPage = browse) {
     }
   }
   const heartbeat = { started: 0, finished: 0, failed: 0 };
+  function nextTime(code, w) {
+    return Math.max(w.next || 0, waiting.get(waiter(code, w.id))?.until || 0);
+  }
   run.status = (code) => {
     const watches = read(code)?.watches || [],
       now = Date.now();
     const list = watches.filter((w) => w.active);
     const next = list
-      .filter((w) => !w.loginRequired && w.next > now)
-      .map((w) => w.next);
+      .filter((w) => !w.loginRequired && nextTime(code, w) > now)
+      .map((w) => nextTime(code, w));
     return {
       ...heartbeat,
       busy: list.filter((w) => pending.has(code + ":" + w.id)).length,
       blocked: list.filter((w) => w.loginRequired).length,
-      due: list.filter((w) => !w.loginRequired && !(w.next > now)).length,
+      due: list.filter(
+        (w) =>
+          !w.loginRequired &&
+          nextTime(code, w) <= now &&
+          !pending.has(waiter(code, w.id)),
+      ).length,
+      waiting: list.filter((w) => waiting.get(waiter(code, w.id))?.until > now)
+        .length,
+      sources: [...new Set(list.map((w) => w.platform || "SerpApi"))].map(
+        (name) => {
+          const rows = list.filter((w) => (w.platform || "SerpApi") === name);
+          return {
+            name,
+            total: rows.length,
+            blocked: rows.filter((w) => w.loginRequired).length,
+            failed: rows.filter((w) => !w.loginRequired && w.error).length,
+            success: Math.max(0, ...rows.map((w) => w.lastSuccess || 0)),
+            review: rows.filter((w) => w.candidates?.length).length,
+          };
+        },
+      ),
       next: next.length ? Math.min(...next) : null,
     };
   };
@@ -587,6 +749,8 @@ export function attachPrices(db, read, save, readPage = browse) {
     if (polling) return;
     polling = true;
     heartbeat.started = Date.now();
+    for (const [k, v] of waiting)
+      if (v.until < Date.now() - 600000) waiting.delete(k);
     try {
       const queues = db
         .prepare(
@@ -596,7 +760,8 @@ export function attachPrices(db, read, save, readPage = browse) {
         .map(({ code }) => {
           const due = read(code)
             .watches.filter(
-              (w) => w.active && !w.loginRequired && !(w.next > Date.now()),
+              (w) =>
+                w.active && !w.loginRequired && nextTime(code, w) <= Date.now(),
             )
             .sort((a, b) => (a.next || 0) - (b.next || 0));
           return { code, due };
@@ -618,6 +783,9 @@ export function attachPrices(db, read, save, readPage = browse) {
       }
       await Promise.all([worker(), worker()]);
       heartbeat.finished = Date.now();
+    } catch {
+      heartbeat.failed = Date.now();
+      console.warn("监控调度中断，下一轮重试");
     } finally {
       polling = false;
     }
@@ -626,5 +794,6 @@ export function attachPrices(db, read, save, readPage = browse) {
     () => tick().catch(() => console.warn("价格轮询暂时中断，下轮继续")),
     60000,
   ).unref();
+  if (db?.prepare) setTimeout(() => void tick(), 5000).unref();
   return run;
 }

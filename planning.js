@@ -1,3 +1,4 @@
+import { scheduled, period, routeCity } from "./public/nights.js";
 import { stayEdges } from "./public/stay.js";
 import { compact } from "./stays.js";
 import { priceSnapshot, priceWarning } from "./public/quotes.js";
@@ -24,7 +25,16 @@ const clean = (s) =>
     .trim()
     .slice(0, 2000);
 function topics(t, depth) {
-  const city = t.city.slice(0, 90);
+  const cities = [
+    ...new Set(
+      scheduled(t)
+        .filter((x) => x.block)
+        .map((x) => x.block.city),
+    ),
+  ];
+  const city = [t.city, ...cities.filter((x) => !t.city.includes(x))]
+    .join(" ")
+    .slice(0, 90);
   return [
     city + " " + t.start + " 交通 预约 景点 开放",
     city + " 美食 本地餐馆 特色菜 人均",
@@ -497,9 +507,13 @@ export function planningQueue({
     for (const plan of plans) {
       for (const x of plan.items) {
         if (coords(x, t)) continue;
-        const k = JSON.stringify(x.title);
+        const city = routeCity(t, x.d);
+        if (!city) continue;
+        const k = JSON.stringify([city, x.title]);
         if (!(k in j.positions)) {
-          const known = points.filter((y) => y.title === x.title);
+          const known = points.filter(
+            (y) => y.title === x.title && routeCity(t, y.d) === city,
+          );
           if (known.length === 1) j.positions[k] = known[0].loc;
           else if (
             j.network &&
@@ -510,7 +524,7 @@ export function planningQueue({
             fresh();
             let matches = [];
             try {
-              matches = (await places(t, x.title, t.city)).places.filter(
+              matches = (await places(t, x.title, city)).places.filter(
                 (y) => y.name === x.title && y.loc,
               );
             } catch {}
@@ -531,35 +545,35 @@ export function planningQueue({
       for (let d = 0; d < days(t); d++) {
         const candidate = { ...t, items: plan.items };
         const list = dayList(candidate, d);
-        const base =
-          t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
-        if (j.network && base) {
-          j.hotelLinks ??= {};
-          for (const e of stayEdges(candidate, base, d)) {
-            if (
-              !e.pinned ||
-              e.same ||
-              t.stayRoutes?.[base.id]?.[e.id]?.key === e.key ||
-              e.key in j.hotelLinks ||
-              j.checks >= 12
-            )
-              continue;
-            fresh();
-            j.checks++;
-            let result = null;
-            try {
-              const v = await lookup(t, e.a, e.b, t.city);
-              result = {
-                key: e.key,
-                data: compact(v.data),
-                checked: v.checked,
-              };
-            } catch {}
-            fresh();
-            j.hotelLinks[e.key] = result;
-            step();
+        if (j.network)
+          for (const base of scheduled(t, d)) {
+            j.hotelLinks ??= {};
+            for (const e of stayEdges(candidate, base, d)) {
+              if (
+                !e.pinned ||
+                e.same ||
+                t.stayRoutes?.[base.id]?.[e.id]?.key === e.key ||
+                e.key in j.hotelLinks ||
+                j.checks >= 12
+              )
+                continue;
+              fresh();
+              j.checks++;
+              let result = null;
+              try {
+                const v = await lookup(t, e.a, e.b, period(t, base).city);
+                result = {
+                  key: e.key,
+                  data: compact(v.data),
+                  checked: v.checked,
+                };
+              } catch {}
+              fresh();
+              j.hotelLinks[e.key] = result;
+              step();
+            }
           }
-        }
+        if (!routeCity(t, d)) continue;
         for (let i = 1; i < list.length; i++) {
           const a = list[i - 1],
             b = list[i],
@@ -588,7 +602,7 @@ export function planningQueue({
             fresh();
             j.checks++;
             try {
-              j.roads[k] = await lookup(t, a, b, t.city);
+              j.roads[k] = await lookup(t, a, b, routeCity(t, d));
             } catch {
               j.roads[k] = null;
             }
@@ -630,15 +644,14 @@ export function planningQueue({
     }
     t.sources = [...urls.values()];
     const hotelLinks = {};
-    const base =
-      t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
-    if (base && j.hotelLinks)
-      for (const v of plans)
-        for (let d = 0; d < days(t); d++) {
-          for (const e of stayEdges({ ...t, items: v.items }, base, d)) {
-            if (j.hotelLinks[e.key]) hotelLinks[e.key] = j.hotelLinks[e.key];
+    if (j.hotelLinks)
+      for (const base of scheduled(t))
+        for (const v of plans)
+          for (let d = 0; d < days(t); d++) {
+            for (const e of stayEdges({ ...t, items: v.items }, base, d)) {
+              if (j.hotelLinks[e.key]) hotelLinks[e.key] = j.hotelLinks[e.key];
+            }
           }
-        }
     openRound(t, plans, j.depth, {
       hotelLinks,
       at: j.updated,

@@ -104,7 +104,7 @@ export function sourceLink(raw, kind) {
                         h,
                       )
                     ? "携程"
-                    : /^(i|hotel|hotels|m|www|flight|awp|mhotel)\.meituan\.com$/.test(
+                    : /^(i|hotel|hotels|m|www|flight|flights|awp|mhotel)\.meituan\.com$/.test(
                           h,
                         )
                       ? "美团"
@@ -515,6 +515,36 @@ export async function browse(code, p, scheduled = false) {
     if (session.account && kind === "price" && !isListing(target.url))
       return fail("请回到酒店或机票页面再读取");
     if (
+      !p.retry &&
+      ((kind === "price" && ["美团", "大众点评"].includes(target.source)) ||
+        kind === "deal")
+    ) {
+      await page
+        .waitForFunction(
+          () =>
+            /请完成安全验证|验证码登录|人机验证|请拖动滑块|暂无房型|直播已结束|查找酒店/.test(
+              document.body?.innerText?.slice(0, 2600) || "",
+            ) ||
+            [
+              ...document.querySelectorAll(
+                '[class*="price" i],[data-testid*="price" i],[class*="amount" i]',
+              ),
+            ].some(
+              (el) =>
+                el.getClientRects().length && /[¥￥元]/.test(el.innerText),
+            ),
+          undefined,
+          { timeout: 7500, polling: 500 },
+        )
+        .catch(() => {});
+      if (page.url() !== target.url)
+        return fail(
+          /login|passport|verify|captcha/i.test(page.url())
+            ? "平台要求登录或验证"
+            : "页面有跳转，请重新读取最终详情页",
+        );
+    }
+    if (
       kind === "price" &&
       target.source === "美团" &&
       new URL(target.url).pathname === "/awp/h5/hotel/search/search.html" &&
@@ -616,7 +646,7 @@ export async function browse(code, p, scheduled = false) {
     let data = await page.evaluate(readDocument, kind).catch(() => null);
     if (
       !p.retry &&
-      target.source === "携程" &&
+      ["美团", "携程"].includes(target.source) &&
       kind === "price" &&
       data?.cards?.length === 0 &&
       !data.reason
@@ -638,7 +668,8 @@ export async function browse(code, p, scheduled = false) {
         data = await page.evaluate(readDocument, kind).catch(() => null);
       }
     }
-    if (!data) return fail("页面还在加载或发生了跳转");
+    if (!data || page.url() !== target.url)
+      return fail("页面还在加载或发生了跳转");
     if (data.reason) return fail(data.reason);
     out.credit = target.credit;
     if (kind === "price" || kind === "deal") out.productLink = target.safe;

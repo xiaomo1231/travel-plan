@@ -161,9 +161,13 @@ if (task === "init") {
     }
   }
   console.log(
-    "已准备独立配置。通过检查后可运行 npm run " +
-      (qq ? "qq" : "wechat") +
-      " -- login 扫码。",
+    process.env.TRIP_CONTAINER === "1"
+      ? "已准备独立配置，检查后可用 sh gateway.sh " +
+          (qq ? "qq" : "wechat") +
+          " login 扫码。"
+      : "已准备独立配置。通过检查后可运行 npm run " +
+          (qq ? "qq" : "wechat") +
+          " -- login 扫码。",
   );
 }
 if (!existsSync(cli) || !existsSync(config))
@@ -234,6 +238,8 @@ if (task === "check" || task === "init") {
     throw Error("请在旅行服务 .env 中配置 TRIP_GATEWAY_KEY 并重启旅行服务");
   env.TRIP_CHAT_PUSH =
     (process.env.TRIP_CHAT_PUSH ?? settings.TRIP_CHAT_PUSH) === "1" ? "1" : "0";
+  if (process.env.TRIP_CONTAINER === "1" && env.TRIP_URL === "http://trip:4317")
+    env.TRIP_CONTAINER = "1";
   env.TRIP_RELAY_CHANNEL = channel;
   env.TRIP_RELAY_DIR = join(state, "travel-relay");
   env.TRIP_CLI = cli;

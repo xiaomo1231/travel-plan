@@ -1,0 +1,9 @@
+*
+!chat.mjs
+!plugins/
+plugins/*
+!plugins/escape-trip/
+!plugins/escape-trip/index.js
+!plugins/escape-trip/package.json
+!plugins/escape-trip/openclaw.plugin.json
+!plugins/escape-trip/relay.js

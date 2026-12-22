@@ -1,3 +1,4 @@
+import { forecastFor, timely } from "./weather.js";
 import { day, days, settle, billParts, balances, leave } from "./core.js";
 import { expense } from "./expenses.js";
 import { rooms } from "./rooms.js";
@@ -254,10 +255,12 @@ export function companion({
   function schedule(t, d) {
     const variants = (t.variants || []).filter((x) => x.d === d);
     const groups = (t.groups || []).filter((x) => x.d === d);
-    const rain = t.weather?.forecast?.find((f) => f.date === day(t, d))?.rain;
+    const rain = forecastFor(t, day(t, d))?.forecast?.find(
+      (f) => f.date === day(t, d),
+    )?.rain;
     const statuses = rolls(t, d);
     const counts = t.members.filter((m) => statuses[m.id]);
-    return `<details class="tripDrawer" ${groups.length || (!t.weather?.error && rain >= (t.monitor?.rain ?? 50) && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => statuses[m.id].state === "已到达").length + " 人" : ""}</summary>
+    return `<details class="tripDrawer" ${groups.length || (timely(t, Date.now(), day(t, d)) && rain >= (t.monitor?.rain ?? 50) && variants.length) ? "open" : ""}><summary>${variants.length ? "当天备选 " + variants.length + " 条" : "当天备选"} · ${groups.length ? "分组 " + groups.length + " 场" : "自由活动"}${counts.length ? " · 已到 " + counts.filter((m) => statuses[m.id].state === "已到达").length + " 人" : ""}</summary>
   ${row(btn("mix", "拼一条路线", "layers", "soft") + btn("rollForm", "报个到", "users", "soft") + cap(btn("breakout", "新建分组", "plus", "link")))}
   ${counts.length ? join(counts, (m) => `<p>${esc(m.name)} · ${esc(statuses[m.id].state)}　${esc(statuses[m.id].detail)} <small>${tripClock(t, statuses[m.id].at).time}</small></p>`) : ""}
   ${join(
@@ -281,7 +284,7 @@ export function companion({
     const route = variantReview(t, d, v.items);
     return `<section class="entry"><b>${esc(v.title)}</b> <small>${name(v.by)} 提出</small>
     ${join(v.items, (x) => `<p>${x.time}　${esc(x.title)} ${x.cost ? money(x.cost * 100) + "/人" : ""}</p>`)}
-    <small>已知交通 ${route.minutes} 分钟${t.stayId ? " · 含计划住处" : ""}　${esc(route.warnings.join(" · "))}</small>
+    <small>已知交通 ${route.minutes} 分钟${t.stayId || t.lodging?.some((x) => x.block) ? " · 含计划住处" : ""}　${esc(route.warnings.join(" · "))}</small>
     ${row(btn("support", "赞同 " + v.votes.length, "thumbs-up", v.votes.includes(t.me) ? "soft" : "link", v.id) + cap(btn("useVariant", "换到当天主线", "", "primary", v.id)) + (v.by === t.me || t.captain ? btn("removeVariant", "移除", "", "link", v.id) : ""))}</section>`;
   })}
   </details>`;

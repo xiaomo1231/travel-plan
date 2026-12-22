@@ -1,0 +1,45 @@
+# Optional workers. Only use together with compose.yaml.
+x-gateway: &gateway
+  restart: unless-stopped
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,size=256m,mode=1777
+  environment:
+    TRIP_URL: http://trip:4317
+    TRIP_GATEWAY_KEY: ${TRIP_GATEWAY_KEY:?Run sh gateway.sh qq init or sh gateway.sh wechat init}
+    TRIP_CHAT_PUSH: ${TRIP_CHAT_PUSH:-0}
+    NODE_OPTIONS: --max-old-space-size=1536
+  logging:
+    options:
+      max-size: "3m"
+      max-file: "2"
+services:
+  qq:
+    <<: *gateway
+    profiles: [qq]
+    build:
+      context: .
+      dockerfile: Dockerfile.chat
+      args:
+        CHAT_CHANNEL: qq
+    command: ["qq", "start"]
+    volumes:
+      - qqdata:/opt/escape/.travel-qq
+  wechat:
+    <<: *gateway
+    profiles: [wechat]
+    build:
+      context: .
+      dockerfile: Dockerfile.chat
+      args:
+        CHAT_CHANNEL: wechat
+    command: ["wechat", "start"]
+    volumes:
+      - wechatdata:/opt/escape/.travel-chat
+volumes:
+  qqdata:
+  wechatdata:

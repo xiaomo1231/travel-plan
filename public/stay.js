@@ -1,3 +1,4 @@
+import { period, scheduled, mine, changeover } from "./nights.js";
 import { days, day } from "./core.js";
 import { coords } from "./map.js";
 import {
@@ -15,7 +16,9 @@ import {
 // Only use a saved route for its original endpoints, direction and timetable.
 export function stayEdges(t, row, d) {
   const base = row.base;
-  if (!base || days(t) < 2 || d < 0 || d >= days(t)) return [];
+  const span = period(t, row);
+  if (!base || span.nights < 1 || d < span.start || d >= span.end + 1)
+    return [];
   const list = t.items
     .filter((x) => x.d === d)
     .sort((a, b) => a.time.localeCompare(b.time));
@@ -30,7 +33,7 @@ export function stayEdges(t, row, d) {
   };
   const routes = [];
   for (const out of [true, false]) {
-    if (out ? d === 0 : d === days(t) - 1) continue;
+    if (out ? d === span.start : d === span.end) continue;
     const stop = out ? list[0] : list.at(-1);
     const time = mins(stop.time);
     const end =
@@ -50,7 +53,8 @@ export function stayEdges(t, row, d) {
     const b = out ? stop : { ...hotel, time: "23:59" };
     const id = d + (out ? "a" : "b");
     const key = JSON.stringify([
-      t.city,
+      span.city,
+      ...(row.block || row.range ? [span.from, span.until, span.size] : []),
       day(t, d),
       row.id,
       id,
@@ -80,7 +84,12 @@ export function stayLeg(t, row, e) {
   const saved = t.stayRoutes?.[row.id]?.[e.id];
   const entry = saved?.key === e.key ? saved : t.checkLinks?.[e.key] || null;
   const k = legKey(t, e.a, e.b);
-  const result = leg({ ...t, legs: { [k]: entry || {} } }, e.a, e.b);
+  const span = period(t, row);
+  const result = leg(
+    { ...t, size: span.size, legs: { [k]: entry || {} } },
+    e.a,
+    e.b,
+  );
   const choices = entry
     ? result.options.filter((x) => entry.data[x.mode])
     : result.options;
@@ -115,6 +124,24 @@ export function stayLeg(t, row, e) {
     if (pick.mode === "transit" && Math.abs(leave - e.start) > 15)
       warnings.push("公交查询时刻与建议出发相差较大，请另查班次");
   }
+  if (row.block) {
+    if (
+      e.out &&
+      e.d === span.end &&
+      row.block.outAt &&
+      leave != null &&
+      leave > mins(row.block.outAt)
+    )
+      warnings.push("出门晚于退房时限，先退房并安顿行李");
+    if (
+      !e.out &&
+      e.d === span.start &&
+      row.block.inAt &&
+      arrive != null &&
+      arrive < mins(row.block.inAt)
+    )
+      warnings.push("早于入住时间，行李" + row.block.bags);
+  }
   const manual =
     !!pick &&
     entry?.manual?.mode === pick.mode &&
@@ -126,6 +153,8 @@ export function stayLeg(t, row, e) {
       : null;
   return {
     ...e,
+    owner: row.id,
+    group: row.block ? span.size : 0,
     manual,
     mode: pick?.mode,
     modeName: names[pick?.mode],
@@ -169,7 +198,10 @@ export function stayDay(t, row, d) {
 }
 export function evaluateStay(t, row) {
   if (!row.base || days(t) < 2) return null;
-  const daily = Array.from({ length: days(t) }, (_, d) => stayDay(t, row, d));
+  const span = period(t, row);
+  const daily = Array.from({ length: span.nights + 1 }, (_, d) =>
+    stayDay(t, row, d + span.start),
+  );
   const cents = daily.reduce((v, x) => v + x.cents, 0);
   return {
     daily,
@@ -183,11 +215,11 @@ export function evaluateStay(t, row) {
 }
 export function priceStay(t, row) {
   const report = evaluateStay(t, row);
-  const nights = days(t) - 1;
+  const { nights, size } = period(t, row);
   const roomCents = Math.round(
     (row.nightlyCents ?? row.night * row.rooms * 100) * nights,
   );
-  const computed = report && row.base.use;
+  const computed = report && (row.block || row.base.use);
   const paused =
     row.stale ||
     (nights < 1
@@ -203,8 +235,10 @@ export function priceStay(t, row) {
           : "");
   const cost = computed
     ? report.cents
-    : Math.round(row.commute * t.size * days(t) * 100);
-  const minutes = computed ? Math.round(report.minutes / days(t)) : row.minutes;
+    : Math.round(row.commute * size * (nights + 1) * 100);
+  const minutes = computed
+    ? Math.round(report.minutes / (nights + 1))
+    : row.minutes;
   const peak = computed ? report.peak : minutes;
   return {
     ...row,
@@ -219,15 +253,49 @@ export function priceStay(t, row) {
     over: Math.max(0, peak - (t.rhythm?.roundTrip || Infinity)),
   };
 }
-export function activeStay(t, d) {
-  const row = t.stayId && t.lodging?.find((x) => x.id === t.stayId && x.base);
-  if (!row) return null;
-  const today = stayDay(t, row, d);
+export function activeStay(t, d, person) {
+  const rows = scheduled(t, d).filter((row) => !person || mine(row, person));
+  if (!rows.length) return null;
+  const reports = rows.map((row) => stayDay(t, row, d));
+  const edges = reports.flatMap((v) => v.edges);
+  const outs = edges
+    .filter((e) => e.out)
+    .sort((a, b) => (a.leave ?? Infinity) - (b.leave ?? Infinity));
+  const backs = edges
+    .filter((e) => !e.out)
+    .sort((a, b) => (b.arrive ?? -Infinity) - (a.arrive ?? -Infinity));
+  // Parallel parties share the main itinerary. Keep the longer duration per direction, sum fares.
+  const minutes = [outs, backs].reduce(
+    (n, group) => n + Math.max(0, ...group.map((e) => e.minutes || 0)),
+    0,
+  );
+  const warnings = reports.flatMap((v, i) =>
+    !rows[i].base ? ["住处待标点"] : v.warnings,
+  );
+  const change = changeover(t, d, person);
+  if (change) warnings.push(change);
+  const combined = minutes + plan(t, d).minutes;
+  if (rows.length > 1 && t.rhythm?.daily && combined > t.rhythm.daily)
+    warnings.push("含住处通勤，超过全天上限");
+  if (rows.length > 1 && t.rhythm?.roundTrip && minutes > t.rhythm.roundTrip)
+    warnings.push("两端通勤合计超出偏好");
   return {
-    row,
-    ...today,
-    out: today.edges.find((e) => e.out),
-    back: today.edges.find((e) => !e.out),
+    ...reports[0],
+    minutes,
+    combined,
+    rows,
+    row: rows[0],
+    edges,
+    outs,
+    backs,
+    out: outs[0],
+    back: backs[0],
+    change,
+    warnings: [...new Set(warnings)],
+    unmapped: rows.filter((x) => !x.base).length,
+    missing: reports.some((x) => x.missing),
+    unpriced: reports.some((x) => x.unpriced),
+    cents: reports.reduce((n, x) => n + x.cents, 0),
   };
 }
 export function stayLine(e) {
@@ -248,8 +316,8 @@ export function stayLine(e) {
 }
 export function stayContext(t, offers) {
   return offers
+    .filter((x) => !x.stale && !x.block && !x.range)
     .map((row) => priceStay(t, row))
-    .filter((x) => !x.stale)
     .sort((a, b) => Number(b.id === t.stayId) - Number(a.id === t.stayId))
     .slice(0, 8)
     .map((x) => ({

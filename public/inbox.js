@@ -54,10 +54,11 @@ export function inboxUI({
            (
              v,
            ) => `<section class="dispatchRow"><div class="line"><b>${esc(v.label)}</b><span class="fill"></span>${btn("linkPrefs", "设置", "settings", "link", v.id)}${btn("unlinkChat", "解除", "", "link", v.id)}</div>
-       <small>${v.kind} · ${v.subscribed ? "已订阅" : v.topics ? "等待订阅" : "仅查询"}${v.slips ? " · 可晒单" : ""}<br>${v.lastIn ? "最近指令 " + stamp(v.lastIn) : "绑定后还没收到指令"}${v.lastOut ? " · 网关已提交 " + stamp(v.lastOut) : ""}</small>${v.lastFail > (v.lastOut || 0) ? `<p class="warn">${stamp(v.lastFail)} 投递未确认，可发 /trip 提醒 查询。</p>` : ""}</section>`,
+       <small>${v.kind} · ${v.subscribed ? "已订阅" : v.topics ? "等待订阅" : "仅查询"}${v.slips ? " · 可晒单" : ""}<br>${v.lastIn ? "最近指令 " + stamp(v.lastIn) : "绑定后还没收到指令"}${v.lastOut ? " · 网关已提交 " + stamp(v.lastOut) : ""}</small>${v.lastFail > (v.lastOut || 0) ? `<p class="warn">${stamp(v.lastFail)} 投递未确认，可发 /trip 提醒 查询。</p>` : ""}
+      ${v.queue?.length ? `<details><summary>待处理的提醒 · ${v.queue.length}</summary>${v.queue.map((x) => `<p>${{ ready: "等待发送", claimed: "网关处理中", failed: "提交失败", unknown: "未收到回执" }[x.status]} · ${esc(x.send)}</p>${["failed", "unknown"].includes(x.status) ? btn("retryNote", "核对后重发", "refresh-cw", "soft", v.id + ":" + x.seq) : ""}`).join("")}</details>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(
@@ -98,7 +99,8 @@ export function inboxUI({
       ${row(btn("watches", count ? "监控中 · " + count + " 项" : "酒店与机票", "bed", "link") + (t.captain ? btn("watch", t.weather ? "天气 · " + t.weather.city : "开启天气提醒", "cloud-sun", "link") : ""))}
       ${box.rows.some((x) => x.send) ? btn("shareAlerts", "整理群提醒", "messages-square", "soft") : ""}
       ${box.scheduler && count ? `<small>${!box.scheduler.started ? "后台已启动，等待首轮检查" : box.scheduler.started > box.scheduler.finished ? "正在检查到期任务" : "最近一轮后台检查 " + stamp(box.scheduler.finished)}${box.scheduler.failed && box.now - box.scheduler.failed < 3600000 ? " · 一小时内有任务中断" : ""}</small>` : ""}
-      ${box.scheduler && count ? `<p>${box.scheduler.busy} 项检查中 · ${box.scheduler.due} 项到期 · ${box.scheduler.blocked} 项需登录${box.scheduler.next ? "<br>下次计划复查 " + stamp(box.scheduler.next) : ""}</p>` : ""}
+      ${box.scheduler && count ? `<p>${box.scheduler.waiting ? "浏览器占用，" + box.scheduler.waiting + " 项排队 · " : ""}${box.scheduler.busy} 项检查中 · ${box.scheduler.due} 项到期 · ${box.scheduler.blocked} 项需登录${box.scheduler.next ? "<br>下次计划复查 " + stamp(box.scheduler.next) : ""}</p>` : ""}
+      ${box.scheduler?.sources?.length ? `<details class="dispatchHelp"><summary>按平台查看复查情况</summary>${box.scheduler.sources.map((s) => `<div class="dispatchRow"><b>${esc(s.name)} · ${s.total} 项</b><p>${s.review} 待核实　${s.blocked} 需登录　${s.failed} 失败</p><small>${s.success ? "最近读到报价 " + stamp(s.success) : "还未读到报价"}</small>${s.blocked ? btn("accounts", "处理登录", "key-round", "soft") : ""}</div>`).join("")}</details>` : ""}
       ${box.past.length ? `<details class="dispatchHelp"><summary>最近结束的提醒</summary>${box.past.map((x) => `<p>${esc(x.title)}<br><small>${stamp(x.at)} · ${esc(x.detail)}</small></p>`).join("")}</details>` : ""}`,
     );
   }
@@ -157,6 +159,19 @@ export function inboxUI({
       dialog.close();
       if (x.action === "day") await act("tab", "0");
       await act(x.action, x.ref);
+      return true;
+    }
+    if (a === "retryNote") {
+      const [link, seq] = id.split(":");
+      const v = state.links.find((x) => x.id === link),
+        x = v?.queue.find((n) => n.seq === +seq);
+      if (!x) throw Error("请刷新会话");
+      modal(
+        "确认重新投递",
+        `<p>${esc(v.kind)} · ${esc(v.label)}</p><blockquote>${esc(x.send)}</blockquote><small>未收到回执也可能已经送达，先在会话中确认，避免重复发送。重发遵守免打扰设置。</small><input type="hidden" name="id" value="${link}"><input type="hidden" name="seq" value="${seq}"><input type="hidden" name="content" value="${esc(x.send)}">`,
+        "retryDelivery",
+        "重新加入队列",
+      );
       return true;
     }
     if (a === "linkPrefs") {
@@ -234,7 +249,8 @@ export function inboxUI({
     bell,
     run,
     async submit(a, p) {
-      if (!["chatPrefs", "linkChat", "monitor"].includes(a)) return false;
+      if (!["retryDelivery", "chatPrefs", "linkChat", "monitor"].includes(a))
+        return false;
       await mutate(a, p);
       await open(a !== "monitor");
       return true;

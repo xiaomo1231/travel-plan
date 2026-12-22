@@ -19,15 +19,37 @@ export function hourlyGrid(hourly) {
   }
   return grid;
 }
-export function timely(t, now = Date.now()) {
-  const w = t.weather;
+// A travel date has one explicit forecast city. Do not fall back to a
+// different city if that report is stale, missing or unavailable.
+export function forecastFor(t, date) {
+  return t.skies?.find((x) => x.dates.includes(date))?.report || t.weather;
+}
+export function assignSky(t, dates, report) {
+  const replace = new Set(dates);
+  const keep = (t.skies || [])
+    .filter((x) => !report || x.report.city !== report.city)
+    .map((x) => ({ ...x, dates: x.dates.filter((d) => !replace.has(d)) }))
+    .filter((x) => x.dates.length);
+  if (report && report.city !== t.weather.city) {
+    const old = t.skies?.find((x) => x.report.city === report.city);
+    keep.push({
+      dates: [...new Set([...(old?.dates || []), ...dates])].sort(),
+      report,
+    });
+  }
+  if (keep.length > 7) throw Error("最多同时跟踪 8 个城市");
+  t.skies = keep;
+}
+export function timely(t, now = Date.now(), date) {
+  const w = forecastFor(t, date);
   return !!(w && !w.error && w.date <= now && now - w.date < 3 * 3600000);
 }
 export function weatherWindows(t, d, now = Date.now()) {
-  const w = t.weather,
-    date = day(t, d);
-  const valid = timely(t, now);
-  const zone = !!(w?.zone && t.monitor?.zone && w.zone !== t.monitor.zone);
+  const date = day(t, d),
+    w = forecastFor(t, date);
+  const valid = timely(t, now, date);
+  const clockZone = t.monitor?.zone || t.weather?.zone;
+  const zone = !!(w?.zone && clockZone && w.zone !== clockZone);
   const cutoff = t.monitor?.rain ?? 50;
   const hourly = valid && !zone && w.hourly?.[date];
   const rows = [];

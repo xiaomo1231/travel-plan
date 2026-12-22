@@ -1,9 +1,11 @@
-import { weatherPanel, exposures } from "./weather.js";
-import { dailyBrief } from "./brief.js";
+import { billKey, mine, period } from "./nights.js";
+import { priceStay } from "./stay.js";
+import { forecastFor, weatherPanel, exposures } from "./weather.js";
+import { dailyBrief, sharedDay } from "./brief.js";
 import { sharing } from "./access.js";
 import { workshop } from "./studio.js";
 import { stayUI, stayStrip } from "./stay-ui.js";
-import { quoteState } from "./quotes.js";
+import { lodgingInputs, quoteState } from "./quotes.js";
 import { onRoad } from "./onroad.js";
 import { meetFor, tripClock } from "./field.js";
 import { inboxUI, slip } from "./inbox.js";
@@ -127,6 +129,7 @@ function cache(x) {
       watches: shared.watches?.map(
         ({
           observations,
+          lead,
           attempts,
           change,
           candidates,
@@ -437,8 +440,8 @@ function render() {
         t,
         list,
         (id) =>
-          (id === "stayBase"
-            ? act("stayToday", t.stayId)
+          (id.startsWith("stayBase:")
+            ? act("stayToday", id.slice(9))
             : act("stop", id)
           ).catch(error),
         async (loc) => {
@@ -453,6 +456,7 @@ function render() {
         },
         onlineMap,
         plan(t, d).legs,
+        d,
       );
     $("article").scrollTop = scroll;
     const chosen = $(".chosen");
@@ -466,9 +470,9 @@ function render() {
   }
 }
 function forecast(date) {
-  const w = t.weather,
+  const w = forecastFor(t, date),
     f = w?.forecast.find((x) => x.date === date);
-  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${f ? weatherPanel(t, d, esc, btn) : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭", "", "link") : ""))}</div>`;
+  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${f ? weatherPanel(t, d, esc, btn) : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭全部天气", "", "link") : ""))}</div>`;
 }
 function timeline() {
   const list = listToday(),
@@ -864,7 +868,7 @@ async function act(a, id) {
     case "makeBrief": {
       if (
         !confirm(
-          "持链接者在 24 小时内可看今天的地点、时间、集合点、交通、行李建议与完成进度，旧链接失效。继续？",
+          "持链接者在 24 小时内可看今天的地点、时间、集合点、交通、天气、行李建议与完成进度，旧链接失效。继续？",
         )
       )
         return;
@@ -1222,10 +1226,59 @@ async function act(a, id) {
         "config",
       );
       return;
+    case "skyDates": {
+      const x = t.lodging?.find((x) => x.id === id)?.block;
+      const bounds = `min="${t.start}" max="${t.end}" required`;
+      const last = x
+        ? new Date(Date.parse(x.until) - 86400000).toISOString().slice(0, 10)
+        : day(t, d);
+      modal(
+        "按日期切换城市",
+        field(
+          "city",
+          "预报城市 · 留空恢复默认",
+          x?.city || forecastFor(t, day(t, d))?.city || "",
+          "text",
+          "maxlength=80",
+        ) +
+          grid(
+            field("from", "从", x?.from || day(t, d), "date", bounds) +
+              field("until", "至（含）", last, "date", bounds),
+          ) +
+          `<p>将城市名发给 Open-Meteo，覆盖所选日期的天气。跨城当天请选择主要游玩的城市，默认按住宿夜填入。跨时区请核对旅行时区。</p>`,
+        "watchLeg",
+        "保存并更新",
+      );
+      return;
+    }
     case "watch":
       modal(
         "天气提醒",
-        field("city", "城市", t.weather?.city || t.city, "text", "required") +
+        (t.weather
+          ? `<h3>按日期看天气</h3>${join(t.skies || [], (x) => `<p>${esc(x.report.place)} · ${x.dates.map((s) => s.slice(5)).join("、")}${x.report.error ? " · 更新失败" : ""}</p>`)}
+ ${row(
+   btn("skyDates", "指定日期", "calendar-days", "soft") +
+     join(
+       (t.lodging || []).filter((x) => x.block),
+       (x) =>
+         btn(
+           "skyDates",
+           x.block.city + " " + x.block.from.slice(5) + " 入住",
+           "bed-double",
+           "link",
+           x.id,
+         ),
+     ),
+ )}
+ <small>最多 8 个城市，每天只选一个。修改默认城市会保留其他城市的指定日期。</small>`
+          : "") +
+          field(
+            "city",
+            "默认城市",
+            t.weather?.city || t.city,
+            "text",
+            "required",
+          ) +
           "<p>把城市名发送给 Open-Meteo。服务运行时每小时左右更新，按提醒设置中的降水阈值标记行程。主线需自行确认修改。</p>" +
           btn("remind", "设置提醒条件", "settings", "link"),
         "watch",
@@ -1245,7 +1298,11 @@ async function act(a, id) {
           '"><input type="hidden" name="night" value="0">' +
           "<p>" +
           esc(q.name) +
-          " · 每间全程 " +
+          " · " +
+          w.date +
+          " 至 " +
+          w.end +
+          " · 每间合计 " +
           money(q.price * 100) +
           "</p><p>按同一单价估算多间，不保证库存。后续跟随同名监控报价，过期自动移出排名。</p>" +
           field("title", "住宿方案", q.name, "text", "required") +
@@ -1509,6 +1566,40 @@ async function act(a, id) {
         "识别并核对",
       );
       return;
+    case "roomBill": {
+      const house = lodgingInputs(t).find((x) => x.id === id);
+      if (!house?.block) throw Error("入住安排有变，请重新打开");
+      const b = house.block,
+        report = priceStay(t, house);
+      if (
+        period(t, house).size !==
+        t.members.filter((u) => mine(house, u.id)).length
+      )
+        throw Error("还有床位没指名，请先补全入住名单，或从账本手动记账");
+      if (t.bills.some((x) => x.stayBill === id)) throw Error("这段住宿已入账");
+      await act("bill", "");
+      const form = dialog.querySelector("form");
+      if (!form?.elements.amount) return;
+      form.insertAdjacentHTML(
+        "afterbegin",
+        `<input type="hidden" name="stayBill" value="${id}"><input type="hidden" name="stayKey" value="${esc(billKey(house))}"><p class="stayHint">${b.from} 至 ${b.until} · ${esc(house.title)}</p><small>${house.stale ? "报价需更新，请填写实际付款金额。" : "按估算房费预填，请改为实际付款额。"}核对付款人和分摊人，已入账的金额不会随报价变化。</small>`,
+      );
+      form.elements.amount.value = house.stale
+        ? ""
+        : (report.roomCents / 100).toFixed(2);
+      form.elements.title.value = (
+        "住宿 · " +
+        b.from.slice(5) +
+        " " +
+        house.title
+      ).slice(0, 120);
+      form.elements.spentOn.value = b.from;
+      form.elements.category.value = "住宿";
+      for (const c of form.querySelectorAll("[name=who]"))
+        c.checked = mine(house, c.value);
+      road.estimate();
+      return;
+    }
     case "bill":
       modal(
         "记一笔",
@@ -1791,7 +1882,12 @@ async function mutate(a, p) {
       bench.select(1);
       page = 1;
     }
-    if (a === "lodging" || a === "roomQuote") {
+    if (
+      a === "lodging" ||
+      a === "roomQuote" ||
+      a === "stayBlock" ||
+      a === "stayUnplan"
+    ) {
       page = 1;
       bench.select(2);
     }
@@ -1890,6 +1986,7 @@ document.onsubmit = async (e) => {
     a = e.submitter.value,
     p = Object.fromEntries(fd);
   if (p.date) p.d = (Date.parse(p.date) - Date.parse(t.start)) / 86400000;
+  if (a === "stayBlock") p.people = fd.getAll("people");
   if (a === "bill") p.who = fd.getAll("who");
   if (a === "create")
     p.style = [
@@ -1929,6 +2026,11 @@ document.onsubmit = async (e) => {
     if (a === "bill") kit.collectBill(t, p);
     if (a === "task" && ["行李", "出门前"].includes(p.group))
       p.title = p.group + " · " + p.title;
+    if (a === "chatConnect") {
+      await request(a, p);
+      await act("personalChat", "");
+      return;
+    }
     if (await bench.submit(a, p)) return;
     if (await road.submit(a, p)) return;
     if (await notices.submit(a, p)) return;
@@ -2016,49 +2118,7 @@ async function init() {
   if (location.hash.startsWith("#slip=")) return slip(location.hash.slice(6));
   if (location.hash.startsWith("#day=")) {
     const share = location.hash.slice(5);
-    const update = async () => {
-      const root = $("main");
-      root.className = "sectionPage";
-      try {
-        const r = await request("brief", { share });
-        root.innerHTML =
-          "<small>同行只读 · 每 30 秒更新</small><h1>" +
-          esc(r.title) +
-          "</h1><p>" +
-          esc(r.date) +
-          " · 集合地点 " +
-          esc(r.meet) +
-          "</p>" +
-          "<p>已排路程 " +
-          r.rideMinutes +
-          " 分钟" +
-          (r.rideIncomplete ? " · 部分路线待查" : "") +
-          "</p>" +
-          (r.bags ? "<p>行李 · " + esc(r.bags) + "</p>" : "") +
-          (r.items.find((x) => !x.done)
-            ? "<h3>下一站　" + esc(r.items.find((x) => !x.done).title) + "</h3>"
-            : "<h3>今天已走完</h3>") +
-          join(
-            r.items,
-            (x) =>
-              '<section class="entry"><b>' +
-              esc(x.time) +
-              "　" +
-              esc(x.title) +
-              (x.done ? " · 已完成" : "") +
-              "</b><p>" +
-              esc(x.ride) +
-              "</p></section>",
-          ) +
-          "<small>有效至 " +
-          new Date(r.expires).toLocaleString() +
-          "</small>";
-      } catch (e) {
-        root.textContent = e.message;
-      }
-    };
-    await update();
-    setInterval(update, 30000);
+    sharedDay($("main"), share, request, esc);
     return;
   }
   if (session) await refresh(true);

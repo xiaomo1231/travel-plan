@@ -29,7 +29,7 @@ export default {
     api.registerCommand({
       name: "trip",
       description:
-        "出逃计划 · 绑定、集合、住宿、预约、下一站、行程、方案、记账、查价、比价、攻略与进度、晒单与订阅",
+        "出逃计划 · 绑定、私聊认领与报到、集合、住宿、预约、下一站、行程、方案、记账、查价、比价、攻略与进度、晒单与订阅",
       acceptsArgs: true,
       requireAuth: true,
       async handler(ctx) {

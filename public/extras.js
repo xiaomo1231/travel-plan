@@ -1,3 +1,4 @@
+import { groupBase, routeCity } from "./nights.js";
 import { quoteState, quotePanel, movement } from "./quotes.js";
 import { describe, rhythmFields } from "./rhythm.js";
 import { imports } from "./imports.js";
@@ -169,13 +170,15 @@ ${c === l.choice ? (l.fixed ? "<small>已手动指定</small>" + cap(btn("choose
 ${l.checked ? "<p>最近查询 " + time(l.checked) + "</p>" : ""}${esc(l.errors.join("；"))}
 <p>路线快照不含实时拥堵。重庆巡游车按里程估算，不含低速等候、停车和动态加价。推荐综合时长、步行偏好、每人费用和迟到风险。</p>
 ${row(btn("map", "打开终点导航", "navigation", "soft", l.b.id) + cap(btn("traffic", "交通偏好", "sliders-horizontal")))}
-${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
+${cap(hidden(id) + field("city", "高德市内交通所在城市", routeCity(t, d), "text", "required"))}`,
         t.captain ? "route" : "",
         "联网重算本段",
       );
     },
     batch: async (t, d) => {
       if (!t.amap && !t.osrm) return actions.services(t);
+      if (!routeCity(t, d))
+        throw Error("当天涉及多个住宿城市，请逐段核对所在城市并单独算路");
       const list = plan(t, d)
         .legs.filter((l) => l.start && l.end)
         .sort((a, b) => (a.checked || "").localeCompare(b.checked || ""))
@@ -204,7 +207,7 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
         try {
           const next = await request("route", {
             id: list[i].a.id,
-            city: t.city,
+            city: routeCity(t, d),
             rev: t.rev,
           });
           if (t !== get().t) break;
@@ -227,7 +230,7 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
       modal(
         "搜索地点",
         field("q", "将关键词发送给高德", x.title) +
-          field("city", "城市", t.city),
+          field("city", "城市", routeCity(t, d)),
         "places",
         "查询候选位置",
       );
@@ -291,6 +294,14 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", t.city))}`,
         `${cap(
           row(
             btn("webPrice", "浏览器查价", "search", "primary") +
+              btn(
+                "monitorBatch",
+                "跨平台盯酒店",
+                "bed-double",
+                "soft",
+                "酒店",
+              ) +
+              btn("monitorBatch", "盯单程机票", "plane", "soft", "机票") +
               btn("deals", "抖音直播优惠", "video", "soft") +
               btn("accounts", "平台登录", "key-round", "link"),
           ) +
@@ -311,12 +322,12 @@ ${
     ${w.samples?.length ? `<h3>${esc(w.currency)} ${w.samples[0].price}</h3><details><summary>参考记录 · ${w.samples.length}</summary>${join(w.samples, (q) => `<p>${time(q.at)}　${esc(w.currency)} ${q.price}</p>`)}</details>` : "<p>等待首次复查</p>"}
     ${cap(row(btn("checkPrice", "复查网页", "refresh-cw", "link", w.id) + (w.candidates?.length ? btn("reviewPage", "查看推荐", "", "link", w.id) : "") + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + btn("removeWatch", "删除", "", "link", w.id)))}</section>`
         : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}</p>
-${status(w)}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
+${status(w)}${w.lead && !w.lead.seen ? `<p class="warn">${esc(w.lead.label)} ${esc(w.currency)} ${w.lead.price} 在目标以内，未核实总价</p>` : ""}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
 ${w.alert && !quoteState(w) ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${movement(w) ? "同名报价变化 " + movement(w).change.toFixed(2) + "（" + movement(w).percent + "%）" : w.history.length > 1 ? "上次产品或条件不同" : ""}</p>` : ""}
-${cap(w.hotel && w.date === t.start && w.end === t.end && !quoteState(w) ? btn("linkLodging", "合并房费与通勤", "bed", "soft", w.id) : "")}${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
+${cap(w.hotel && w.date >= t.start && w.end <= t.end && !quoteState(w) ? btn("linkLodging", "合并房费与通勤", "bed", "soft", w.id) : "")}${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
 <details><summary>报价记录 · ${w.history.length}</summary>${join(w.history, (q) => `<p>${time(q.at)}　${q.price}　${esc(q.name)} ${/^https:\/\/(www\.)?google\.com\//.test(q.link) ? `<a target="_blank" rel="noreferrer" href="${esc(q.link)}">复核</a>` : ""}</p>`)}</details>
-${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice || w.change ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
+${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw", "link", w.id) + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + (w.alert || w.notice || w.change || (w.lead && !w.lead.seen) ? btn("readWatch", "已读", "", "link", w.id) : "") + btn("removeWatch", "删除", "", "link", w.id)))}</section>`,
   ) ||
   "<p>还没设置监控。酒店按一间房整个入住期的报价比较；机票按指定人数的单程查询返回价比较。未指定名称时最低价可能来自不同产品。</p>"
 }`,
@@ -340,8 +351,7 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
         "提取并预览",
       ),
     bagsForm: (t, d) => {
-      const stay =
-        d === 0 && t.lodging?.find((x) => x.id === t.stayId && x.base);
+      const stay = groupBase(t, d);
       const prev = t.bagAdvice?.[d]?.input;
       const planned = stay
         ? [
@@ -377,7 +387,7 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
         throw Error("先标记酒店或附近地点，或添加酒店查价任务。");
       modal(
         "先去酒店，还是存车站？",
-        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${(prev && opts.some(([key]) => key === prev.hotel) ? prev.hotel === id : !planned.length && !hotels.length && i === 1) ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名", prev?.hotelName)}${hotels.length || stay?.watch ? cap(choice("fresh", "接口酒店先查最新价（付费，网页报价请手动复核）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", prev?.manualPrice || "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", prev?.manualTarget || "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"], prev?.early)}${grid(field("checkin", "最早办理入住", prev?.checkin || "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", prev?.deadline || "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", prev?.meetMinutes || 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}${cap((t.ai ? choice("useAI", "请 AI 复核可行路线（只发送时长与费用等数据）", true) : "") + "<small>计算后小队会看到首站建议。确认加入行程后才会增减站点。</small>")}`,
+        `<p>比较当天首站集合、第二站游玩和最后一站回酒店。只列当天入住且有坐标的酒店报价。先核对订单、地址与前台答复，默认的时间均为演示假设。</p><label>酒店报价或附近地标<select name="hotel">${join(opts, ([id, title], i) => `<option value="${id}" ${(prev && opts.some(([key]) => key === prev.hotel) ? prev.hotel === id : !planned.length && !hotels.length && i === 1) ? "selected" : ""}>${esc(title)}</option>`)}</select></label>${field("hotelName", "用地标估算时，可填写实际酒店名", prev?.hotelName)}${hotels.length || stay?.watch ? cap(choice("fresh", "接口酒店先查最新价（付费，网页报价请手动复核）")) : ""}<details><summary>手动核对房价（仅地标方案）</summary>${grid(field("manualPrice", "一间全程实价", prev?.manualPrice || "", "number", 'min="0.01" step="0.01"') + field("manualTarget", "可接受上限", prev?.manualTarget || "", "number", 'min="0.01" step="0.01"'))}</details>${select("early", "前台能否提前寄存", ["尚未确认", "已确认能寄存", "不接受提前寄存"], prev?.early || (stay?.block?.bags === "可寄存" ? "已确认能寄存" : stay?.block?.bags === "不可寄存" ? "不接受提前寄存" : "尚未确认"))}${grid(field("checkin", "最早办理入住", prev?.checkin || stay?.block?.inAt || "14:00", "time", "required") + field("deadline", "取件截止（自行核实）", prev?.deadline || "21:00", "time", "required"))}${number("meetMinutes", "集合与出站所需分钟", prev?.meetMinutes || 15, 1, 240)}${cap(t.amap || t.osrm ? choice("precise", "为缺失路段查询路网（最多 5 段，消耗接口额度）") : "")}${cap((t.ai ? choice("useAI", "请 AI 复核可行路线（只发送时长与费用等数据）", true) : "") + "<small>计算后小队会看到首站建议。确认加入行程后才会增减站点。</small>")}`,
         "compareBags",
         "生成行李建议",
       );

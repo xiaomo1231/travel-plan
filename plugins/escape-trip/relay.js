@@ -25,7 +25,9 @@ export async function call(payload) {
     (url.protocol !== "https:" &&
       !(
         url.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+        (["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+          (process.env.TRIP_CONTAINER === "1" &&
+            url.href === "http://trip:4317/"))
       ))
   )
     throw Error("网关地址不可用");

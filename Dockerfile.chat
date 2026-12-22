@@ -1,0 +1,15 @@
+FROM node:24-bookworm-slim
+WORKDIR /opt/escape
+ARG CHAT_CHANNEL
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git && apt-get clean
+RUN case "$CHAT_CHANNEL" in \
+    qq) plugin='@tencent-connect/openclaw-qqbot@2.0.4' ;; \
+    wechat) plugin='@tencent-weixin/openclaw-weixin@2.4.10' ;; \
+    *) exit 2 ;; esac && \
+    npm install --prefix /opt/escape --ignore-scripts --no-fund --no-audit --save-exact openclaw@2026.12.16 "$plugin" && \
+    mkdir -p .travel-qq/state .travel-chat/state && chown -R node:node .travel-qq .travel-chat
+COPY chat.mjs ./
+COPY plugins/escape-trip ./plugins/escape-trip
+ENV TRAVEL_CHAT_MODULES=/opt/escape/node_modules TRIP_CONTAINER=1
+USER node
+ENTRYPOINT ["node", "chat.mjs"]

@@ -1,4 +1,4 @@
-import { weatherSummary } from "./weather.js";
+import { forecastFor, timely, weatherSummary } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
 import { day, days } from "./core.js";
 import { plan, names, clock } from "./legs.js";
@@ -41,7 +41,11 @@ export function dailyBrief(t, d, now = Date.now()) {
         (count ? " · 已到 " + count + " 人" : ""),
     );
   const stay = activeStay(t, d);
-  if (stay?.out && next === v.items[0]) lines.push(stayLine(stay.out));
+  if (stay?.change) lines.push("换住处，退房前核对寄存和交通。");
+  if (stay?.out && next === v.items[0])
+    lines.push(
+      (stay.outs.length > 1 ? "各组最早 · " : "") + stayLine(stay.out),
+    );
   if (next) {
     lines.push("下一站　" + next.time + " " + next.title);
     const inbound = v.legs.find((x) => x.b === next);
@@ -63,15 +67,15 @@ export function dailyBrief(t, d, now = Date.now()) {
       else lines.push("上一站到这里的路程待核实");
     }
   } else lines.push(v.items.length ? "当天已全部打卡" : "当天还没有安排");
-  if (stay?.back) lines.push(stayLine(stay.back));
-  const f =
-    t.weather &&
-    !t.weather.error &&
-    now - t.weather.date < 10800000 &&
-    t.weather?.forecast?.find((x) => x.date === date);
+  if (stay?.back)
+    lines.push(
+      (stay.backs.length > 1 ? "各组最晚 · " : "") + stayLine(stay.back),
+    );
+  const sky = forecastFor(t, date);
+  const f = timely(t, now, date) && sky?.forecast?.find((x) => x.date === date);
   if (f && f.rain != null)
     lines.push(
-      t.weather.city +
+      sky.city +
         " · 降水概率 " +
         f.rain +
         "%" +
@@ -112,4 +116,108 @@ export function dailyBrief(t, d, now = Date.now()) {
   const n = (t.variants || []).filter((x) => x.d === d).length;
   if (n) lines.push("当天有 " + n + " 条备选，队长确认前仍按主线走");
   return lines.join("\n").slice(0, 1450);
+}
+export function shareAnswers(r) {
+  const index = r.items.findIndex((x) => !x.done);
+  const next = r.items[index],
+    before = r.items[index - 1];
+  const place = next
+    ? next.time + "　" + next.title
+    : r.items.length
+      ? "今天已走完"
+      : "还没排当天行程";
+  return [
+    ["在哪集合？", r.meet],
+    ["下一站去哪？", place],
+    [
+      "怎么过去？",
+      !next
+        ? "没有待完成的行程"
+        : !before
+          ? "请按个人出发位置导航到首站"
+          : before.ride
+            ? "从" + before.title + "出发 · " + before.ride
+            : "这段路还没核实，先和同伴确认",
+    ],
+    ["行李放哪？", r.bags || "今天没有已确认的行李安排，请先问队长。"],
+    ["需要带伞吗？", r.rain || "暂无可用的降水预报。"],
+  ];
+}
+
+export function sharedDay(root, share, request, esc) {
+  let selected = 1,
+    latest = null,
+    loading = false,
+    expires;
+  const render = () => {
+    if (!latest || Date.now() >= latest.expires) {
+      root.textContent = "分享已过期，请联系队长。";
+      return;
+    }
+    const r = latest,
+      next = r.items.find((x) => !x.done);
+    const answers = shareAnswers(r);
+    const line = answers[selected][1],
+      count = r.items.filter((x) => x.done).length;
+    root.innerHTML = `<section class="dayShare">
+ <small>出逃计划　/　同行只读 · ${esc(r.date)}</small>
+ <h1>${esc(r.title)}</h1>
+ <p>已走 ${count} / ${r.items.length} 站　·　路上 ${r.rideMinutes} 分钟${r.rideIncomplete ? "（部分待查）" : ""}</p>
+ <div class="quickQuestions">${answers.map(([label], i) => `<button type="button" data-question="${i}" aria-pressed="${i === selected}">${label}</button>`).join("")}</div>
+ <div class="shareAnswer"><strong aria-live="polite">${esc(line)}</strong>
+ ${next && [1, 2].includes(selected) ? `<p><a rel="noreferrer" target="_blank" href="https://uri.amap.com/search?keyword=${encodeURIComponent(next.title)}&amp;callnative=0">高德查地点 ↗</a>　<a rel="noreferrer" target="_blank" href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(next.title)}">Google 地图 ↗</a></p><small>按名称搜索，请核对城市和入口。</small>` : ""}
+ <button type="button" data-copy-answer>复制到聊天</button></div>
+ <h3>当天行程</h3>
+ ${r.items.map((x) => `<div class="shareStop ${x === next ? "next" : ""}"><time>${esc(x.time)}</time><div><b>${esc(x.title)}${x.done ? " · 已完成" : x === next ? " · 下一站" : ""}</b>${x.ride ? `<p>去下一站 · ${esc(x.ride)}</p>` : ""}</div></div>`).join("")}
+ <p><small>每 30 秒自动更新 · 有效至 ${new Date(r.expires).toLocaleString()}</small></p>
+ </section>`;
+    root.querySelectorAll("[data-question]").forEach(
+      (button) =>
+        (button.onclick = () => {
+          selected = Number(button.dataset.question);
+          render();
+          root
+            .querySelector('[aria-pressed="true"]')
+            ?.focus({ preventScroll: true });
+        }),
+    );
+    root.querySelector("[data-copy-answer]").onclick = async (e) => {
+      const el = e.currentTarget;
+      try {
+        await navigator.clipboard.writeText(
+          r.date + " · " + answers[selected][0] + "\n" + line,
+        );
+        el.textContent = "已复制";
+      } catch {
+        el.textContent = "请长按文字复制";
+      }
+    };
+  };
+  const update = async () => {
+    if (loading) return;
+    loading = true;
+    try {
+      const r = await request("brief", { share });
+      if (JSON.stringify(latest) !== JSON.stringify(r)) {
+        latest = r;
+        render();
+        clearTimeout(expires);
+        expires = setTimeout(render, Math.max(0, r.expires - Date.now() + 100));
+      }
+    } catch (e) {
+      latest = null;
+      clearTimeout(expires);
+      root.textContent = e.message;
+    } finally {
+      loading = false;
+    }
+  };
+  root.className = "sectionPage";
+  void update();
+  setInterval(() => {
+    if (!document.hidden) void update();
+  }, 30000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) void update();
+  });
 }
