@@ -19,6 +19,9 @@ Object.assign(process.env, {
   WEB_PUSH_CONTACT: "",
   TRIP_GATEWAY_KEY: "",
   SERPAPI_KEY: "",
+  AI_BASE: "https://model.invalid/v1",
+  AMAP_KEY: "",
+  OSRM_URL: "",
 });
 const browser = await chromium.launch({
   channel: process.env.TRAVEL_BROWSER,
@@ -80,6 +83,38 @@ chromium.launch = async (opts) => {
     return ctx;
   };
   return instance;
+};
+const upstream = globalThis.fetch;
+const modelRequests = [];
+globalThis.fetch = async (url, opts) => {
+  const u = new URL(url);
+  if (u.hostname === "127.0.0.1" || u.hostname === "localhost")
+    return upstream(url, opts);
+  if (u.href !== "https://model.invalid/v1/chat/completions")
+    throw Error("检查禁止外部请求");
+  const context = JSON.parse(
+    JSON.parse(opts.body).messages[1].content.split("\n")[0],
+  );
+  modelRequests.push(context.work);
+  const plans = [
+    {
+      name: "山城午后",
+      items: [
+        { title: "不应该出现的行程", d: 0, time: "08:00" },
+        { title: "交通茶馆", category: "用餐", d: 1, time: "12:00", stay: 60 },
+        {
+          title: "黄桷坪涂鸦街",
+          category: "游玩",
+          d: 1,
+          time: "13:30",
+          stay: 60,
+        },
+      ],
+    },
+  ];
+  return Response.json({
+    choices: [{ message: { content: JSON.stringify({ plans }) } }],
+  });
 };
 const { server } = await import("../server.js");
 if (!server.listening) await once(server, "listening");
@@ -146,6 +181,23 @@ try {
   await page.locator("#roadPanel").waitFor();
   await click("day", 1);
   await fits();
+  await click("scheduleTry");
+  await page.fill('dialog [name="depart"]', "11:40");
+  await page.fill('dialog [name="approach"]', "0");
+  await page.click(".trialDeadline summary");
+  await page.selectOption('dialog [name="limitStop"]', { index: 2 });
+  await page.fill('dialog [name="limitTime"]', "13:05");
+  await page.locator("#simulation").waitFor();
+  await page.fill('dialog [name="depart"]',"12:05");
+  await click("repairTry",0);
+  await page.locator(".trimmed").first().waitFor();
+  await page.locator(".travelFix").scrollIntoViewIfNeeded();
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({ path: join(dir, "timing.png") });
+  await click("delayTry", 0);
+  assert.equal(await page.inputValue("[name=limitStop]"), "");
+  await close();
   await click("day", 0);
   await click("inbox");
   await click("phoneSettings");
@@ -185,6 +237,42 @@ try {
   assert.equal(await page.locator(".pocketSlip").count(), 0);
   await close();
   await click("tab", 1);
+  await click("config");
+  await page.fill('dialog [name="key"]', "fixture-only");
+  await submit();
+  await page.locator(".routeSheet summary").first().click();
+  await click("generate", 0);
+  await page.check('dialog input[value="深度"]');
+  await page.check('dialog [name="partial"]');
+  await page.selectOption('dialog [name="firstDay"]', "1");
+  assert.equal(await page.inputValue('dialog [name="lastDay"]'), "1");
+  assert.match(
+    await page.locator(".refineCount").textContent(),
+    /重排 1 天.*2 次/,
+  );
+  await fits();
+  if (process.env.PHONE_CAPTURE) {
+    await page.screenshot({ path: join(dir, "scope.png") });
+    await page.setViewportSize({ width: 1340, height: 900 });
+    await fits();
+    await page.screenshot({ path: join(dir, "desktop.png") });
+    await page.setViewportSize({ width: 320, height: 740 });
+  }
+  await submit();
+  await click("previewDraft");
+  await page.locator("dialog[open] h2").filter({hasText:"审阅规划草稿"}).waitFor();
+  assert.deepEqual(
+    modelRequests.map((x) => x.range),
+    [
+      [1, 1],
+      [1, 1],
+    ],
+  );
+  const draft = await page.locator("dialog").textContent();
+  assert.match(draft, /交通茶馆/);
+  assert.match(draft, /重庆北站北广场/);
+  assert.doesNotMatch(draft, /不应该出现/);
+  await close();
   await click("studioTab", 1);
   await click("findGuidePages");
   await fits();
@@ -337,9 +425,22 @@ try {
     .waitFor();
   await page.locator("dialog .slipPreview").evaluate((img) => img.decode());
   await close();
+  await page.route("**/api", (route) =>
+    route.fulfill({ status: 503, body: "unavailable" }),
+  );
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page
+    .getByText("离线 · 可暂存", { exact: true })
+    .waitFor({ state: "attached" });
+  await page.unroute("**/api");
   await page.context().setOffline(true);
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.locator("#roadPanel").waitFor();
+  await click("pocket");
+  await click("offlineSettings");
+  await page.getByText("离线页面文件齐全").waitFor();
+  await fits();
+  await close();
   await click("pocket");
   await click("slipBook");
   await page.locator("dialog [data-a=keepSlip]").waitFor();

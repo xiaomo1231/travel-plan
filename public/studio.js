@@ -76,7 +76,7 @@ export function workshop({
     return `<section class="draftStatus" aria-live="polite"><div class="line"><strong>${running ? "正在规划" : ready ? "草稿已完成" : "规划已暂停"} · ${esc(j.depth)}</strong><small>${stamp(j.updated)}</small></div>
    <p>${esc(j.message || j.stage)}${running ? "，可以离开页面。" : ""}</p>
    ${stages(j)}${j.changed ? '<p class="warn">队伍要求、收藏或主线有变化，旧稿只能查看，请重新规划。</p>' : ""}
-   ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed ? btn("resumePlan", "从断点继续", "play", "soft", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
+   ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed ? btn("resumePlan", "从断点继续", "play", "soft", j.id) : "") + (j.shorter && !j.changed ? btn("shortenPlan", "拆短这一段再试", "split", "link", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
   }
   function itinerary(t, p, k, catalog, privateView = false) {
     const a = audit(t, p.items),
@@ -113,6 +113,7 @@ export function workshop({
         .filter(({ x }) => x.d === z.d)
         .sort((a, b) => a.x.time.localeCompare(b.x.time));
       return `<section class="routeDay"><div class="line"><b>${day(t, z.d).slice(5)}　第 ${z.d + 1} 天</b><small>${z.minutes} 分钟在路上${score?.days[z.d] ? " · " + score.days[z.d] + " 人偏爱这天" : ""}</small></div>
+      ${z.deadline ? `<p class="stayHint">${esc(z.deadline)}</p>` : ""}
       ${join(z.hotel, (s) => `<p class="stayHint">${esc(s)}</p>`)}
       ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
       ${join(items, ({ x, i }, n) => {
@@ -243,6 +244,12 @@ export function workshop({
   function generate(t, id, parent) {
     const selected = id !== "" && id != null;
     const local = !parent && t.notes.some((x) => x.spots?.length);
+    const dates = (key, label, d) =>
+      `<label>${label}<select name="${key}">${join(indices(t), (n) => `<option value="${n}" ${n === d ? "selected" : ""}>${n + 1} · ${day(t, n).slice(5)}</option>`)}</select></label>`;
+    const scope =
+      selected && days(t) > 1
+        ? `<div class="refineDates">${choice("partial", "只重排指定日期")}<div class="refineWindow" hidden><div class="grid">${dates("firstDay", "从哪天开始", 0)}${dates("lastDay", "排到哪天", 0)}</div><small>其余日期保留原方案的站点和已查交通。模型会看到全程概要，以便衔接。餐宿和备选说明只为重排日期生成。</small></div><p class="refineCount" aria-live="polite"></p></div>`
+        : "";
     const options = [
       ["快速", "先看几条走法", t.ai ? "1 次模型请求" : "本地模板或收藏"],
       ...(t.ai
@@ -270,7 +277,7 @@ export function workshop({
    <fieldset class="depthChoice"><legend>规划深度</legend>${join(options, ([key, title, text]) => `<label><input name="depth" type="radio" value="${key}" ${key === (selected ? "认真" : "快速") ? "checked" : ""}><span><b>${key}</b>　${title}<small>${text}</small></span></label>`)}</fieldset>
    ${
      t.ai
-       ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
+       ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${scope}${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
    <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + '<small>先查目的地、日期和公开路线要求，认真最多 3 次，深度最多 6 次。</small><label class="followup">深度规划 · 按初稿补查<select name="followup"><option value="0">不追加搜索</option><option value="3">最多再查 3 站</option><option value="6">最多再查 6 站</option><option value="12">最多再查 12 站</option></select><small>把城市、日期和共享资料里出现的站名发给搜索服务，查入口、预约、分店或餐费。优先已关联预约的站点。</small></label>' : "<small>未接入搜索，将使用已有资料。</small>"}
    ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），候选与计划住处坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small></div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
    <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
@@ -287,6 +294,37 @@ export function workshop({
       if (t.ai) {
         dialog.querySelector(".aiOptions").hidden = local;
         dialog.querySelector(".networkOptions").hidden = depth === "快速";
+        const panel = dialog.querySelector(".refineDates");
+        if (panel) {
+          const partial = panel.querySelector("[name=partial]");
+          const enabled = !local && depth !== "快速";
+          panel.hidden = !enabled;
+          partial.disabled = !enabled;
+          const active = enabled && partial.checked;
+          panel.querySelector(".refineWindow").hidden = !active;
+          const first = panel.querySelector("[name=firstDay]"),
+            last = panel.querySelector("[name=lastDay]");
+          if (+last.value < +first.value) last.value = first.value;
+          for (const opt of last.options)
+            opt.disabled = +opt.value < +first.value;
+          const n = +last.value - +first.value + 1;
+          for (const radio of dialog.querySelectorAll(
+            ".depthChoice [name=depth]",
+          )) {
+            if (["认真", "深度"].includes(radio.value))
+              radio.nextElementSibling.querySelector("small").textContent =
+                Math.ceil((active ? n : days(t)) / 5) *
+                  (radio.value === "认真" ? 1 : 2) +
+                " 次模型请求";
+          }
+          panel.querySelector(".refineCount").textContent = active
+            ? "重排 " +
+              n +
+              " 天，预计请求模型 " +
+              Math.ceil(n / 5) * (depth === "深度" ? 2 : 1) +
+              " 次"
+            : "";
+        }
         const order = dialog.querySelector(".orderCheck");
         if (order)
           order.hidden =
@@ -300,6 +338,11 @@ export function workshop({
       }
     };
     dialog.querySelector(".depthChoice").onchange = update;
+    dialog.querySelector(".refineDates")?.addEventListener("change", (e) => {
+      if (e.target.name === "firstDay")
+        dialog.querySelector("[name=lastDay]").value = e.target.value;
+      update();
+    });
     dialog
       .querySelector("[name=checkRoutes]")
       ?.addEventListener("change", update);
@@ -513,6 +556,24 @@ export function workshop({
         });
         builder(t, "back");
         return true;
+      case "shortenPlan": {
+        const j = t.planning;
+        if (!j?.shorter || j.id !== id) throw Error("请刷新后重新查看规划进度");
+        const [a, b] = j.shorter;
+        if (
+          confirm(
+            "将第 " +
+              (a + 1) +
+              " 至 " +
+              (b + 1) +
+              " 天拆成两段，再从断点继续？与直接继续相比，预计多请求模型 " +
+              (j.depth === "深度" ? 2 : 1) +
+              " 次，可能产生费用。",
+          )
+        )
+          await mutate("resumePlan", { id, shorten: true, stamp: j.stamp });
+        return true;
+      }
       case "pausePlan":
       case "resumePlan":
       case "discardPlan":
@@ -678,6 +739,7 @@ export function workshop({
       const local = !t.ai || p.depth === "用收藏排路线";
       if (local && t.round && !confirm("这会替换候选和投票，确定继续？"))
         throw Error("已保留原候选。");
+      if (local || p.depth === "快速") delete p.partial;
       await mutate(local ? "generate" : "startPlan", p);
       return true;
     }

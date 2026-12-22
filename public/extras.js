@@ -52,11 +52,16 @@ export function extras({
   function status(w) {
     const next = !w.active
       ? "已暂停"
-      : w.loginRequired
-        ? "等待登录验证"
-        : w.next > Date.now()
-          ? (w.failures ? "重试 " : "下次 ") + time(w.next)
-          : "等待后台复查";
+      : w.loginRequired || w.waitingForLogin
+        ? "同平台等待登录验证"
+        : w.hold
+          ? esc(w.hold.reason) +
+            " · " +
+            time(Math.max(w.next || 0, w.hold.until)) +
+            " 后重试"
+          : w.next > Date.now()
+            ? (w.failures ? "重试 " : "下次 ") + time(w.next)
+            : "等待后台复查";
     const notes = [
       next,
       quoteState(w),

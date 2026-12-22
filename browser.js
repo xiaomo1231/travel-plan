@@ -1,3 +1,4 @@
+import { serviceError } from "./availability.js";
 import {
   searchTarget,
   searchPage,
@@ -297,9 +298,19 @@ async function open(code, target, kind, visible, account) {
       if (browser) void browser.close().catch(() => {});
     });
     page.setDefaultTimeout(8000);
-    await page
+    const response = await page
       .goto(target.url, { waitUntil: "domcontentloaded", timeout: 30000 })
-      .catch(() => {});
+      .catch(() => null);
+    if (response)
+      session.problem = serviceError(
+        response.status(),
+        response.headers()["retry-after"],
+      );
+    else if (!/^https:\/\//.test(page.url()))
+      session.problem = {
+        issue: "network",
+        reason: "页面连接未完成，请检查部署机网络后再读",
+      };
     return session;
   } catch {
     proxy.close();
@@ -410,6 +421,27 @@ export async function loginAction(code, p) {
     active.delete(code);
   }
 }
+// Two matching readings of a visible rate guard against stale placeholder
+// amounts during hydration. Never join fields across snapshots.
+export async function stableRates(first, readAgain) {
+  if (first.reason || !first.cards?.length) return first;
+  let prev = first;
+  for (let i = 0; i < 3; i++) {
+    const curr = await readAgain();
+    if (!curr) return { reason: "报价页正在跳转，请确认页面后再读" };
+    if (curr.reason) return curr;
+    if (prev.title === curr.title) {
+      const keys = new Set((prev.cards || []).map((c) => JSON.stringify(c)));
+      const cards = (curr.cards || []).filter((c) =>
+        keys.has(JSON.stringify(c)),
+      );
+      if (cards.length && (cards.length === curr.cards.length || i === 2))
+        return { ...curr, cards };
+    }
+    prev = curr;
+  }
+  return { reason: "页面报价仍在变化，请等日期、人数和价格稳定后重读" };
+}
 export async function browse(code, p, scheduled = false) {
   const visible =
     headed && !scheduled && (!virtual || !!p.interactive || !!p.retry);
@@ -457,6 +489,17 @@ export async function browse(code, p, scheduled = false) {
       throw Error("浏览窗口已过期，请重新打开链接");
     const page = session.context.pages().at(-1);
     if (!page || page.isClosed()) throw Error("浏览窗口已关闭，请重新打开链接");
+    if (!p.retry && session.problem)
+      return {
+        ...session.problem,
+        source: session.source,
+        platformId: platformFor(session.source)?.id,
+        personal: !!session.account,
+        kind,
+        at: Date.now(),
+        retry: visible ? session.id : undefined,
+        windowExpires: session.display ? session.expires : undefined,
+      };
     await page.waitForTimeout(p.retry ? 500 : 5500);
     if (!p.retry && kind === "price" && session.source === "携程") {
       // The date strip often renders several seconds before the actual offers.
@@ -545,16 +588,26 @@ export async function browse(code, p, scheduled = false) {
         return fail(visible ? tip : "未到达搜索页，请用平台分享链接导入。");
       }
       if (meta.manual && !p.retry) return fail(tip);
-      const snapshot = await page.evaluate(visibleLinks);
-      if (page.url() !== here) return fail("页面已跳转，请确认当前页面再读。");
-      if (snapshot.needsLogin) return denied();
-      const items = candidates(
-        snapshot.rows,
-        meta.mode,
-        meta.source,
-        sourceLink,
-        remember,
-      );
+      // Wait for actual detail links, not just the search page shell.
+      let items = [];
+      for (let n = 0; n < 4; n++) {
+        if (n) await page.waitForTimeout(900);
+        if (page.url() !== here)
+          return fail("页面已跳转，请确认当前页面再读。");
+        const snapshot = await page.evaluate(visibleLinks).catch(() => null);
+        if (page.url() !== here)
+          return fail("页面已跳转，请确认当前页面再读。");
+        if (snapshot?.needsLogin) return denied();
+        if (!snapshot) continue;
+        items = candidates(
+          snapshot.rows,
+          meta.mode,
+          meta.source,
+          sourceLink,
+          remember,
+        );
+        if (items.length) break;
+      }
       if (!items.length)
         return fail(
           visible
@@ -668,7 +721,19 @@ export async function browse(code, p, scheduled = false) {
         if (result.reason) return fail(result.reason);
         return success({ ...out, ...result });
       }
-      const offers = offersFrom("", kind, data.rooms || []);
+      const settled = await stableRates(
+        { title: data.title, cards: data.rooms || [] },
+        async () => {
+          await page.waitForTimeout(750);
+          if (page.url() !== target.url) return null;
+          const r = await page.evaluate(readDianping, type).catch(() => null);
+          if (!r || page.url() !== target.url) return null;
+          return { ...r, cards: r.rooms || [] };
+        },
+      );
+      if (settled.reason) return fail(settled.reason);
+      out.title = settled.title;
+      const offers = offersFrom("", kind, settled.cards);
       if (!offers.length)
         return fail(
           "没有读到带房型的可订报价。可以先收藏这家店，或展开房型后再读。餐饮人均和团购券不计入房费。",
@@ -737,6 +802,19 @@ export async function browse(code, p, scheduled = false) {
     if (!data || page.url() !== target.url)
       return fail("页面还在加载或发生了跳转");
     if (data.reason) return fail(data.reason);
+    if (
+      kind === "price" &&
+      ["美团", "携程"].includes(target.source) &&
+      data.cards?.length
+    ) {
+      data = await stableRates(data, async () => {
+        await page.waitForTimeout(750);
+        if (page.url() !== target.url) return null;
+        const r = await page.evaluate(readDocument, kind).catch(() => null);
+        return page.url() === target.url ? r : null;
+      });
+      if (data.reason) return fail(data.reason);
+    }
     out.credit = target.credit;
     if (kind === "price" || kind === "deal") out.productLink = target.safe;
     out.source = target.source;
@@ -784,7 +862,19 @@ export async function browse(code, p, scheduled = false) {
       }
       return success({ ...out, ...result, frames: data.frames });
     }
-    const offers = offersFrom(data.body, kind, data.cards);
+    let offers = offersFrom(data.body, kind, data.cards);
+    // Plain body text has no safe rate boundary. Keep only a private
+    // clue and never qualify it as a structured offer or unit estimate.
+    if (kind === "price" && !data.cards)
+      offers = offers
+        .filter(
+          (o) => !/订单|支付|手机号|乘机人|身份证|1[3-9]\d{9}/.test(o.snippet),
+        )
+        .map((o) => ({
+          ...o,
+          unstructured: true,
+          label: "页面文字 · 待查房型或航班",
+        }));
     if (!offers.length)
       return fail(
         kind === "deal"

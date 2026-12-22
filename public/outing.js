@@ -25,12 +25,23 @@ export function swapKey(t, d) {
     t.currency,
     t.traffic,
     t.rhythm,
-    dayList(t, d).map((x) => [x.id, x.title, x.time, x.stay, coords(x, t)]),
+    meetFor(t, d).key,
+    dayList(t, d).map((x) => [
+      x.id,
+      x.title,
+      x.time,
+      x.stay,
+      x.done,
+      x.category,
+      x.bag,
+      coords(x, t),
+    ]),
     plan(t, d).legs.map((l) => [
       l.choice?.mode,
       l.choice?.minutes,
       l.choice?.total,
       l.checked,
+      l.options.map((o) => [o.mode, o.minutes, o.total, o.currency]),
     ]),
     dueList(t, d).map((x) => [
       x.stop,
@@ -173,8 +184,16 @@ export function project(x, depart, mode) {
     const missed = deadlines.filter(
       (y) => y.due < Math.max(at, leave + (y.approach || 0)),
     );
+    const outbound = route.legs[i];
+    const stay = outbound?.stay ?? s.stay ?? 45;
+    const cut = Math.min(
+      flexible(s, deadlines, stay),
+      Math.max(0, Math.trunc(x.trim?.[s.id] || 0)),
+    );
     rows.push({
       s,
+      stay,
+      cut,
       at,
       arrival,
       ride,
@@ -187,12 +206,130 @@ export function project(x, depart, mode) {
       late: Math.max(0, at - mins(s.time)),
       label: clock(at),
     });
-    const outbound = route.legs[i];
     leave =
-      at +
-      (outbound?.stay ?? s.stay ?? 45) +
-      (outbound?.rest || 0) +
-      (i === start ? x.wait || 0 : 0);
+      at + stay - cut + (outbound?.rest || 0) + (i === start ? x.wait || 0 : 0);
   }
   return rows;
+}
+
+function flexible(s, deadlines, stay) {
+  // Never suggest skipping a booking, dropping a meal or using up rest time.
+  if (
+    s.done ||
+    s.bag ||
+    deadlines.length ||
+    !["游玩", "自由"].includes(s.category)
+  )
+    return 0;
+  return Math.max(0, Math.min(Math.floor(stay / 2), stay - 20));
+}
+
+// Work backwards from each commitment, preserving scheduled starts and buffers.
+// A fixed start later than the propagated bound cannot be fixed by leaving earlier.
+export function timeLimit(rows) {
+  let tight = null,
+    incomplete = false;
+  for (const [i, row] of rows.entries()) {
+    for (const slot of row.deadlines) {
+      if (row.uncertain) {
+        incomplete = true;
+        continue;
+      }
+      let latest = slot.due;
+      let stuck = "";
+      for (let n = i; n >= 0; n--) {
+        const r = rows[n];
+        if (latest < mins(r.s.time)) stuck = r.s.title;
+        latest -= Math.max(r.ride + r.buffer, n === i ? slot.approach || 0 : 0);
+        if (n) latest -= r.leave - rows[n - 1].at;
+      }
+      const v = {
+        latest,
+        stuck,
+        title: slot.title,
+        due: slot.due,
+        stop: row.s.title,
+      };
+      if (
+        !tight ||
+        (stuck && !tight.stuck) ||
+        (!!stuck === !!tight.stuck && latest < tight.latest)
+      )
+        tight = v;
+    }
+  }
+  return { tight, incomplete };
+}
+
+// Compare one change of transport on the first leg and a shorter visit.
+// Always re-simulate the full remainder, since unused gaps absorb delays.
+export function recoverTime(x, depart, mode, rows = project(x, depart, mode)) {
+  if (
+    !rows.some((r) => r.missed.length) ||
+    rows.some((r) => r.uncertain && r.deadlines.length)
+  )
+    return [];
+  const options = Number.isInteger(x.approach) ? [] : x.inbound?.options || [];
+  const first = options.find((c) => c.mode === mode) || x.inbound?.choice;
+  const faster = options.filter((c) => c.minutes < first?.minutes);
+  const solutions = [];
+  for (const c of [first, ...faster]) {
+    const trim = {};
+    const run = () => project({ ...x, trim }, depart, c?.mode);
+    let trial = run();
+    for (let i = 0; i < trial.length; i++) {
+      if (!trial[i].missed.length) continue;
+      for (let k = i - 1; k >= 0 && trial[i].missed.length; k--) {
+        const r = trial[k],
+          id = r.s.id;
+        const cap = flexible(r.s, r.deadlines, r.stay);
+        const current = trim[id] || 0;
+        if (cap <= current) continue;
+        const before = trial[k + 1].at;
+        trim[id] = cap;
+        const full = run();
+        if (full[k + 1].at === before) {
+          trim[id] = current;
+          continue;
+        }
+        if (full[i].missed.length) {
+          trial = full;
+          continue;
+        }
+        let low = current,
+          high = cap;
+        while (high - low > 1) {
+          const mid = Math.floor((low + high) / 2);
+          trim[id] = mid;
+          if (run()[i].missed.length) low = mid;
+          else high = mid;
+        }
+        trim[id] = high;
+        trial = run();
+      }
+      if (trial[i].missed.length) break;
+    }
+    if (trial.some((r) => r.missed.length)) continue;
+    // Remove any unnecessary cuts before offering the change.
+    for (const id of Object.keys(trim)) {
+      const minutes = trim[id];
+      delete trim[id];
+      if (run().some((r) => r.missed.length)) trim[id] = minutes;
+    }
+    trial = run();
+    const cuts = trial.filter((r) => r.cut);
+    solutions.push({
+      rows: trial,
+      mode: c?.mode,
+      change: c !== first ? c : null,
+      cuts,
+      shortened: cuts.reduce((s, r) => s + r.cut, 0),
+    });
+  }
+  return solutions
+    .sort(
+      (a, b) =>
+        a.shortened - b.shortened || Number(!!a.change) - Number(!!b.change),
+    )
+    .slice(0, 3);
 }

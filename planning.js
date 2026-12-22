@@ -17,6 +17,8 @@ import { coords } from "./public/map.js";
 import { bookingWarnings, dueList } from "./public/field.js";
 import {
   legKey,
+  clock,
+  mins,
   dayList,
   plan as trafficPlan,
   straight,
@@ -31,17 +33,53 @@ function mergeParts(parts, name) {
   }
   return { ...extras, name, items: parts.flatMap((x) => x.items) };
 }
+// Some compatible servers return text parts or a fenced code block.
+// Don't guess at incomplete JSON or accept hidden reasoning as a route.
+export function planOutput(choice) {
+  if (choice?.finish_reason === "length") throw Error("model-length");
+  if (choice?.finish_reason === "content_filter" || choice?.message?.refusal)
+    throw Error("model-refusal");
+  const content = choice?.message?.content;
+  const text = Array.isArray(content)
+    ? content
+        .filter((x) => x?.type === "text" && typeof x.text === "string")
+        .map((x) => x.text)
+        .join("")
+    : content;
+  if (typeof text !== "string" || !text.trim()) throw Error("model-empty");
+  if (text.length > 100000) throw Error("model-length");
+  const visible = text.replace(/<think\b[^>]*>[\s\S]*?<\/think>/gi, "");
+  const body = visible.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1] || visible;
+  let value;
+  try {
+    value = JSON.parse(
+      body.slice(body.indexOf("{"), body.lastIndexOf("}") + 1),
+    );
+  } catch {
+    throw Error("model-format");
+  }
+  if (!Array.isArray(value?.plans) || !value.plans.length)
+    throw Error("model-format");
+  return value.plans;
+}
+function splitRange(j) {
+  if (j.depth === "快速" || j.plans || !j.segments) return;
+  const segment = j.segments[j.parts?.length || 0];
+  if (segment && segment[0] < segment[1]) return segment;
+}
 const active = "running";
 const hours = 3600000;
 const clean = (s) =>
   String(s || "")
     .trim()
     .slice(0, 2000);
-function topics(t, depth) {
+function topics(t, depth, scope) {
+  const start = scope ? day(t, scope.from) : t.start;
+  const end = scope ? day(t, scope.to) : t.end;
   const cities = [
     ...new Set(
       scheduled(t)
-        .filter((x) => x.block)
+        .filter((x) => x.block && x.block.from <= end && x.block.until >= start)
         .map((x) => x.block.city),
     ),
   ];
@@ -49,12 +87,12 @@ function topics(t, depth) {
     .join(" ")
     .slice(0, 90);
   return [
-    city + " " + t.start + " 交通 预约 景点 开放",
+    city + " " + start + " 交通 预约 景点 开放",
     city + " 美食 本地餐馆 特色菜 人均",
-    city + " 住宿片区 地铁 通勤 " + t.start,
+    city + " 住宿片区 地铁 通勤 " + start,
     ...(depth === "深度"
       ? [
-          city + " " + t.start + " 闭馆 避雷 节假日 限流",
+          city + " " + start + " 闭馆 避雷 节假日 限流",
           city + " 雨天 室内 小众 路线",
           city +
             " " +
@@ -249,6 +287,93 @@ export function assessOrder(t, items, { d, i, changed }) {
     saved: a.minutes - b.minutes,
   };
 }
+// A refinement is scoped on the server. The model never gets to rewrite
+// the other dates, even if it emits a complete trip in both passes.
+function selection(t, p, seed, parent) {
+  if (!p.partial) return;
+  if (!seed || !["认真", "深度"].includes(p.depth))
+    throw Error("请选择原方案，并使用认真或深度规划");
+  const from = +p.firstDay,
+    to = +p.lastDay;
+  if (
+    ![p.firstDay, p.lastDay].every((x) => /^\d+$/.test(String(x))) ||
+    !Number.isSafeInteger(from) ||
+    !Number.isSafeInteger(to) ||
+    from < 0 ||
+    to >= days(t) ||
+    from > to
+  )
+    throw Error("请核对需要重排的日期");
+  if (from === 0 && to === days(t) - 1) return;
+  const kept = seed.items
+    .filter((x) => x.d < from || x.d > to)
+    .map((x) => (x.id ? x : { ...x, id: randomUUID() }));
+  const ids = new Set(kept.map((x) => x.id));
+  const report = parent || t.round?.report || {};
+  const refs = new Set(kept.flatMap((x) => x.refs || []));
+  const links = {};
+  for (const d of new Set(kept.map((x) => x.d))) {
+    for (const base of scheduled(t, d)) {
+      for (const e of stayEdges({ ...t, items: kept }, base, d)) {
+        if (report.hotelLinks?.[e.key]) links[e.key] = report.hotelLinks[e.key];
+      }
+    }
+  }
+  return {
+    from,
+    to,
+    kept,
+    catalog: (report.catalog || []).filter((x) => refs.has(x.id)),
+    links,
+    legs: Object.fromEntries(
+      Object.entries(parent?.legs || t.legs || {}).filter(([key]) => {
+        const [a, b] = key.split("|");
+        return ids.has(a) && ids.has(b);
+      }),
+    ),
+  };
+}
+function keepOtherDays(j) {
+  const { kept, catalog } = j.scope;
+  const numbers = new Map();
+  for (const source of catalog) {
+    // A newer snippet at the same URL is not evidence for the older statement.
+    let copy = j.catalog.find(
+      (x) =>
+        x.url === source.url &&
+        x.title === source.title &&
+        x.text === source.text &&
+        JSON.stringify(x.spots) === JSON.stringify(source.spots) &&
+        x.at === source.at,
+    );
+    if (!copy) {
+      copy = { ...source, id: j.catalog.length + 1 };
+      j.catalog.push(copy);
+    }
+    numbers.set(source.id, copy.id);
+  }
+  j.scope.kept = kept.map((x) => ({
+    ...x,
+    refs: (x.refs || []).map((n) => numbers.get(n)).filter(Boolean),
+  }));
+  j.notes.push(
+    "仅重排第 " +
+      (j.scope.from + 1) +
+      (j.scope.from === j.scope.to ? "" : " 至 " + (j.scope.to + 1)) +
+      " 天，保留其他日期的站点和已查路程。新餐宿与备选说明仅针对重排日期，请核对两端接驳。",
+  );
+}
+function whole(j, p) {
+  return j.scope
+    ? {
+        ...p,
+        items: [...j.scope.kept, ...p.items].sort(
+          (a, b) => a.d - b.d || a.time.localeCompare(b.time),
+        ),
+      }
+    : p;
+}
+
 export function planningQueue({
   db,
   read,
@@ -320,6 +445,7 @@ export function planningQueue({
       stamp,
       depth,
       recoverable: !!j.previous,
+      shorter: state === "paused" ? splitRange(j) : undefined,
       message,
       stage,
       updated,
@@ -379,6 +505,23 @@ export function planningQueue({
     if (p.action === "resumePlan") {
       if (!j || j.id !== p.id || j.state !== "paused" || j.basis !== basis(t))
         throw Error("任务或队伍要求已变化，请重新规划");
+      if (p.shorten === true) {
+        const range = splitRange(j);
+        if (!range || p.stamp !== j.stamp)
+          throw Error("本段已变化，请刷新后再拆分");
+        const [a, b] = range,
+          mid = Math.floor((a + b) / 2);
+        j.segments.splice(j.parts.length, 1, [a, mid], [mid + 1, b]);
+        j.notes.push(
+          "第 " +
+            (a + 1) +
+            " 至 " +
+            (b + 1) +
+            " 天已拆为两段，请核对第 " +
+            (mid + 1) +
+            " 天晚间与次日接驳。",
+        );
+      }
     } else {
       if (
         j &&
@@ -388,11 +531,14 @@ export function planningQueue({
       if (p.fromDraft && !j) throw Error("草稿已变更，请重新选择");
       if (!["快速", "认真", "深度"].includes(depth))
         throw Error("请选择规划深度");
-      const queries =
-        p.research && depth !== "快速" && t.searchKey ? topics(t, depth) : [];
       const seed =
         p.seed !== "" && p.seed != null ? (j || t).plans[Number(p.seed)] : null;
       if (p.seed !== "" && p.seed != null && !seed) throw Error("原方案已变更");
+      const scope = selection(t, p, seed, j);
+      const queries =
+        p.research && depth !== "快速" && t.searchKey
+          ? topics(t, depth, scope)
+          : [];
       const round = results(t);
       j = {
         previous: j ? { ...j, previous: undefined } : null,
@@ -437,7 +583,10 @@ export function planningQueue({
         checks: 0,
         matched: 0,
         notes: [],
-        legs: {},
+        scope,
+        prices: scope ? [...((j || t.round?.report)?.prices || [])] : [],
+        hotelLinks: scope?.links,
+        legs: scope?.legs || {},
         queriesDone: {},
         positions: {},
         roads: {},
@@ -460,9 +609,25 @@ export function planningQueue({
           j.message =
             e.name === "TimeoutError"
               ? "请求超时。请核对模型或网络后继续。"
-              : e.message === "changed"
-                ? "队伍要求或行程有变动，请放弃旧稿后重新规划。"
-                : "本步未完成。请检查模型、额度与 JSON 输出后继续。";
+              : e.message?.startsWith("partial-days:")
+                ? "模型遗漏第 " +
+                  e.message.slice(13) +
+                  " 天。已保留原方案，继续后重新请求这一段。"
+                : e.message === "changed"
+                  ? "队伍要求或行程有变动，请放弃旧稿后重新规划。"
+                  : "本步未完成。请检查模型、额度与 JSON 输出后继续。";
+          const problems = {
+            "model-length":
+              "模型输出达到长度上限。可拆短日期或在模型服务中提高输出上限。",
+            "model-empty": "模型没有返回正文，请确认当前模型能输出文字。",
+            "model-format": "没有读到完整的路线 JSON，请核对模型输出格式。",
+            "model-refusal": "模型未提供这次路线，可调整需求后重新规划。",
+            "model-auth": "模型服务拒绝访问，请检查 API 密钥和模型权限。",
+            "model-limit": "模型服务限流或额度不足，请稍后再试或核对额度。",
+            "model-outage": "模型服务暂时不可用，已保存进度。",
+          };
+          if (Object.hasOwn(problems, e.message))
+            j.message = problems[e.message];
           write(j);
         }
       } finally {
@@ -537,6 +702,7 @@ export function planningQueue({
         ...all.filter((x) => x.spots.length).slice(0, 12),
         ...all.filter((x) => !x.spots.length).slice(0, 24),
       ].map((x, i) => ({ ...x, id: i + 1 }));
+      if (j.scope) keepOtherDays(j);
       if (j.errors)
         j.notes.push(j.errors + " 组搜索无可用资料，未核实的信息仍须确认。");
     }
@@ -549,7 +715,12 @@ export function planningQueue({
     };
     const call = async (payload) => {
       const current = fresh();
-      j.prices ??= priceSnapshot(current);
+      // Preserve the first version used for each quote, including watches
+      // that become available between the draft and its review.
+      j.prices ??= [];
+      for (const q of priceSnapshot(current)) {
+        if (!j.prices.some((x) => x.id === q.id)) j.prices.push(q);
+      }
       j.calls = (j.calls || 0) + 1;
       step();
       return ask(
@@ -561,6 +732,29 @@ export function planningQueue({
           work: {
             constraintsToResolve: preflight(publicTrip),
             seed: j.seed,
+            reviseOnly: j.scope ? [j.scope.from, j.scope.to] : undefined,
+            dates: Array.from(
+              { length: payload.range[1] - payload.range[0] + 1 },
+              (_, i) => {
+                const d = payload.range[0] + i;
+                return {
+                  d,
+                  date: day(t, d),
+                  city: routeCity(t, d) || "换城日，请核对住处和接驳",
+                  stays: scheduled(t, d).map((s) => ({
+                    city: period(t, s).city,
+                    hotel: s.title,
+                  })),
+                  due: dueList(t, d)
+                    .filter((r) => !r.done)
+                    .map((r) => ({
+                      kind: r.kind,
+                      stop: r.stopTitle,
+                      by: clock(mins(r.time) - r.buffer),
+                    })),
+                };
+              },
+            ),
             feedback: j.feedback,
             catalog: j.catalog,
             ...payload,
@@ -578,9 +772,19 @@ export function planningQueue({
       );
     };
     const span = j.depth === "快速" ? days(t) : 5;
+    const first = j.scope?.from ?? 0,
+      beyond = j.scope ? j.scope.to + 1 : days(t);
+    const selected = (x) => x.d >= first && x.d < beyond;
     j.parts ??= [];
-    for (let start = j.parts.length * span; start < days(t); start += span) {
-      const end = Math.min(days(t), start + span) - 1;
+    j.segments ??= Array.from(
+      { length: Math.ceil((beyond - first) / span) },
+      (_, i) => [
+        first + i * span,
+        Math.min(beyond, first + (i + 1) * span) - 1,
+      ],
+    );
+    for (let index = j.parts.length; index < j.segments.length; index++) {
+      const [start, end] = j.segments[index];
       step("编排 " + day(t, start) + " 至 " + day(t, end));
       const drafts = await call({
         range: [start, end],
@@ -595,7 +799,26 @@ export function planningQueue({
           items: x.items.filter((y) => y.d >= start && y.d <= end),
         }))
         .filter((x) => x.items.length);
-      if (!part.length) throw Error("range");
+      if (!part.length)
+        throw Error(
+          j.scope
+            ? "partial-days:" +
+                Array.from(
+                  { length: end - start + 1 },
+                  (_, i) => start + i + 1,
+                ).join("、")
+            : "range",
+        );
+      if (j.scope) {
+        part.splice(1);
+        const filled = new Set(part[0].items.map((x) => x.d));
+        const missing = Array.from(
+          { length: end - start + 1 },
+          (_, i) => start + i,
+        ).filter((d) => !filled.has(d));
+        if (missing.length)
+          throw Error("partial-days:" + missing.map((d) => d + 1).join("、"));
+      }
       j.parts.push(part);
       step();
     }
@@ -608,12 +831,21 @@ export function planningQueue({
               j.parts[0][0].name,
             ),
           ];
+    if (j.scope && !j.merged) {
+      j.plans = j.plans.map((p) => whole(j, p));
+      j.merged = true;
+    }
     await enrich(j, t, j.plans, step, fresh);
     if (j.depth === "深度") {
       j.revised ??= [];
       const original = j.plans[0];
       if (j.limit && !j.supplemented) {
-        j.targets ??= targeted(t, original.items, j.catalog, j.limit);
+        j.targets ??= targeted(
+          t,
+          original.items.filter(selected),
+          j.catalog,
+          j.limit,
+        );
         for (const [i, target] of j.targets.entries())
           await collect(target.q, `逐站补查 · ${i + 1}/${j.targets.length}`);
         if (j.targets.length) addReferences(j);
@@ -623,7 +855,7 @@ export function planningQueue({
         step();
       }
       if (!j.orderIdeas) {
-        await compareOrders(j, t, original.items, step, fresh);
+        await compareOrders(j, t, original.items.filter(selected), step, fresh);
       }
       const before = audit(
         {
@@ -633,18 +865,18 @@ export function planningQueue({
         },
         original.items,
       );
-      for (
-        let start = j.revised.length * span;
-        start < days(t);
-        start += span
-      ) {
-        const end = Math.min(days(t), start + span) - 1;
+      for (let index = j.revised.length; index < j.segments.length; index++) {
+        const [start, end] = j.segments[index];
         step("复核交通与预约 · 第 " + (start + 1) + " 至 " + (end + 1) + " 天");
         const within = (x) => x.d >= start && x.d <= end;
         const items = original.items.filter(within);
         try {
+          if (j.reviewBlocked) throw Error("skip-request");
           const [v] = await call({
             range: [start, end],
+            prior: j.revised
+              .flatMap((p) => p.items.map((x) => x.title))
+              .slice(-100),
             draft: items.map(({ id, loc, ...rest }) => rest),
             issues: before.issues,
             fullTripSpending: {
@@ -683,8 +915,16 @@ export function planningQueue({
             v.items.sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
           }
           j.revised.push(v);
-        } catch {
+        } catch (e) {
           fresh();
+          if (
+            ["model-limit", "model-auth", "model-outage"].includes(e.message)
+          ) {
+            j.reviewBlocked = true;
+            j.notes.push(
+              "模型服务限流、授权失败或暂不可用，已停止余下的复核请求。",
+            );
+          }
           j.notes.push(
             "第 " +
               (start + 1) +
@@ -692,11 +932,11 @@ export function planningQueue({
               (end + 1) +
               " 天二次复核失败，保留原稿。",
           );
-          j.revised.push({ ...j.parts[start / span][0], items });
+          j.revised.push({ ...j.parts[index][0], items });
         }
         step();
       }
-      const alt = mergeParts(j.revised, original.name + " · 复核稿");
+      const alt = whole(j, mergeParts(j.revised, original.name + " · 复核稿"));
       await enrich(j, t, [alt], step, fresh);
       const after = audit(
         {
@@ -729,7 +969,36 @@ export function planningQueue({
                 /预约|关联地点|到场|集合|赶不上|迟到|前一段交通/.test(w),
             ),
           );
+        const risks = [];
+        // Fewer warnings by deleting a visit or replacing priced options with
+        // missing data is not a robust improvement.
+        const loss = (p, d) =>
+          p.items.filter(
+            (x) =>
+              x.d === d &&
+              ["游玩", "用餐", "交通"].includes(x.category) &&
+              support(j.catalog, x).platforms > 0,
+          ).length;
+        for (const z of after.daily) {
+          if (!selected(z)) continue;
+          const had = original.items.filter((x) => x.d === z.d);
+          const has = alt.items.filter((x) => x.d === z.d);
+          const label = "第 " + (z.d + 1) + " 天";
+          if (
+            had.some((x) => x.category === "用餐") &&
+            !has.some((x) => x.category === "用餐")
+          )
+            risks.push(label + "没有保留用餐");
+          if (loss(alt, z.d) < loss(original, z.d))
+            risks.push(label + "有非推广同名资料的站点减少");
+          if (z.unknown > before.daily[z.d].unknown)
+            risks.push(label + "待查路段增加");
+        }
+        if (after.priceGaps > before.priceGaps) risks.push("未计价路段增加");
+        if (risks.length)
+          j.notes.push("复核稿需确认 · " + risks.slice(0, 8).join("，") + "。");
         const prefer =
+          !risks.length &&
           !newProblems &&
           after.count <= before.count &&
           after.unknown <= before.unknown;
@@ -758,6 +1027,20 @@ export function planningQueue({
       }
     }
     fresh();
+    for (const [i, p] of j.plans.entries()) {
+      const filled = new Set(p.items.map((x) => x.d));
+      const missing = Array.from({ length: days(t) }, (_, d) => d).filter(
+        (d) => !filled.has(d),
+      );
+      if (missing.length)
+        j.notes.push(
+          "方案 " +
+            (i + 1) +
+            " 缺少第 " +
+            missing.map((d) => d + 1).join("、") +
+            " 天，可从这套继续规划，选择缺失日期补排。",
+        );
+    }
     let rejected = 0;
     for (const p of j.plans)
       for (const x of p.items) {
@@ -773,6 +1056,8 @@ export function planningQueue({
       );
     j.stage = "待队长审阅";
     j.state = "ready";
+    delete j.scope;
+    delete j.segments;
     delete j.parts;
     delete j.revised;
     delete j.roads;
@@ -836,7 +1121,44 @@ export function planningQueue({
     step("核对地点与路段");
     const points = t.items.filter((x) => x.loc);
     for (const plan of plans) {
-      for (const x of plan.items) {
+      const candidate = { ...t, items: plan.items };
+      const timeline = Array.from({ length: days(t) }, (_, d) => d)
+        .filter((d) => !j.scope || (d >= j.scope.from && d <= j.scope.to))
+        .map((d) => ({
+          d,
+          list: dayList(candidate, d),
+          open: dueList(t, d).filter((r) => !r.done && r.stop),
+        }));
+      const priority = ({ open, d }, s) =>
+        open.some((r) => r.stopTitle === s.title)
+          ? 0
+          : s.category === "交通" ||
+              /机场|车站|火车站|高铁站|航站楼|客运站|码头/.test(s.title)
+            ? 1
+            : s.category === "集合" ||
+                t.meetings?.[d]?.place === s.title ||
+                (!d && t.meet === s.title)
+              ? 2
+              : 4;
+      const ordered = (a, b) =>
+        a.rank - b.rank || a.index - b.index || a.d - b.d;
+      // Cover different dates before spending the whole lookup budget on day one.
+      const pins = timeline
+        .flatMap((slot) =>
+          slot.list.map((x, index) => ({
+            x,
+            index,
+            d: slot.d,
+            rank: Math.min(
+              priority(slot, x),
+              slot.list[index + 1]
+                ? priority(slot, slot.list[index + 1]) + 0.25
+                : 5,
+            ),
+          })),
+        )
+        .sort(ordered);
+      for (const { x } of pins) {
         if (coords(x, t)) continue;
         const city = routeCity(t, x.d);
         if (!city) continue;
@@ -873,9 +1195,9 @@ export function planningQueue({
           if (j.addresses?.[k]) x.match = j.addresses[k];
         }
       }
-      for (let d = 0; d < days(t); d++) {
-        const candidate = { ...t, items: plan.items };
-        const list = dayList(candidate, d);
+      const tasks = [];
+      for (const slot of timeline) {
+        const { d, list } = slot;
         if (j.network)
           for (const base of scheduled(t, d)) {
             j.hotelLinks ??= {};
@@ -884,63 +1206,88 @@ export function planningQueue({
                 !e.pinned ||
                 e.same ||
                 t.stayRoutes?.[base.id]?.[e.id]?.key === e.key ||
-                e.key in j.hotelLinks ||
-                j.checks - (j.orderChecks || 0) >= 12
+                e.key in j.hotelLinks
               )
                 continue;
-              fresh();
-              j.checks++;
-              let result = null;
-              try {
-                const v = await lookup(t, e.a, e.b, period(t, base).city);
-                result = {
-                  key: e.key,
-                  data: compact(v.data),
-                  checked: v.checked,
-                };
-              } catch {}
-              fresh();
-              j.hotelLinks[e.key] = result;
-              step();
+              tasks.push({
+                d,
+                index: e.out ? 0 : 1,
+                rank: e.out ? Math.min(priority(slot, e.stop), 3) : 4,
+                base,
+                e,
+              });
             }
           }
         if (!routeCity(t, d)) continue;
         for (let i = 1; i < list.length; i++) {
           const a = list[i - 1],
-            b = list[i],
-            from = coords(a, t),
-            to = coords(b, t);
-          if (!from || !to) continue;
-          const unique = (s) =>
-            points.filter(
-              (y) =>
-                y.d === s.d &&
-                y.title === s.title &&
-                JSON.stringify(y.loc) === JSON.stringify(s.loc),
-            );
-          const left = unique(a),
-            right = unique(b);
-          if (left.length === 1 && right.length === 1) {
-            const known =
-              t.legs?.[
+            b = list[i];
+          if (!coords(a, t) || !coords(b, t)) continue;
+          tasks.push({
+            d,
+            index: i - 1,
+            a,
+            b,
+            rank: Math.min(priority(slot, b), priority(slot, a) + 1),
+          });
+        }
+      }
+      for (const { a, b, d, e, base } of tasks.sort(ordered)) {
+        const available = j.network && j.checks - (j.orderChecks || 0) < 12;
+        if (e) {
+          if (!available || e.key in j.hotelLinks) continue;
+          fresh();
+          j.checks++;
+          let result = null;
+          try {
+            const v = await lookup(t, e.a, e.b, period(t, base).city);
+            result = { key: e.key, data: compact(v.data), checked: v.checked };
+          } catch {}
+          fresh();
+          j.hotelLinks[e.key] = result;
+          step();
+          continue;
+        }
+        const key = legKey(t, a, b);
+        const unique = (s) =>
+          points.filter(
+            (y) =>
+              y.d === s.d &&
+              y.title === s.title &&
+              JSON.stringify(y.loc) === JSON.stringify(s.loc),
+          );
+        const left = unique(a),
+          right = unique(b);
+        const known =
+          left.length === 1 && right.length === 1
+            ? t.legs?.[
                 legKey(t, { ...a, id: left[0].id }, { ...b, id: right[0].id })
-              ];
-            if (known?.data && !j.network) j.legs[legKey(t, a, b)] = known;
+              ]
+            : null;
+        if (!j.network) {
+          if (known?.data) j.legs[key] = known;
+          continue;
+        }
+        const k = roadId(t, a, b);
+        if (!(k in j.roads) && available) {
+          fresh();
+          j.checks++;
+          try {
+            j.roads[k] = await lookup(t, a, b, routeCity(t, d));
+          } catch {
+            j.roads[k] = null;
           }
-          if (!j.network) continue;
-          const k = roadId(t, a, b);
-          if (!(k in j.roads) && j.checks - (j.orderChecks || 0) < 12) {
-            fresh();
-            j.checks++;
-            try {
-              j.roads[k] = await lookup(t, a, b, routeCity(t, d));
-            } catch {
-              j.roads[k] = null;
-            }
-            fresh();
-            step();
-          }
-          if (j.roads[k]) j.legs[legKey(t, a, b)] = j.roads[k];
+          fresh();
+          step();
+        }
+        if (j.roads[k]) j.legs[key] = j.roads[k];
+        else if (!(k in j.roads) && known?.data) {
+          j.legs[key] = known;
+          if (!j.reusedLegs)
+            j.notes.push(
+              "本次查路额度已用完，部分同日、同时间和同标点路段沿用上次记录。请核对记录时间。",
+            );
+          j.reusedLegs = true;
         }
       }
     }

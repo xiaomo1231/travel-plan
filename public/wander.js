@@ -2,7 +2,13 @@ import { coords } from "./map.js";
 import { day } from "./core.js";
 import { clock, dist, mins, names } from "./legs.js";
 import { onDay } from "./field.js";
-import { lockedStop, project, swapKey } from "./outing.js";
+import {
+  lockedStop,
+  project,
+  swapKey,
+  recoverTime,
+  timeLimit,
+} from "./outing.js";
 
 const stamp = (at) =>
   new Date(at).toLocaleString("zh-CN", {
@@ -240,13 +246,25 @@ export function wander({
       <div class="trialModes">${join(x.inbound?.options || [], (c) => btn("tryMode", names[c.mode] + " " + c.minutes + " 分钟", "", "simple", c.mode))}</div>
       <div class="grid">${field("approach", "首段含缓冲 / 分", "", "number", 'inputmode="numeric" min=0 max=1440 placeholder="沿用路程"') + field("waitHere", "本站额外排队 / 分", 0, "number", "inputmode=numeric min=0 max=720")}</div>
       <small>若已在目的地，首段填 0。临时填的首段时间只用于这次试算。${x.leave < 0 ? "原定前一天出发，这里试算当天出发。" : ""}</small>
+      <details class="trialDeadline"><summary>还要赶车或赴约？加一个到达时限</summary>
+        <label>要赶到哪里<select name="limitStop"><option value="">不加时限</option>${join(
+          x.route.items.filter((s) => !s.done),
+          (s) =>
+            `<option value="${esc(s.id)}">${s.time}　${esc(s.title)}</option>`,
+        )}</select></label>
+        ${field("limitTime", "当天最迟到达时间", "", "time")}
+        <small>请算上检票或入场预留。此处不会新建预约。</small>
+      </details>
       <div id="simulation" aria-live="polite"></div>
       <small>只在这台设备试算，不会改小队行程。使用已保存的路程和停留时间。请核对实时班次、路况和排队。</small>
       ${row((get().offline ? "" : btn("changePlan", "调整安排", "git-branch", "soft", x.next.id)) + btn("pocket", "看预约", "tickets", "link"))}</div>`,
     );
     const input = dialog.querySelector("[name=depart]");
     preview.reset = leave;
-    input.form.oninput = () => simulate(t, d);
+    input.form.oninput = () => {
+      preview.solution = undefined;
+      simulate(get().t, d);
+    };
     simulate(t, d);
   }
   function simulate(t, d) {
@@ -278,13 +296,80 @@ export function wander({
       root.textContent = "请选择当天出发时间";
       return;
     }
-    const rows = project(
-      { ...x, approach, wait, buffer: t.traffic?.buffer ?? 8 },
-      mins(value),
-      mode,
+    const temp = x.route.items.find(
+      (s) => s.id === form.elements.limitStop.value,
     );
+    const by = form.elements.limitTime.value;
+    if (temp && !by) {
+      root.textContent = "请选择最迟到达时间，或改选不加时限。";
+      return;
+    }
+    const open = temp
+      ? [
+          ...x.open,
+          {
+            title: "临时时限",
+            time: by,
+            stop: temp.id,
+            stopTitle: temp.title,
+            buffer: 0,
+          },
+        ]
+      : x.open;
+    const input = {
+      ...x,
+      open,
+      approach,
+      wait,
+      buffer: t.traffic?.buffer ?? 8,
+    };
+    const original = project(input, mins(value), mode);
+    const ideas = recoverTime(input, mins(value), mode, original);
+    const solution = ideas[preview.solution];
+    const rows = solution?.rows || original;
+    const { tight, incomplete } = timeLimit(rows);
+    const limit =
+      tight && !tight.stuck
+        ? `<p class="trialBound">最晚 <b>${clock(tight.latest)}</b> ${approach === 0 ? "开始" : "出发"}，才能在 ${clock(tight.due)} 前到${esc(tight.stop)}${incomplete ? "。另有预约路段待查" : ""}</p>`
+        : "";
+    const alternatives = ideas.length
+      ? `<section class="travelFix">
+      <strong>${solution ? "正在试算调整后的时间" : "这些调整有望赶上已关联的安排"}</strong>
+      ${join(ideas, (v, i) => {
+        const c = v.change;
+        const changes = [
+          ...(c
+            ? [
+                "首段改" +
+                  names[c.mode] +
+                  " " +
+                  c.minutes +
+                  " 分钟 · " +
+                  (c.total == null
+                    ? "车费待查"
+                    : c.total
+                      ? "全队约 " + c.currency + " " + c.total
+                      : "免费"),
+              ]
+            : []),
+          ...v.cuts.map(
+            (r) =>
+              r.s.title +
+              "停留 " +
+              (r.stay - r.cut) +
+              " 分钟，少玩 " +
+              r.cut +
+              " 分钟",
+          ),
+        ];
+        return `<button type="button" data-a="repairTry" data-id="${i}" aria-pressed="${v === solution}"><span>${changes.map(esc).join("<br>")}</span><b>${v === solution ? "还原" : "试算"}</b></button>`;
+      })}
+      <small>保留休息和交通缓冲，仍需核对现场情况。</small>
+    </section>`
+      : "";
     const pick =
-      approach == null && x.inbound?.options.find((c) => c.mode === mode);
+      solution?.change ||
+      (approach == null && x.inbound?.options.find((c) => c.mode === mode));
     const slot = rows.find((r) => r.missed.length),
       late = rows.find((r) => r.late);
     const loose = x.open.filter(
@@ -303,7 +388,7 @@ export function wander({
         : rows.some((r) => r.uncertain)
           ? "还有路程待查，暂时无法确定到达时间"
           : "已知路程未挤占后续安排";
-    root.innerHTML = `<h3 class="${late || slot ? "warn" : ""}">${esc(warning)}</h3>
+    root.innerHTML = `<h3 class="${late || slot ? "warn" : ""}">${esc(warning)}</h3>${limit}${tight?.stuck ? `<p class="warn">${esc(tight.stuck)} 的开始时间受限，单靠提前出发也赶不上。</p>` : ""}${alternatives}
       ${pick ? `<small>${pick.total == null ? "车费待查" : pick.total ? "全队约 " + esc(pick.currency) + " " + pick.total : "免费"}${pick.mode === "taxi" ? "，已含候车预留" : ""} · ${esc(pick.source)}</small>` : ""}
       ${join(loose, (r) => `<p class="warn">另核对 ${esc(r.title)} · ${clock(mins(r.time) - r.buffer)} 前到场</p>`)}
       ${join(
@@ -312,6 +397,7 @@ export function wander({
           r,
         ) => `<div class="tryRow"><time>${r.uncertain ? "待查" : r.label}</time><div><b>${esc(r.s.title)}</b>${r.late ? `<strong class="warn">　${r.uncertain ? "至少" : ""}晚 ${r.late} 分钟</strong>` : ""}
         <small>计划 ${r.s.time} · ${r.ride == null ? "缺少路程" : (r.mode === "manual" ? "自填" : names[r.mode]) + " " + r.ride + " 分钟，另留 " + r.buffer + " 分钟"}</small>
+        ${r.cut ? `<small class="trimmed">本次试算停留 ${r.stay - r.cut} 分钟</small>` : ""}
         ${join(r.deadlines, (v) => `<p class="${r.missed.includes(v) ? "warn" : ""}">${esc(v.title)} · ${clock(v.due)} 前到</p>`)}</div></div>`,
       )}`;
   }
@@ -365,7 +451,16 @@ export function wander({
       schedule(t, d);
       return true;
     }
+    if (a === "repairTry") {
+      preview.solution = preview.solution === +id ? undefined : +id;
+      simulate(t, d);
+      dialog
+        .querySelector('[data-a="repairTry"][data-id="' + id + '"]')
+        ?.focus({ preventScroll: true });
+      return true;
+    }
     if (a === "tryMode" || a === "delayTry") {
+      preview.solution = undefined;
       const input = dialog.querySelector("[name=depart]");
       if (a === "tryMode") {
         preview.mode = id;
@@ -373,6 +468,8 @@ export function wander({
       } else if (id === "0") {
         input.value = preview.reset;
         input.form.elements.waitHere.value = 0;
+        input.form.elements.limitStop.value = "";
+        input.form.elements.limitTime.value = "";
         input.form.elements.approach.value = "";
         preview.mode = preview.x.ride?.mode;
       } else

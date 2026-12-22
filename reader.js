@@ -86,12 +86,13 @@ export async function readDocument(kind) {
     kind === "price" &&
     /(?:^|\.)(?:meituan|ctrip)\.com$/.test(location.hostname) &&
     /flight|airticket|jipiao/i.test(location.hostname + location.pathname) &&
-    location.hostname !== "flights.ctrip.com"
+    (location.hostname !== "flights.ctrip.com" ||
+      !document.querySelector(".flight-box .flight-operate .price"))
   ) {
     const cards = [],
       seen = new Set();
     const nodes = document.querySelectorAll(
-      '[class*="flight-item" i],[class*="flightItem" i],[class*="flight-card" i],[class*="flightCard" i],[data-testid*="flight" i],.flight-box',
+      '[class*="flight-item" i],[class*="flightItem" i],[class*="flight-card" i],[class*="flightCard" i],[data-testid*="flight" i],[data-test*="flight-card" i],[data-e2e*="flight-item" i],.flight-box',
     );
     for (const row of nodes) {
       const s = row.innerText?.replace(/\s+/g, " ").trim();
@@ -170,7 +171,15 @@ export async function readDocument(kind) {
         .match(/\b[A-Z0-9]{2}\s*\d{3,4}[A-Z]?\b/g)
         ?.filter((s) => /[A-Z]/.test(s));
       const times = info.match(/\b\d{1,2}:\d{2}\b/g);
-      if (!numbers?.length || !times || times.length < 2) continue;
+      if (
+        !numbers?.length ||
+        !times ||
+        times.length < 2 ||
+        new Set(numbers.map((n) => n.replace(/\s/g, ""))).size !== 1 ||
+        /乘机人|订单|身份证|手机号|1[3-9]\d{9}/.test(info) ||
+        getComputedStyle(price).textDecorationLine.includes("line-through")
+      )
+        continue;
       const name = numbers[0].replace(/\s/g, "");
       const key = name + " " + times.join() + " " + amount;
       if (seen.has(key)) continue;
@@ -233,7 +242,8 @@ export async function readDocument(kind) {
         !name ||
         name.length > 55 ||
         !/^[¥￥][\d,]+(?:\.\d{1,2})?$/.test(amount) ||
-        !terms.some((s) => s === "预订") ||
+        !terms.some((s) => /^(立即)?预[订定]$/.test(s)) ||
+        getComputedStyle(el).textDecorationLine.includes("line-through") ||
         /无房|售罄|不可预订|已订满|停售/.test(rate.innerText)
       )
         continue;
@@ -260,7 +270,13 @@ export async function readDocument(kind) {
       });
       if (cards.length >= 48) break;
     }
-    return { title: hotel, body: "", cards };
+    if (
+      cards.length ||
+      document.querySelector(
+        '[class*="saleRoomItemBox-priceBox-displayPrice__"]',
+      )
+    )
+      return { title: hotel, body: "", cards };
   }
   // Keep each visible rate in its own Meituan room. Never combine adjacent
   // cards or use a search-list "from" amount as a stay total.
@@ -277,13 +293,25 @@ export async function readDocument(kind) {
     );
     const rows = [
       ...document.querySelectorAll(
-        '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-item"]',
+        '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-item"],[data-testid*="room-card"],[data-test*="room-card" i],[data-e2e*="room-item" i],[class*="room_type" i],[class*="room-type-card" i]',
       ),
     ].filter((x) => x.getClientRects().length);
     if (hotel && rows.length) {
       const cards = [],
         explicit = criteria();
+      const nested = new Set(
+        rows.map((r) =>
+          r.parentElement?.closest(
+            '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-card"]',
+          ),
+        ),
+      );
       for (const row of rows) {
+        if (
+          nested.has(row) ||
+          row.closest('aside,[class*="recommend" i],[class*="nearby" i]')
+        )
+          continue;
         const value = row.innerText;
         if (
           !value ||
@@ -308,7 +336,7 @@ export async function readDocument(kind) {
         if (!name) continue;
         const amounts = new Set();
         for (const node of row.querySelectorAll(
-          '[class*="price" i], [data-testid*="price"]',
+          '[class*="price" i], [data-testid*="price"], [data-e2e*="price"], [data-test*="price" i]',
         )) {
           if (
             !node.getClientRects().length ||
@@ -367,6 +395,8 @@ export async function readDocument(kind) {
       }
       return { title: hotel, cards, body: "" };
     }
+    if (rows.length || location.hostname === "hotels.ctrip.com")
+      return { title, cards: [], body: "" };
   }
   if (kind === "price" && /^(www|hk)\.trip\.com$/.test(location.hostname)) {
     // Only individual product cards. Editorial charts, parking, guest reviews and strike-through prices are unrelated.

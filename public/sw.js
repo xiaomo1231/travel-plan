@@ -1,4 +1,4 @@
-const cache = "escape-v17";
+const cache = "escape-v18";
 self.onactivate = (e) =>
   e.waitUntil(
     Promise.all([
@@ -18,67 +18,83 @@ self.onactivate = (e) =>
       caches.delete("escape-v14"),
       caches.delete("escape-v15"),
       caches.delete("escape-v16"),
+      caches.delete("escape-v17"),
       self.clients.claim(),
     ]),
   );
+const files = [
+  "/",
+  "/app.js",
+  "/weather.js",
+  "/stay.js",
+  "/nights.js",
+  "/stay-ui.js",
+  "/brief.js",
+  "/access.js",
+  "/review.js",
+  "/quotes.js",
+  "/studio.js",
+  "/studio.css",
+  "/mobile.css",
+  "/field.js",
+  "/onroad.js",
+  "/outing.js",
+  "/wander.js",
+  "/app.webmanifest",
+  "/escape.svg",
+  "/inbox.js",
+  "/phone.js",
+  "/calendar.js",
+  "/slips.js",
+  "/core.js",
+  "/rooms.js",
+  "/expenses.js",
+  "/companion.js",
+  "/icons.js",
+  "/style.css",
+  "/banner.webp",
+  "/leaflet.js",
+  "/leaflet.css",
+  "/map.js",
+  "/sample-roads.js",
+  "/legs.js",
+  "/rhythm.js",
+  "/bags.js",
+  "/video.js",
+  "/imports.js",
+  "/discover.js",
+  "/extras.js",
+  "/cq.json",
+  "/stamps.webp",
+  "/travel.webp",
+];
 self.oninstall = (e) =>
   e.waitUntil(
     caches
       .open(cache)
-      .then((c) =>
-        c.addAll([
-          "/",
-          "/app.js",
-          "/weather.js",
-          "/stay.js",
-          "/nights.js",
-          "/stay-ui.js",
-          "/brief.js",
-          "/access.js",
-          "/review.js",
-          "/quotes.js",
-          "/studio.js",
-          "/studio.css",
-          "/mobile.css",
-          "/field.js",
-          "/onroad.js",
-          "/outing.js",
-          "/wander.js",
-          "/app.webmanifest",
-          "/escape.svg",
-          "/inbox.js",
-          "/phone.js",
-          "/calendar.js",
-          "/slips.js",
-          "/core.js",
-          "/rooms.js",
-          "/expenses.js",
-          "/companion.js",
-          "/icons.js",
-          "/style.css",
-          "/banner.webp",
-          "/leaflet.js",
-          "/leaflet.css",
-          "/map.js",
-          "/sample-roads.js",
-          "/legs.js",
-          "/rhythm.js",
-          "/bags.js",
-          "/video.js",
-          "/imports.js",
-          "/discover.js",
-          "/extras.js",
-          "/cq.json",
-          "/stamps.webp",
-          "/travel.webp",
-        ]),
-      )
+      .then((c) => c.addAll(files))
       .then(() => self.skipWaiting()),
   );
 // A shared URL may contain a signed query. Never send it in a GET request
 // or put the form / response in the offline cache.
 const pending = new Map();
 self.onmessage = (e) => {
+  if (e.data?.type === "checkOffline" && e.ports[0]) {
+    e.waitUntil(
+      caches
+        .open(cache)
+        .then(async (c) => {
+          const saved = new Set((await c.keys()).map((k) => k.url));
+          e.ports[0].postMessage({
+            missing: files.filter(
+              (file) => !saved.has(new URL(file, self.location.origin).href),
+            ).length,
+          });
+        })
+        .catch(() => e.ports[0].postMessage({ missing: -1 })),
+    );
+    return;
+  }
   if (e.data?.type !== "receiveGuide" || !e.ports[0]) return;
   const id = e.data.id,
     entry = pending.get(id);
@@ -130,8 +146,19 @@ self.onfetch = (e) => {
   if (
     e.request.method === "GET" &&
     new URL(e.request.url).origin === self.location.origin
-  )
-    e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+  ) {
+    const u = new URL(e.request.url);
+    // Only serve files the active worker installed. Never cache API data,
+    // the host setup check, remote windows, or arbitrary share queries.
+    if (u.search || !files.includes(u.pathname)) return;
+    e.respondWith(
+      caches
+        .open(cache)
+        .then((c) => c.match(e.request))
+        .catch(() => null)
+        .then((hit) => hit || fetch(e.request)),
+    );
+  }
 };
 self.onpush = (e) => {
   let data;

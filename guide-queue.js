@@ -289,14 +289,13 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
     running.add(code);
     setImmediate(async () => {
       try {
-        const halted = new Set();
+        const halted = new Map();
         for (const { row, url } of rows) {
           if (!get(code, row.id)) continue;
           row.state = "reading";
           write(code, row);
           try {
-            if (halted.has(row.source))
-              throw Error("该平台前一条要求验证，本条已跳过");
+            if (halted.has(row.source)) throw Error(halted.get(row.source));
             const retrieve = () =>
               browse(
                 code,
@@ -324,8 +323,13 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
             delete row.stage;
             if (!get(code, row.id)) continue;
             if (v.busy) throw Error("专用浏览器忙，请关闭登录或查价窗口后重读");
+            if (v.issue)
+              halted.set(
+                row.source,
+                "平台连接或访问受限，本条已跳过，请稍后再读",
+              );
             if (v.loginRequired) {
-              halted.add(row.source);
+              halted.set(row.source, "该平台前一条要求验证，本条已跳过");
               if (!v.reason) throw Error("该平台需登录或验证，请处理后重试");
             }
             if (v.reason) throw Error(v.reason);

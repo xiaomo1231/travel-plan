@@ -3,8 +3,9 @@ import { activeStay, stayLine } from "./stay.js";
 import { scheduled, period } from "./nights.js";
 import { lodgingInputs } from "./quotes.js";
 import { days } from "./core.js";
-import { plan, mins, names } from "./legs.js";
-import { meetFor, bookingWarnings } from "./field.js";
+import { plan, mins, clock, names } from "./legs.js";
+import { project, timeLimit, recoverTime } from "./outing.js";
+import { meetFor, bookingWarnings, dueList } from "./field.js";
 
 const split = (s) =>
   (s || "")
@@ -71,6 +72,55 @@ export function roomBudget(t) {
   };
 }
 
+// Rebind only exact or unique same-day names in generated alternatives.
+// Model-created IDs never identify an existing reservation by themselves.
+function runway(t, d, route) {
+  if (!route.items.length) return;
+  const open = dueList(t, d).flatMap((r) => {
+    if (!r.stop || r.done) return [];
+    const list = route.items.filter((s) => s.title === r.stopTitle && !s.done);
+    const item =
+      list.find((s) => s.id === r.stop) || (list.length === 1 && list[0]);
+    return item ? [{ ...r, stop: item.id }] : [];
+  });
+  if (!open.length) return;
+  const next = route.items[0];
+  if (next.done) return;
+  // Start at stop one, excluding hotel access which is checked separately.
+  const x = { open, route, next, meet: { confirmed: false }, approach: 0 };
+  const start = mins(next.time);
+  const rows = project(x, start);
+  const { tight, incomplete } = timeLimit(rows);
+  if (
+    !tight ||
+    (tight.stop === next.title &&
+      rows.every((r, i) => !i || !r.deadlines.length))
+  )
+    return;
+  const issue = !!tight.stuck || tight.latest < start;
+  const [idea] = issue ? recoverTime(x, start, null, rows) : [];
+  const action = idea?.cuts
+    .map((r) => r.s.title + "停留 " + (r.stay - r.cut) + " 分钟")
+    .join("，");
+  const hint = issue
+    ? "预约时间冲突 · " +
+      tight.stop +
+      " 要在 " +
+      clock(tight.due) +
+      " 前到" +
+      (action ? "。可试试" + action : "，请调整前面的行程")
+    : "从" +
+      next.title +
+      "最晚 " +
+      clock(tight.latest) +
+      " 开始，按计划停留可在 " +
+      clock(tight.due) +
+      " 前到" +
+      tight.stop +
+      "。不含到首站的路程" +
+      (incomplete ? "，另有预约路段待查" : "");
+  return { issue, hint };
+}
 export function audit(t, items) {
   const trip = {
       ...t,
@@ -176,6 +226,8 @@ export function audit(t, items) {
         detour: c?.factor >= 2.3 && l.direct > 300,
       };
     });
+    const constraint = runway(trip, d, v);
+    if (constraint?.issue) warnings.push(constraint.hint);
     const weather = weatherWindows(trip, d).affected;
     for (const x of weather)
       if (x.exposure !== "小雨照常")
@@ -198,6 +250,7 @@ export function audit(t, items) {
     minutes += stay?.combined ?? v.minutes;
     daily.push({
       d,
+      deadline: constraint && !constraint.issue ? constraint.hint : undefined,
       hotel: hotel.map(stayLine),
       minutes: stay?.combined ?? v.minutes,
       unknown:

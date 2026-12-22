@@ -105,6 +105,15 @@ try {
     /大床房.*1月11日 至 1月13日.*1间房 2成人.*无早餐.*免费取消/,
   );
   console.log("携程样例通过 · 房型、日期、人数、早餐、均价及售罄过滤");
+  await hotel.setContent(`<h1>新城酒店</h1>
+    <div data-testid="room-card"><p>城景双床房</p><span data-test="price">¥460</span><button>立即预订</button></div>
+    <aside><div data-testid="room-card"><p>附近的大床房</p><span data-test="price">¥90</span><button>立即预订</button></div></aside>
+    <div data-testid="room-card"><p>湖景房</p><span data-test="price">¥211</span><span data-test="price">¥212</span><button>立即预订</button></div>`);
+  const changed = await hotel.evaluate(readDocument, "price");
+  assert.deepEqual(
+    changed.cards.map((c) => c.amount),
+    ["¥460"],
+  );
   const air = await gallery.newPage();
   await air.route("**/*", (r) =>
     r.fulfill({
@@ -125,6 +134,13 @@ try {
     [300],
   );
   assert.equal(flights[0].flightNumber, "9C6107");
+  await air.setContent(`<div data-e2e="flight-item"><p>MF1234 10:20 11:50</p><span class="flightFare">¥280</span></div>
+    <div data-e2e="flight-item"><p>MF1235 共享 MF1245 10:20 11:50</p><span class="flightFare">¥200</span></div>`);
+  const altAir = await air.evaluate(readDocument, "price");
+  assert.deepEqual(
+    altAir.cards.map((c) => c.name),
+    ["MF1234"],
+  );
   assert.match(flights[0].snippet, /23:00.*02:05.*\+1天/);
   console.log("航班样例通过 · 机票券、日历、售罄航班及划线价不计入报价");
 } finally {

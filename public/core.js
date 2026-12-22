@@ -136,6 +136,14 @@ export function routes(t) {
       return stops.map((title, i) => ({
         title,
         d,
+        category:
+          !i && !d
+            ? "集合"
+            : /街边小吃|小吃街|好吃街|午餐|茶馆/.test(title)
+              ? "用餐"
+              : /站$|机场$/.test(title)
+                ? "交通"
+                : "游玩",
         time: ["11:00", "13:00", "15:30", "18:00", "20:00"][i],
         note:
           !d && !i

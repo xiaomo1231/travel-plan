@@ -1173,3 +1173,101 @@ label.calendarEntry {
     gap: 4px;
   }
 }
+.timelineTry .trialDeadline {
+  margin-block: 10px;
+  padding: 0;
+  border: 0;
+}
+.trialDeadline summary {
+  min-height: 44px;
+  padding-block: 12px;
+  color: var(--jade);
+  font-size: 14px;
+  font-weight: 650;
+}
+.trialDeadline select,
+.trialDeadline input,
+.refineDates select {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-size: 16px;
+}
+.trialBound,
+.travelFix,
+.refineCount {
+  color: var(--jade);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.trialBound b {
+  font-size: 18px;
+}
+.travelFix {
+  padding-block: 8px 16px;
+}
+.travelFix button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  align-items: center;
+  text-align: left;
+  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.6;
+  width: 100%;
+  padding: 10px;
+  margin-block: 8px;
+  background: var(--spruce);
+  color: #1e4a40;
+}
+.travelFix button[aria-pressed="true"] {
+  background: var(--jade);
+  color: white;
+}
+#simulation .trimmed {
+  color: var(--jade);
+  font-weight: bold;
+}
+.refineCount:empty {
+  display: none;
+}
+.refineDates {
+  margin-block: 10px;
+}
+@media (max-width: 420px) {
+  .refineDates .grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 850px) {
+  dialog:has(.refineDates, .timelineTry) {
+    scroll-padding-block: 78px;
+  }
+  dialog:has(.refineDates, .timelineTry) form > .line:first-child {
+    box-shadow: 0 -22px 0 var(--paper);
+  }
+  dialog:has(.refineDates) form > .submit {
+    box-shadow:
+      0 24px 0 var(--paper),
+      0 0 0 8px var(--paper);
+  }
+  .refineWindow .grid,
+  .timelineTry .grid {
+    display: grid;
+    gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .refineWindow label,
+  .timelineTry .grid label {
+    margin-block: 6px;
+    font-size: 13px;
+  }
+  .refineWindow select {
+    padding-inline: 4px;
+    font-size: 16px;
+  }
+}

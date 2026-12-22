@@ -67,7 +67,13 @@ async function request(action, data = {}, image = false) {
     method: "POST",
     ...(["get", "done", "pack", "bill"].includes(action) &&
     typeof AbortSignal.timeout === "function"
-      ? { signal: AbortSignal.timeout(12000) }
+      ? {
+          signal: AbortSignal.timeout(
+            action === "get" && session?.me && ls["trip" + session.code]
+              ? 4000
+              : 12000,
+          ),
+        }
       : {}),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -79,6 +85,8 @@ async function request(action, data = {}, image = false) {
       action,
     }),
   });
+  if (action === "get" && [502, 503, 504].includes(r.status))
+    throw new TypeError("暂时连不上部署机");
   if (image && r.ok) return r.blob();
   let x = await r.json();
   if (!r.ok) throw Error(x.error);
@@ -162,7 +170,19 @@ async function enter(a, p) {
   dialog.close();
   await refresh(true);
 }
+let refreshId = 0,
+  checking = false;
 async function refresh(force = false) {
+  if (!force && checking) return;
+  const id = ++refreshId;
+  checking = true;
+  try {
+    return await refreshOnce(force, id);
+  } finally {
+    if (id === refreshId) checking = false;
+  }
+}
+async function refreshOnce(force, id) {
   if (!session || (busy && !force)) return;
   const code = session.code,
     identity = session.token;
@@ -173,6 +193,12 @@ async function refresh(force = false) {
         ? { ifRev: t.rev, inbox: t.inbox, jobStamp: t.jobStamp }
         : {},
     );
+    if (
+      id !== refreshId ||
+      identity !== session?.token ||
+      code !== session?.code
+    )
+      return;
     if (x.unchanged) return true;
     if (!force && t && t.code === x.code && t.me === x.me && x.rev < t.rev)
       return false;
@@ -209,7 +235,11 @@ async function refresh(force = false) {
     }
     return true;
   } catch (e) {
-    if (session?.token !== identity || (!force && (dialog.open || busy)))
+    if (
+      id !== refreshId ||
+      session?.token !== identity ||
+      (!force && (dialog.open || busy))
+    )
       return;
     if (e.message === "请重新加入") {
       trips = trips.filter((s) => s.token !== identity);
@@ -429,7 +459,7 @@ function render() {
     (fieldView ? " onTrip" : "") +
     (showMap ? " showing" : "");
   $("main").innerHTML =
-    `<article>${panel}${agenda ? road.heading(t, d, roadMode) : ""}${kit.banner(t)}<div id="departNotice">${kit.nextAlert(t)}</div>${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !quoteState(w)) || w.notice) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${cap(t.watches?.some((w) => w.active && w.loginRequired) ? btn("accounts", "网页监控等待登录，前往处理", "key-round", "priceAlert") : "")}${fieldView ? '<div id="roadPanel">' + road.panel(t, d) + "</div>" : [timeline, studio, team, ledger, tasks, album][page]()}</article>` +
+    `<article>${panel}${agenda ? road.heading(t, d, roadMode) : ""}${kit.banner(t)}<div id="departNotice">${kit.nextAlert(t)}</div>${t.meetChanged ? btn("profile", "集合点已变更，请重新核对出门时间", "alert-circle", "priceAlert") : ""}${(t.watches || []).some((w) => (w.alert && !quoteState(w)) || (w.notice && w.checked + w.hours * 3600000 > Date.now())) ? btn("watches", "发现目标金额，查看时间与明细", "bell", "priceAlert") : ""}${cap(t.watches?.some((w) => w.active && w.loginRequired) ? btn("accounts", "网页监控等待登录，前往处理", "key-round", "priceAlert") : "")}${fieldView ? '<div id="roadPanel">' + road.panel(t, d) + "</div>" : [timeline, studio, team, ledger, tasks, album][page]()}</article>` +
     (agenda
       ? `<aside><div id="map"></div><div class="maptop">${btn("fit", "第 " + (d + 1) + " 天 · " + list.filter((x) => coords(x, t)).length + "/" + list.length + " 站已标记", "scan", "float")}${btn("layer", onlineMap ? "默认底图" : "在线地图", "layers", "float")}</div>
 <div class="mapnote" id="mapnote">${placing ? `点击地图标记「${esc(list.find((x) => x.id === placing)?.title)}」 ${btn("cancelPin", "取消")}` : next ? `<small>下一站　${next.time}</small><div class="line"><b>${esc(next.title)}</b>${btn("map", "导航", "navigation", "primary", next.id)}</div><small>${coords(next, t) ? "实线为路网，虚线仅示意方向。" : "尚未定位，点地点详情可手动标记。"}</small>` : "今天没有待完成的安排"}</div></aside>${btn("toggleMap", showMap ? "看行程" : "看地图", showMap ? "list" : "map", "toggle")}`
@@ -1453,6 +1483,12 @@ async function act(a, id) {
       await refresh(true);
       if (offline) throw Error("暂未连上服务器，请检查网络或部署机");
       return act("pending");
+    case "recheckOffline": {
+      const updated = await refresh(true);
+      if (t) await act("offlineSettings");
+      toast(updated ? "已核对最新行程" : "未能更新，请检查网络或部署机");
+      return;
+    }
     case "offlineSettings": {
       const copy = JSON.parse(ls["trip" + t.code] || "null");
       const current = copy?.me === t.me && copy.savedAt;
@@ -1472,6 +1508,12 @@ async function act(a, id) {
             ? "离线页面已接管当前标签。"
             : "离线页面尚未就绪，请用 HTTPS 打开并联网刷新。") +
           "</small></div>" +
+          '<p id="offlineCheck" role="status">检查本机页面中…</p>' +
+          (current ? offlineReport(copy, d) : "") +
+          row(
+            btn("recheckOffline", "联网核对副本", "refresh-cw", "soft") +
+              btn("pocket", "看随身夹", "tickets", "link"),
+          ) +
           (kit.queue(t).length ? kit.banner(t) : "") +
           "<p>行程、票务、账本和清单随刷新保存。断网时可暂存打卡、个人检查和账单，联网后逐条核对。外部地图、在线导航、照片和模型问答仍需联网。</p>" +
           choice(
@@ -1486,6 +1528,7 @@ async function act(a, id) {
         "offlineSettings",
         "保存设置",
       );
+      checkOffline(sw, dialog.querySelector("#offlineCheck"));
       return;
     }
     case "clearMemory":
@@ -2263,7 +2306,50 @@ document.onsubmit = async (e) => {
     e.submitter.disabled = false;
   }
 };
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+function offlineReport(copy, d) {
+  const index = Math.min(d, days(copy) - 1);
+  const v = plan(copy, index);
+  const missing = v.legs.filter((x) => !x.choice).length;
+  const noSteps = v.legs.filter(
+    (x) => x.choice && !x.choice.steps?.length,
+  ).length;
+  const tickets = (copy.reservations || []).filter(
+    (r) => r.date === day(copy, index) && !r.done,
+  ).length;
+  const count = copy.notes?.length || 0;
+  return `<div class="localCheck"><b>${day(copy, index)} · 本机行程</b>
+    <p>${v.items.length} 站　${tickets} 项待办预约　${v.legs.length - missing} / ${v.legs.length} 段有路程</p>
+    ${missing || noSteps ? `<p class="warn">${[missing ? missing + " 段缺少路程" : "", noSteps ? noSteps + " 段只有耗时，没有步骤" : ""].filter(Boolean).join("，")}。出发前保存好换乘或导航截图。</p>` : ""}
+    <small>整趟旅行已保存 ${count} 条攻略。预约只含录入的文字，请另备乘车码和票据。</small>
+  </div>`;
+}
+function checkOffline(sw, target) {
+  if (!sw) {
+    target.textContent = "暂不能确认断网后可重开网页。";
+    return;
+  }
+  const channel = new MessageChannel();
+  const finish = (n) => {
+    clearTimeout(timer);
+    channel.port1.close();
+    target.textContent =
+      n === 0
+        ? "离线页面文件齐全"
+        : n > 0
+          ? "还缺 " + n + " 个页面文件，请联网刷新。"
+          : "未能检查离线页面，请联网后重试。";
+    if (n !== 0) target.className = "warn";
+  };
+  const timer = setTimeout(() => finish(-1), 2500);
+  channel.port1.onmessage = (e) => finish(e.data?.missing ?? -1);
+  try {
+    sw.postMessage({ type: "checkOffline" }, [channel.port2]);
+  } catch {
+    finish(-1);
+  }
+}
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
 async function init() {
   const incoming = incomingShare();
   if (location.hash.startsWith("#slip=")) return slip(location.hash.slice(6));
@@ -2288,7 +2374,16 @@ async function init() {
       );
   }
   try {
-    locked = (await (await fetch("/setup")).json()).locked;
+    locked = (
+      await (
+        await fetch(
+          "/setup",
+          typeof AbortSignal.timeout === "function"
+            ? { signal: AbortSignal.timeout(4000) }
+            : {},
+        )
+      ).json()
+    ).locked;
   } catch {}
   if (!t && !$("main").classList.contains("welcome")) {
     $("main").className = "welcome";

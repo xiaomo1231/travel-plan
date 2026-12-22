@@ -1,3 +1,11 @@
+import {
+  serviceError,
+  challenged,
+  recordProvider,
+  gate,
+  source,
+  statusText,
+} from "./availability.js";
 import { tripClock } from "./public/field.js";
 import { moneyPattern } from "./reader.js";
 import { coords } from "./public/map.js";
@@ -286,6 +294,7 @@ export function projectedRate(w, o) {
     w.reference ||
     w.page === "deal" ||
     o.reference ||
+    o.unstructured ||
     !Number.isFinite(o.price) ||
     o.price <= 0 ||
     o.label === "优惠或原价"
@@ -426,6 +435,7 @@ export function filterPage(w, data) {
     const rooms = o.snippet.match(/(\d+)\s*间房/)?.[1];
     if (
       (adults && +adults !== w.adults) ||
+      (o.adults != null && Number(o.adults) !== w.adults) ||
       (w.hotel && rooms && +rooms !== 1) ||
       (dates.length && dates[0] !== w.date) ||
       (w.hotel && dates[1] && dates[1] !== w.end)
@@ -436,7 +446,16 @@ export function filterPage(w, data) {
     if (w.hotel && o.hotel && o.dates?.length === 2) {
       const day = (date) =>
         Number(date.slice(5, 7)) + "月" + Number(date.slice(8, 10)) + "日";
-      if (o.dates[0] !== day(w.date) || o.dates[1] !== day(w.end)) continue;
+      const normalize = (s) =>
+        s.replace(
+          /^(\d{1,2})月(\d{1,2})日$/,
+          (_, m, d) => Number(m) + "月" + Number(d) + "日",
+        );
+      if (
+        normalize(o.dates[0]) !== day(w.date) ||
+        normalize(o.dates[1]) !== day(w.end)
+      )
+        continue;
     }
     const missing = [];
     if (w.hotel && !name.includes(compact(w.query))) missing.push("酒店全名");
@@ -458,7 +477,8 @@ export function filterPage(w, data) {
     )
       missing.push("人数");
     if (w.hotel && !rooms) missing.push("房间数");
-    if (o.label !== "含税总价" || o.reference) missing.push("含税总价");
+    if (o.unstructured || o.label !== "含税总价" || o.reference)
+      missing.push("含税总价");
     found.push({
       ...o,
       projection: projectedRate(w, o),
@@ -575,7 +595,11 @@ export async function quote(w, t) {
     signal: AbortSignal.timeout(38000),
     redirect: "error",
   });
-  if (!r.ok) throw Error("报价服务返回 " + r.status + "，请检查密钥或额度");
+  if (!r.ok) {
+    const problem = serviceError(r.status, r.headers?.get("retry-after"));
+    if (problem) throw Object.assign(Error(problem.reason), { problem });
+    throw Error("报价服务返回 " + r.status + "，请检查密钥或额度");
+  }
   const json = await r.json();
   if (json.error) throw Error("报价请求失败，请检查日期、参数与服务额度");
   return parseQuote(w, json);
@@ -654,7 +678,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       !w ||
       (batch && batch.versions.get(w.id) !== w.version) ||
       pending.has(code + ":" + id) ||
-      (!manual && (!w.active || w.loginRequired || w.next > Date.now()))
+      (!manual && !w.active)
     )
       return;
     if (tripClock(t).date > w.date) {
@@ -663,10 +687,22 @@ export function attachPrices(db, read, save, readPage = browse) {
       save(t);
       return;
     }
+    const block = gate(t, w);
+    if (manual && block?.issue === "limit")
+      throw Error("平台限流中，请在提醒页查看下次复查时间");
+    if (
+      !manual &&
+      (block ||
+        challenged(t, w, tripClock(t).date) ||
+        nextTime(code, w) > Date.now())
+    )
+      return;
     const began = Date.now();
     pending.add(code + ":" + id);
     try {
       let result,
+        problem,
+        responded = false,
         loginRequired = false,
         personal = false,
         reused = false,
@@ -708,12 +744,34 @@ export function attachPrices(db, read, save, readPage = browse) {
               data: { offers, title, personal, productLink },
             });
           }
+          if (data.issue) problem = { issue: data.issue, retry: data.retry };
+          responded = !problem;
           loginRequired = !!data.loginRequired;
           personal = !!data.personal;
           result = filterPage(w, data);
-        } else result = await quote(w, t);
+        } else {
+          result = await quote(w, t);
+          responded = true;
+        }
       } catch (e) {
-        error = e.message;
+        problem ??= e.problem;
+        if (
+          !responded &&
+          !problem &&
+          (["TimeoutError", "TypeError", "AbortError", "SyntaxError"].includes(
+            e.name,
+          ) ||
+            /net::|ECONN|ETIMEDOUT|Target page|context.*closed/i.test(
+              e.message,
+            ))
+        )
+          problem = { issue: "network" };
+        error =
+          problem?.issue === "network"
+            ? "平台连接或响应异常，稍后自动复查"
+            : /https?:\/\/|api_key|token=|cookie|Authorization/i.test(e.message)
+              ? "未完成复查，请核对平台连接和授权"
+              : String(e.message || "复查失败").slice(0, 180);
       }
       if (manual && error.startsWith("请先关闭本次")) throw Error(error);
       const fresh = read(code),
@@ -724,6 +782,8 @@ export function attachPrices(db, read, save, readPage = browse) {
         (reused && now.checked > snapshotAt)
       )
         return;
+      if (!reused && (responded || problem))
+        recordProvider(fresh, now, problem, Date.now());
       waiting.delete(waiter(code, id));
       now.checked = snapshotAt ?? Date.now();
       now.failures = error ? (now.failures || 0) + 1 : 0;
@@ -734,13 +794,15 @@ export function attachPrices(db, read, save, readPage = browse) {
           elapsed: Date.now() - began,
           reused,
           manual: !!manual,
-          state: loginRequired
-            ? "待验证"
-            : error
-              ? "失败"
-              : w.page
-                ? "页面待核实"
-                : "接口已返回",
+          state: problem
+            ? statusText(problem)
+            : loginRequired
+              ? "待验证"
+              : error
+                ? "失败"
+                : w.page
+                  ? "页面待核实"
+                  : "接口已返回",
           count: error ? 0 : w.page ? result?.length || 0 : 1,
         },
         ...(now.attempts || []),
@@ -749,7 +811,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       const interval = error
         ? Math.min(base, 900000 * 2 ** Math.min(6, now.failures - 1))
         : base;
-      now.next = now.checked + interval;
+      now.next = Math.max(now.checked + interval, gate(fresh, now)?.until || 0);
       now.error = error;
       if (w.page) {
         now.loginRequired = loginRequired;
@@ -792,31 +854,39 @@ export function attachPrices(db, read, save, readPage = browse) {
     return Math.max(w.next || 0, waiting.get(waiter(code, w.id))?.until || 0);
   }
   run.status = (code) => {
-    const watches = read(code)?.watches || [],
-      now = Date.now();
+    const trip = read(code),
+      watches = trip?.watches || [],
+      now = Date.now(),
+      date = trip ? tripClock(trip, now).date : "";
+    const blocked = (w) => challenged(trip, w, date);
+    const expected = (w) =>
+      Math.max(gate(trip, w, now)?.until || 0, nextTime(code, w));
     const list = watches.filter((w) => w.active);
     const next = list
-      .filter((w) => !w.loginRequired && nextTime(code, w) > now)
-      .map((w) => nextTime(code, w));
+      .filter((w) => !blocked(w) && expected(w) > now)
+      .map(expected);
     return {
       ...heartbeat,
       busy: list.filter((w) => pending.has(code + ":" + w.id)).length,
-      blocked: list.filter((w) => w.loginRequired).length,
+      blocked: list.filter(blocked).length,
+      cooling: list.filter((w) => !blocked(w) && gate(trip, w, now)).length,
       due: list.filter(
         (w) =>
-          !w.loginRequired &&
-          nextTime(code, w) <= now &&
-          !pending.has(waiter(code, w.id)),
+          !blocked(w) && expected(w) <= now && !pending.has(waiter(code, w.id)),
       ).length,
       waiting: list.filter((w) => waiting.get(waiter(code, w.id))?.until > now)
         .length,
       sources: [...new Set(list.map((w) => w.platform || "SerpApi"))].map(
         (name) => {
-          const rows = list.filter((w) => (w.platform || "SerpApi") === name);
+          const rows = list.filter((w) => source(w) === name);
+          const hold = gate(trip, rows[0], now);
           return {
             name,
             total: rows.length,
-            blocked: rows.filter((w) => w.loginRequired).length,
+            blocked: rows.filter(blocked).length,
+            hold: hold
+              ? { until: hold.until, reason: statusText(hold) }
+              : undefined,
             failed: rows.filter((w) => !w.loginRequired && w.error).length,
             success: Math.max(0, ...rows.map((w) => w.lastSuccess || 0)),
             review: rows.filter((w) => w.candidates?.length).length,
@@ -840,10 +910,16 @@ export function attachPrices(db, read, save, readPage = browse) {
         )
         .all()
         .map(({ code }) => {
-          const due = read(code)
-            .watches.filter(
+          const trip = read(code),
+            date = tripClock(trip).date;
+          const due = trip.watches
+            .filter(
               (w) =>
-                w.active && !w.loginRequired && nextTime(code, w) <= Date.now(),
+                w.active &&
+                (date > w.date ||
+                  (!challenged(trip, w, date) &&
+                    !gate(trip, w) &&
+                    nextTime(code, w) <= Date.now())),
             )
             .sort((a, b) => (a.next || 0) - (b.next || 0));
           return { code, due, batch: pageBatch(due) };
@@ -872,6 +948,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       polling = false;
     }
   }
+  run.tick = tick;
   setInterval(
     () => tick().catch(() => console.warn("价格轮询暂时中断，下轮继续")),
     60000,

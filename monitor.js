@@ -1,3 +1,4 @@
+import { statusText, gate, challenged, source } from "./availability.js";
 import { scheduled, period, nightSheet, changeover } from "./public/nights.js";
 import {
   forecastFor,
@@ -219,23 +220,44 @@ function collect(t, now, job, batch) {
         x.stale + "，已从住宿排名和规划参考中移出。",
         "showHousing",
       );
+  const stopped = new Set();
   for (const w of t.watches || []) {
     const label =
       w.hotel || w.coupon || w.reference ? w.query : w.from + " → " + w.to;
     if (!w.active || w.date < here.date) continue;
-    if (w.loginRequired) {
+    const name = source(w),
+      hold = gate(t, w, now);
+    if (challenged(t, w, here.date)) {
+      if (stopped.has(name)) continue;
+      stopped.add(name);
+      const rows = t.watches.filter(
+        (v) => v.active && source(v) === name && v.date >= here.date,
+      );
       put(
-        "auth:" + w.id,
+        "auth:" + name,
         "private",
         w.platform + " 需重新验证",
-        label + " · 已暂停该项复查，完成验证后恢复。",
+        "同平台 " + rows.length + " 项已暂停后台访问，完成验证后恢复。",
         "accounts",
-        w.id,
+        rows.find((v) => v.loginRequired).id,
         7 * 24 * hour,
       );
       continue;
     }
-    if (!w.error && w.next && now - w.next > 20 * 60000)
+    if (hold && !stopped.has(name)) {
+      stopped.add(name);
+      put(
+        "delay:" + name,
+        "private",
+        name + " · " + statusText(hold),
+        "已延后同平台后台复查，其他平台照常运行。请在提醒页查看恢复时间。",
+        "watches",
+        w.id,
+        hold.until - now,
+        String(hold.at),
+      );
+    }
+    if (!hold && !w.error && w.next && now - w.next > 20 * 60000)
       put(
         "overdue:" + w.id,
         "private",
@@ -262,7 +284,7 @@ function collect(t, now, job, batch) {
         String(w.history[0].at),
       );
     if (w.error) {
-      if (w.failures >= 2)
+      if (!hold && w.failures >= 2)
         put(
           "error:" + w.id,
           "private",
@@ -337,7 +359,7 @@ function collect(t, now, job, batch) {
         String(w.lead.at),
       );
     }
-    if (w.notice) {
+    if (w.notice && w.checked + w.hours * hour > now) {
       put(
         "review:" + w.id,
         "private",
@@ -345,6 +367,7 @@ function collect(t, now, job, batch) {
         "网页出现目标金额，请先核对人数、日期和税费。",
         "watches",
         w.id,
+        w.checked + w.hours * hour - now,
       );
     }
     if (w.alert && !quoteState(w, now) && now - w.alert.at < w.hours * hour) {
