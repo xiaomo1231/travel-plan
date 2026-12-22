@@ -68,7 +68,7 @@ export function extras({
     return (
       `<div class="watchStatus"><small>${notes}</small>${cap(btn("editWatch", "调整", "", "link", w.id))}</div>` +
       (w.attempts?.length
-        ? `<details><summary>复查日志 · 最近 ${w.attempts.length} 次</summary>${join(w.attempts, (x) => `<p>${time(x.at)} · ${x.manual ? "手动" : "后台"} · ${esc(x.state)}${x.count ? " " + x.count + " 条" : ""}<br><small>耗时 ${(x.elapsed / 1000).toFixed(1)} 秒</small></p>`)}</details>`
+        ? `<details><summary>复查日志 · 最近 ${w.attempts.length} 次</summary>${join(w.attempts, (x) => `<p>${time(x.at)} · ${x.manual ? "手动" : x.reused ? "后台复用同次页面" : "后台"} · ${esc(x.state)}${x.count ? " " + x.count + " 条" : ""}<br><small>耗时 ${(x.elapsed / 1000).toFixed(1)} 秒</small></p>`)}</details>`
         : "") +
       (w.observations?.length
         ? `<details><summary>${esc(w.observations[0].label)} · ${w.observations[0].price} ${esc(w.currency)}${w.change ? " · 有降价" : ""}</summary><small>仅队长可见，页面金额与已核实总价分开记录。</small>${join(w.observations, (x) => `<p>${time(x.at)}　${x.price}　${esc(x.label)}</p>`)}</details>`

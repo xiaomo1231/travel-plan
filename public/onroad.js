@@ -1,3 +1,4 @@
+import { wander } from "./wander.js";
 import { forecastFor, timely, weatherWindows } from "./weather.js";
 import { stayStrip } from "./stay-ui.js";
 import { activeStay } from "./stay.js";
@@ -51,6 +52,19 @@ export function onRoad({
   refresh,
   kit,
 }) {
+  const explore = wander({
+    get,
+    request,
+    btn,
+    esc,
+    modal,
+    row,
+    field,
+    area,
+    join,
+    dialog,
+    mutate,
+  });
   let geo, alternate;
   function prefer(t) {
     const choice = localStorage[modeKey(t)];
@@ -136,12 +150,13 @@ export function onRoad({
        ${art(next)}
        <span><small class="${shift ? "warn" : ""}">${esc(timeLine(x))}</small><strong>${esc(next.title)}</strong><span>${ride ? "计划 " + next.time + " 到达 · " : ""}${esc(bag?.title || next.note || "查看地点详情")}</span></span>
       </button>
-      ${inbound ? `<button class="roadLeg" data-a="leg" data-id="${inbound.a.id}">${icon(ride?.mode === "walk" ? "footprints" : ride?.mode === "taxi" ? "car" : "tram-front")}<span>${ride ? `${names[ride.mode]} ${ride.minutes} 分钟${ride.total == null ? "" : ride.total ? " · 全队约 " + esc(ride.currency) + " " + ride.total : " · 免费"}` : "路程待查"}<small>从${esc(inbound.a.title)}出发${ride?.steps?.[0] ? " · " + esc(ride.steps[0]) : ""}</small></span>${icon("chevron-right")}</button>` : ""}
+      ${inbound ? `<button class="roadLeg" data-a="${ride?.steps?.length ? "followSteps" : "leg"}" data-id="${inbound.a.id}">${icon(ride?.mode === "walk" ? "footprints" : ride?.mode === "taxi" ? "car" : "tram-front")}<span>${ride ? `${names[ride.mode]} ${ride.minutes} 分钟${ride.total == null ? "" : ride.total ? " · 全队约 " + esc(ride.currency) + " " + ride.total : " · 免费"}` : "路程待查"}<small>从${esc(inbound.a.title)}出发${ride?.steps?.[0] ? " · " + esc(ride.steps[0]) : ""}</small></span>${icon("chevron-right")}</button>` : ""}
       <div class="fieldActions">${btn("map", "去这里", "navigation", "primary", next.id)}${btn("teamDone", get().offline ? "暂存打卡" : "全队打卡", "check", "soft", next.id)}${btn("changePlan", "改安排", "", "simple", next.id)}</div>
     </div>`
         : `<div class="roadFinish"><strong>${closed ? "今天走完了" : "今天还没排地点"}</strong>${closed ? row(btn("photo", "留张照片", "camera", "soft") + btn("tab", "核对账本", "wallet", "link", 3)) : row(btn("tab", "去路线工坊", "layers", "soft", 1) + cap(btn("edit", "添加安排", "plus", "link")))}</div>`
     }
     ${stayStrip(t, d, btn)}
+    ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚了，看看还赶得上吗" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}</div>` : ""}
     ${shift && !get().offline ? btn("catchUp", "已经去过了？补登进度", "list-checks", "link") : ""}
     ${wet?.length ? btn("roadWeather", wet[0].time + " " + wet[0].title + " · 时段降水概率最高 " + wet[0].peak + "%", "cloud-rain", "fieldAlert") : ""}
     ${x.reports.length ? btn("changePlan", x.reports[0].title + " · " + x.reports[0].state, "bell", "fieldAlert", x.reports[0].id) : ""}
@@ -149,7 +164,8 @@ export function onRoad({
     ${join(prep, ({ r, v }) => btn("booking", "明天的" + r.kind + " · 今晚 " + clock(v.leave ?? v.due).slice(-5) + (v.leave != null ? " 前出发" : " 前到场"), "moon", "fieldAlert", r.id))}
     ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
     <div class="roadList">${line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
-    ${line("near", "locate-fixed", "附近", "按距离找当天的站点", "定位一次")}
+    ${t.amap && !get().offline ? line("poiSearch", "search", "查找附近", "餐厅、咖啡、行李寄存", "高德", next?.id || "") : ""}
+    ${line("near", "locate-fixed", "我离哪站最近", "只在手机上按直线距离排序", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
     ${unchecked.length && !done ? line("tab", "list-checks", "出门检查", unchecked[0].title.split(" · ").pop(), unchecked.length + " 项待核对", "4") : ""}
     ${f ? line("roadWeather", "cloud-sun", sky.city, (stale ? "旧预报 · " : "") + "降水 " + (f.rain ?? "—") + "% · 最高 " + (f.high ?? "—") + "°C", rain ? "看备选" : "天气") : ""}</div>
@@ -447,6 +463,15 @@ export function onRoad({
       "临时改安排",
       (current
         ? `<h3>${esc(current.title)}</h3>` +
+          (t.amap && !get().offline && !current.done
+            ? btn(
+                "poiSearch",
+                "找附近替代，比较前后路程",
+                "search",
+                "wide",
+                current.id,
+              )
+            : "") +
           row(
             btn("condition", "报告现场", "bell", "soft", current.id) +
               btn("idea", "建议换一站", "git-branch", "soft", current.id),
@@ -550,6 +575,7 @@ export function onRoad({
   async function run(a, id) {
     const { t, d, offline } = get();
     if (!t) return false;
+    if (await explore.run(a, id)) return true;
     switch (a) {
       case "aiDay":
         proposeDay(t, d);
@@ -907,6 +933,7 @@ export function onRoad({
   }
   async function submit(a, p) {
     const { t, d } = get();
+    if (await explore.submit(a, p)) return true;
     if (a === "requestReroute") {
       await suggestDay(t, d, p);
       return true;

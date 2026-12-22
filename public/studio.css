@@ -806,3 +806,26 @@ label.nightConfirm {
 .shareStop time {
   font-variant-numeric: tabular-nums;
 }
+.draftDelta {
+  padding: 8px 0;
+  margin: 10px 0;
+  font-variant-numeric: tabular-nums;
+}
+.draftDelta summary {
+  font-size: 14px;
+  color: var(--jade);
+  padding: 10px 0;
+  font-weight: 650;
+}
+.draftDelta p {
+  font-size: 14px;
+  line-height: 1.8;
+}
+.followup small {
+  display: block;
+  margin-top: 5px;
+  font-weight: 400;
+}
+.followup[hidden] {
+  display: none;
+}

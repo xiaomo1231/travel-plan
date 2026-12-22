@@ -450,7 +450,7 @@ function collect(t, now, job, batch) {
     put(
       "inbox",
       "private",
-      "聊天里收到了攻略",
+      "攻略收件箱有新链接",
       t.guideInbox.length + " 条 · 选择链接后才会打开平台",
       "video",
       "",

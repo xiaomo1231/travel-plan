@@ -1,5 +1,7 @@
 import { weatherWindows } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
+import { scheduled, period } from "./nights.js";
+import { lodgingInputs } from "./quotes.js";
 import { days } from "./core.js";
 import { plan, mins, names } from "./legs.js";
 import { meetFor, bookingWarnings } from "./field.js";
@@ -36,6 +38,39 @@ export function combine(t, plans, picks) {
   }
   return result.sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
 }
+// Average across the whole party, even when only one room group has a quote.
+// A gap is a person-night without a usable rate, not a zero-cost stay.
+export function roomBudget(t) {
+  const rows = scheduled({ ...t, lodging: lodgingInputs(t) });
+  let cents = 0,
+    priced = 0;
+  const byNight = Array.from({ length: Math.max(0, days(t) - 1) }, () => 0);
+  for (const row of rows) {
+    const { start, end, size, nights } = period(t, row);
+    const rate = row.nightlyCents ?? row.night * row.rooms * 100;
+    if (
+      row.stale ||
+      !Number.isFinite(rate) ||
+      rate <= 0 ||
+      !(size > 0) ||
+      !Number.isInteger(start) ||
+      !Number.isInteger(end) ||
+      start < 0 ||
+      end > byNight.length ||
+      nights <= 0
+    )
+      continue;
+    cents += Math.round(rate * nights);
+    priced += size * nights;
+    for (let i = start; i < end; i++) byNight[i] += size;
+  }
+  return {
+    amount: cents / 100,
+    priced,
+    gaps: byNight.reduce((s, n) => s + Math.max(0, t.size - n), 0),
+  };
+}
+
 export function audit(t, items) {
   const trip = {
       ...t,
@@ -45,6 +80,11 @@ export function audit(t, items) {
     rules = t.criteria || {},
     daily = [],
     issues = [];
+  const rooms = roomBudget(t);
+  const venues = new Map(
+    venueNotes({ ...t, notes: t.notes || [] }).map((x) => [norm(x.title), x]),
+  );
+  const eaten = new Map();
   const missing = split(rules.must).filter((x) => !matches(items, x));
   if (missing.length) issues.push("未找到必去项 · " + missing.join("、"));
   const avoid = split(rules.avoid).filter((x) => matches(items, x));
@@ -70,6 +110,31 @@ export function audit(t, items) {
     if (v.items.some((x) => mins(x.time) + (x.stay ?? 45) > 1440))
       warnings.push("有安排持续到次日");
     if (!first) warnings.push("当天没有安排");
+    if (
+      rules.brunch &&
+      v.items.some(
+        (x) => ["用餐", "游玩"].includes(x.category) && mins(x.time) < 660,
+      )
+    )
+      warnings.push("想从午餐开始，上午 11 点前仍有用餐或游玩");
+    for (const x of v.items.filter((x) => x.category === "用餐")) {
+      const key = norm(x.title);
+      if (rules.noRepeat && eaten.has(key))
+        warnings.push(
+          x.title + " · 与第 " + (eaten.get(key) + 1) + " 天的餐馆重复",
+        );
+      eaten.set(key, d);
+      const info = venues.get(key);
+      if (rules.foodScore && info?.scores.some((n) => n < +rules.foodScore))
+        warnings.push(
+          x.title +
+            " · 攻略中有评分低于 " +
+            rules.foodScore +
+            (rules.exception ? "，请确认是否破例" : "，建议换店"),
+        );
+      if (info?.disagree)
+        warnings.push(x.title + " · 同名店资料有差异，请核对分店和价格");
+    }
     if (
       meet.confirmed &&
       (!first ||
@@ -151,10 +216,22 @@ export function audit(t, items) {
     .at(-1);
   if (rules.endAt && (!last || !matches([last], rules.endAt)))
     issues.push("核对结束地点 · " + rules.endAt);
+  const stops = items.filter((x) => x.category !== "住宿");
+  const stopCost =
+    Math.round(stops.reduce((s, x) => s + (+x.cost || 0), 0) * 100) / 100;
+  const perHead = (n) => Math.round((n * 100) / Math.max(1, t.size)) / 100;
   const cost =
     Math.round(
-      (items.reduce((s, x) => s + (+x.cost || 0), 0) + traffic / t.size) * 100,
+      (stopCost + (traffic + rooms.amount) / Math.max(1, t.size)) * 100,
     ) / 100;
+  const spending = {
+    stops: stopCost,
+    rides: perHead(traffic),
+    rooms: perHead(rooms.amount),
+    unpricedStops: stops.filter((x) => !(x.cost > 0)).length,
+    missingNights: rooms.gaps,
+    pricedNights: rooms.priced,
+  };
   if (t.budget && cost > t.budget)
     issues.push(
       "已列开支超过人均预算 " + (cost - t.budget).toFixed(2) + " " + t.currency,
@@ -166,6 +243,7 @@ export function audit(t, items) {
     minutes,
     cost,
     priceGaps,
+    spending,
     count: issues.length + daily.reduce((s, x) => s + x.warnings.length, 0),
   };
 }
@@ -247,9 +325,33 @@ export function mentions(entries, title) {
   if (key.length < 2) return [];
   return entries.filter(
     (x) =>
-      x.spots.some((s) => norm(s) === key) ||
-      norm(x.title + " " + x.text).includes(key),
+      (x.spots || []).some((s) => norm(s) === key) ||
+      norm(x.title || "").includes(key) ||
+      norm(x.text || "").includes(key),
   );
+}
+// Same-name coverage is only a reading aid. Two sites can repeat a single claim.
+export function support(entries, item) {
+  const matching = mentions(entries, item.title);
+  const neutral = matching.filter((x) => !x.ad);
+  const platforms = new Set(neutral.map((x) => x.platform)).size;
+  const ids = new Set(item.refs || []);
+  const cited = matching.filter((x) => ids.has(x.id));
+  const related = [...new Set([...cited, ...neutral, ...matching])].slice(0, 5);
+  const reason = !matching.length
+    ? "暂无同名资料"
+    : !platforms
+      ? "仅见可能含推广的资料"
+      : platforms === 1
+        ? "同名资料来自一个平台"
+        : platforms + " 个平台提及同名地点";
+  return {
+    reason,
+    platforms,
+    related,
+    cited,
+    rejected: ids.size - cited.length,
+  };
 }
 export function venueNotes(t) {
   const rows = new Map();

@@ -3,6 +3,7 @@ import {
   combine,
   evidence,
   mentions,
+  support,
   sourceInfo,
   venueNotes,
   preflight,
@@ -58,8 +59,14 @@ export function workshop({
   function checks(report) {
     return `<div class="routeFacts"><span>已知路程 ${report.minutes} 分钟</span><span>${report.cost ? "已列人均约 " + money(report.cost * 100) : "人均金额待查"}</span>${report.count ? `<strong>${report.count} 处需留意</strong>` : ""}${report.unknown ? `<strong>${report.unknown} 段待查</strong>` : ""}</div>${join(report.issues, (x) => `<p class="warn">${esc(x)}</p>`)}`;
   }
+  function changes(j) {
+    if (!j.changes?.length) return "";
+    return `<details class="draftDelta"><summary>初稿与复核稿 · ${j.changes.length} 天的路程或提醒有变化</summary>
+      ${join(j.changes, (z) => `<p><b>第 ${z.d + 1} 天</b>　已知路程 ${z.minutes.join(" → ")} 分钟<br>待查 ${z.unknown.join(" → ")} 段　提醒 ${z.warnings.join(" → ")} 处</p>`)}
+      <small>从左到右为初稿、复核稿。待查路段未计入时长。</small></details>`;
+  }
   function stages(j) {
-    return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索 · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
+    return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索 · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${changes(j)}${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
   }
   function job(t) {
     const j = t.planning;
@@ -94,7 +101,9 @@ export function workshop({
       .map((x) => esc(x.title))
       .join(" → ")}${p.items.length > 5 ? " …" : ""}</div>${checks(a)}`;
     const content = `<div class="routeBody">
-    <small>共 ${p.items.length} 站。金额按地点估价与已知同币种交通相加，零或未填不代表免费。${a.priceGaps ? a.priceGaps + " 段交通未计。" : ""}</small>
+    <details class="draftDelta"><summary>人均预算明细 · ${p.items.length} 站</summary>
+    <p>吃玩等 ${money(a.spending.stops * 100)}　交通 ${money(a.spending.rides * 100)}　住宿 ${money(a.spending.rooms * 100)}</p>
+    <small>按全队平均分摊。房费取自已安排住处，含 ${a.spending.pricedNights} 人晚。${a.spending.missingNights ? "另有 " + a.spending.missingNights + " 人晚缺少有效房价。" : ""}${a.priceGaps ? a.priceGaps + " 段交通未计。" : ""}${a.spending.unpricedStops ? a.spending.unpricedStops + " 站未列正价，需核对是否免费。" : ""}金额仅用于规划，不计入账本。</small></details>
     ${join(extra, ([key, label]) => `<p><b>${label}</b>　${esc(p[key])}</p>`)}
     ${score?.notes.length ? `<h3>大家的意见</h3>${join(score.notes, (x) => `<p>${esc(x)}</p>`)}` : ""}
     ${!privateView ? row((round && !round.closed ? btn("ballotForm", "选这套", "check", "soft", k) : "") + cap(btn("buildMix", "核对后采用", "layers", "link", k) + (!t.planning && t.ai ? btn("generate", "从这套细化", "sliders-horizontal", "link", k) : ""))) : ""}
@@ -108,12 +117,8 @@ export function workshop({
       ${join(z.warnings, (x) => `<p class="warn">${esc(x)}</p>`)}
       ${join(items, ({ x, i }, n) => {
         const leg = z.routes[n - 1];
-        const refs = (x.refs || [])
-          .map((id) => catalog[id - 1])
-          .filter(Boolean);
-        const sources = refs.length
-          ? refs
-          : mentions(catalog, x.title).slice(0, 4);
+        const { related: sources, cited: refs, reason } = support(catalog, x);
+        const checkSource = ["游玩", "用餐", "交通"].includes(x.category);
         const route = !leg
           ? ""
           : leg.mode
@@ -121,7 +126,7 @@ export function workshop({
             : "路程待查";
         return `${route ? `<div class="between">${route}${leg.checked ? " · " + stamp(leg.checked) : ""}</div>` : ""}
         <div class="routeStop"><time>${x.time}</time><div><b>${esc(x.title)}</b>${x.cost ? `　<small>约 ${money(x.cost * 100)} / 人</small>` : ""}<p>${esc(x.note)}</p>${x.match ? `<small>高德自动匹配 · ${esc(x.match)}，请核对</small>` : ""}
-        ${x.guide || sources.length || leg?.source ? details("info-" + k + "-" + i, "指引与依据", `<p>${esc(x.guide)}</p>${leg?.source ? "<small>交通 · " + esc(leg.source) + "</small>" : ""}${sources.length ? "<p>" + (refs.length ? "模型引用，需核对原文" : "同名资料，仅供对照") + "</p>" : ""}${join(sources, ref)}`) : ""}
+        ${x.guide || sources.length || leg?.source || checkSource ? details("info-" + k + "-" + i, "指引与依据" + (checkSource ? " · " + reason : ""), `<p>${esc(x.guide)}</p>${leg?.source ? "<small>交通 · " + esc(leg.source) + "</small>" : ""}${sources.length ? "<p>" + (refs.length ? "含模型引用。请核对日期、分店和原文" : "同名资料，仅供对照") + "</p>" : ""}${join(sources, ref)}`) : ""}
         ${privateView ? "" : cap(btn("pick", "单独加入", "plus", "link", k + "-" + i))}</div></div>`;
       })}</section>`;
     })}</div>`;
@@ -163,10 +168,10 @@ export function workshop({
       (x) => !batch.some((y) => y.original === x.url || y.link === x.url),
     );
     const failed = batch.filter((x) => x.state === "failed");
-    return `${row(btn("video", "链接与视频", "clapperboard", "soft") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
+    return `${row((t.captain ? btn("video", "链接与视频", "clapperboard", "soft") : "") + btn("shareLinks", t.captain ? "存链接" : "给队长发链接", "inbox", t.captain ? "" : "soft") + btn("myGuideProgress", "投递进度", "", "link") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
    ${
      chat.length
-       ? `<div class="workHeading"><h3>群聊与私聊 · ${chat.length} 条待处理</h3>${btn("video", "查看全部", "inbox", "link")}</div>
+       ? `<div class="workHeading"><h3>攻略收件箱 · ${chat.length} 条待处理</h3>${btn("video", "查看全部", "inbox", "link")}</div>
    <p>${esc([...new Set(chat.map((x) => x.source))].join("、"))} · 仅队长可见，选好链接后再读取。</p>${t.browser ? btn("chatBatch", "核对收到的链接", "layers", "soft") : ""}`
        : ""
    }
@@ -266,8 +271,8 @@ export function workshop({
    ${
      t.ai
        ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
-   <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + "<small>认真最多 3 次、深度最多 6 次，仅检索团队目的地、日期和公开路线要求。</small>" : "<small>未接入搜索，将使用已有资料。</small>"}
-   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），候选与计划住处坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
+   <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + '<small>先查目的地、日期和公开路线要求，认真最多 3 次，深度最多 6 次。</small><label class="followup">深度规划 · 按初稿补查<select name="followup"><option value="0">不追加搜索</option><option value="3">最多再查 3 站</option><option value="6">最多再查 6 站</option><option value="12">最多再查 12 站</option></select><small>把城市、日期和共享资料里出现的站名发给搜索服务，查入口、预约、分店或餐费。优先已关联预约的站点。</small></label>' : "<small>未接入搜索，将使用已有资料。</small>"}
+   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），候选与计划住处坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small></div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
    <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
        : ""
    }
@@ -282,9 +287,23 @@ export function workshop({
       if (t.ai) {
         dialog.querySelector(".aiOptions").hidden = local;
         dialog.querySelector(".networkOptions").hidden = depth === "快速";
+        const order = dialog.querySelector(".orderCheck");
+        if (order)
+          order.hidden =
+            depth !== "深度" ||
+            !dialog.querySelector("[name=checkRoutes]").checked;
+        const more = dialog.querySelector(".followup");
+        if (more)
+          more.hidden =
+            depth !== "深度" ||
+            !dialog.querySelector("[name=research]").checked;
       }
     };
     dialog.querySelector(".depthChoice").onchange = update;
+    dialog
+      .querySelector("[name=checkRoutes]")
+      ?.addEventListener("change", update);
+    dialog.querySelector("[name=research]")?.addEventListener("change", update);
     update();
   }
   function compareDays(t, d) {
@@ -297,7 +316,9 @@ export function workshop({
          .sort((a, b) => a.time.localeCompare(b.time));
        if (!list.length) return `<p>${esc(p.name)} · 当天没有安排</p>`;
        const z = audit(t, p.items).daily[d];
-       const total = list.reduce((sum, x) => sum + (x.cost || 0), 0);
+       const total = list
+         .filter((x) => x.category !== "住宿")
+         .reduce((sum, x) => sum + (x.cost || 0), 0);
        return `<section class="compareDay"><strong>${esc(p.name)}</strong>
        <p>${list.map((x) => x.time + " " + esc(x.title)).join(" → ")}</p>
        <div class="routeFacts"><span>已知交通 ${z.minutes} 分钟</span><span>${total ? "站点人均约 " + money(total * 100) : "站点费用待查"}</span>${z.unknown ? `<strong>${z.unknown} 段待查</strong>` : ""}</div>
@@ -531,6 +552,17 @@ export function workshop({
         );
         return true;
       }
+      case "myGuideProgress": {
+        const out = await request("myGuideProgress");
+        if (get().t?.code === t.code)
+          modal(
+            "我发的链接",
+            '<p class="sourceCopy">' +
+              esc(out.text.replace("本会话", "我在网页")) +
+              "</p>",
+          );
+        return true;
+      }
       case "chatBatch":
       case "retryBatch":
       case "retryOne":
@@ -564,10 +596,13 @@ export function workshop({
             (fresh.length && a === "batchForm"
               ? btn(
                   "pasteInbox",
-                  "填入聊天里最近的 6 条",
+                  "填入收件箱最近的 6 条",
                   "messages-square",
                   "link",
                 )
+              : "") +
+            ((t.guideInbox || []).some((x) => x.temporary)
+              ? choice("useShared", "使用收件箱中尚未过期的小红书访问参数")
               : "") +
             "<p>支持大众点评、抖音、小红书和 B 站。部署机依次读取，只有允许后台使用的平台会带上登录状态。验证时会暂停该平台，其他链接继续。</p>" +
             (t.ai
@@ -609,6 +644,13 @@ export function workshop({
             hide("id", id) +
             (x.state === "ready"
               ? `<p>${esc(x.scope)} · ${x.summarized ? "模型已整理，附图 " + x.frames + " 张" : "原文提取"}${x.personal ? " · 使用专用账号" : ""}</p><p>${esc(x.warning)}</p>${x.transcript ? `<details><summary>核对讲解时段</summary><p class="sourceCopy">${esc(x.transcript)}</p></details>` : ""}
+       ${
+         x.support?.length
+           ? `<details><summary>对照原文 · ${x.support.filter((s) => s.found).length} / ${x.support.length} 处找到同名文字</summary>
+       <small>时段来自原文或讲解片段。图片识别、简称和同名分店需人工核对。此对照仅队长可见。</small>
+       ${join(x.support, (s) => `<p class="${s.found ? "" : "warn"}"><b>${esc(s.name)}</b>　${s.times.length ? esc(s.times.join("、")) : s.found ? "原文提及，未找到时段" : "未在文字里找到"}</p>`)}</details>`
+           : ""
+       }
        ${area("text", "分享给小队的内容", x.text, "required maxlength=5000")}${area("spots", "每行一个地点，格式为 名称｜玩法", x.spots.join("\n"), "maxlength=6000")}`
               : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? (t.browser ? btn("retryOne", "重新读取", "refresh-cw", "soft", x.id) : "") + btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
             btn("dropGuide", "移除草稿", "", "link", id),

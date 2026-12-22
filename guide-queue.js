@@ -27,6 +27,46 @@ const clean = (s) =>
   String(s || "")
     .replace(/https?:\/\/\S+/g, "")
     .trim();
+// Keep the beginning (title, disclosure, description) and sample later
+// chapters instead of silently dropping the second half of long transcripts.
+export function guideMaterial(text, limit = 16000) {
+  if (text.length <= limit) return text;
+  const marker = "\n【中间内容已省略】\n",
+    head = Math.floor(limit * 0.4);
+  const width = Math.floor((limit - head - 3 * marker.length) / 3);
+  const gap = (text.length - head - width * 3) / 3;
+  return [
+    text.slice(0, head),
+    ...[1, 2, 3].map((n) => {
+      const end = n === 3 ? text.length : Math.floor(head + (gap + width) * n);
+      return text.slice(end - width, end);
+    }),
+  ].join(marker);
+}
+// Timestamps must occur on a source line, independently of model output.
+export function spotEvidence(body, spots) {
+  const lines = body
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  function cue(s) {
+    const a = s.match(/^(\d{1,6})s\s+/);
+    if (a) return a[1] + " 秒";
+    const b = s.match(/^(\d{1,5}(?:\.\d+)?)[–-](\d{1,5}(?:\.\d+)?)\s*秒/);
+    if (b) return b[1] + "–" + b[2] + " 秒";
+    const c = s.match(/^(\d{1,2}:[0-5]\d(?::[0-5]\d)?)\s+/);
+    return c?.[1] || "";
+  }
+  return spots.map((s) => {
+    const name = s.split("｜")[0].trim();
+    const found = name.length > 1 ? lines.filter((x) => x.includes(name)) : [];
+    return {
+      name,
+      found: !!found.length,
+      times: [...new Set(found.map(cue).filter(Boolean))].slice(0, 4),
+    };
+  });
+}
 export function finishInbox(t, match, state) {
   const list = t.guideInbox || [];
   for (const item of list.filter(match))
@@ -64,11 +104,69 @@ export function guideProgress(t, receipt, queue) {
         [...byStatus].map(([state, n]) => state + " " + n + " 条").join("，")
     : "本会话暂无待处理或近期处理记录。";
 }
+export function inboxGuides(t, entries, receipt, kind) {
+  const inbox = (t.guideInbox ??= []);
+  const fresh = entries.filter((x) => !inbox.some((y) => y.url === x.link));
+  if (!fresh.length) throw Error("这些攻略已经在队长的待处理列表里。");
+  if (inbox.length + fresh.length > 20)
+    throw Error("请队长先处理待提取的攻略，收件箱最多放 20 条。");
+  const rows = fresh.map((x) => ({
+    id: randomUUID(),
+    kind,
+    receipt,
+    source: x.source,
+    url: x.link,
+    at: Date.now(),
+  }));
+  inbox.unshift(...rows);
+  return rows;
+}
+
+// Only retain the optional public-note access parameters in process memory.
+// No credentials, account cookies or extra query fields enter the guide table.
+export function noteAccess(entry) {
+  if (entry.source !== "小红书") return null;
+  const u = new URL(entry.url),
+    target = new URL(entry.link);
+  if (
+    u.origin !== target.origin ||
+    u.pathname !== target.pathname ||
+    u.hostname === "xhslink.com"
+  )
+    return null;
+  const token = u.searchParams.get("xsec_token");
+  if (!token || token.length > 1024 || /[\r\n]/.test(token)) return null;
+  target.searchParams.set("xsec_token", token);
+  const source = u.searchParams.get("xsec_source");
+  if (/^[\w-]{1,60}$/.test(source || ""))
+    target.searchParams.set("xsec_source", source);
+  return target.href;
+}
 export function guideQueue({ db, browse, read, extract, listen, notify }) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS guide_queue(code TEXT NOT NULL,id TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);CREATE INDEX IF NOT EXISTS guide_queue_code ON guide_queue(code)",
   );
-  const running = new Set();
+  const running = new Set(),
+    access = new Map();
+  const accessKey = (code, id) => code + "-" + id;
+  function remember(code, rows, entries) {
+    for (const row of rows) {
+      const entry = entries.find((x) => x.link === row.url),
+        url = entry && noteAccess(entry);
+      if (!url) continue;
+      const key = accessKey(code, row.id),
+        expires = Date.now() + 30 * 60000;
+      access.set(key, { url, expires });
+      setTimeout(() => access.delete(key), 30 * 60000).unref();
+    }
+  }
+  function sharedURL(code, row) {
+    const v = access.get(accessKey(code, row.id));
+    return v?.expires > Date.now() ? v.url : null;
+  }
+  function forget(code, id) {
+    access.delete(accessKey(code, id));
+  }
   const get = (code, id) =>
     JSON.parse(
       db
@@ -110,7 +208,7 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
     db.prepare("DELETE FROM guide_queue WHERE code=? AND id=?").run(code, id);
   }
   function summary(code) {
-    return list(code).map(({ text, spots, transcript, ...x }) => ({
+    return list(code).map(({ text, spots, transcript, support, ...x }) => ({
       ...x,
       count: spots?.length || 0,
     }));
@@ -154,7 +252,9 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
         audio: !!p.audio && source !== "大众点评",
       };
       write(code, row);
-      return { row, url };
+      const inbox = p.useShared && t.guideInbox?.find((r) => r.url === link);
+      const original = inbox && url === link && sharedURL(code, inbox);
+      return { row, url: original || url };
     });
     running.add(code);
     setImmediate(async () => {
@@ -276,13 +376,15 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
                     ? (v.frames || []).slice(0, 6)
                     : [];
                   const r = await extract(fresh, {
-                    text: body.slice(0, 16000),
+                    text: guideMaterial(body),
                     frames,
                   });
                   text = clean(r.text);
                   if (!text) throw Error("empty");
                   row.frames = frames.length;
                   row.summarized = true;
+                  if (body.length > 16000)
+                    notices.push("文案较长，模型只读取分段摘录。");
                   for (const m of text.matchAll(
                     /^地点[｜|]([^｜|\n]+)[｜|]([^\n]*)/gm,
                   ))
@@ -300,6 +402,7 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
                 points.map((x) => [x.split("｜")[0].trim(), clean(x)]),
               ).values(),
             ].slice(0, 30);
+            row.support = spotEvidence(body, row.spots);
             row.ad = /广告|带货|团购|推广|合作|返佣|优惠券/.test(body);
             row.state = "ready";
           } catch (e) {
@@ -319,5 +422,5 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
       }
     });
   }
-  return { get, begin, summary, stamp, remove };
+  return { get, begin, summary, stamp, remove, remember, sharedURL, forget };
 }

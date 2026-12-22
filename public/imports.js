@@ -1100,7 +1100,7 @@ export function imports(
     guide: (t) =>
       cap(
         (t.guideInbox?.length
-          ? `<details><summary>聊天里收到的攻略 · ${t.guideInbox.length}</summary><small>仅队长可见。确认来源后再读取，短链接可能跳转。</small>${join(t.guideInbox, (x) => `<section class="option"><b>${esc(x.kind)} · ${esc(x.source)}</b><p>${esc(x.url)}</p>${row(btn("fillGuide", "填入链接", "", "soft", x.id) + btn("dismissGuide", "移出列表", "", "link", x.id))}</section>`)}</details>`
+          ? `<details><summary>攻略收件箱 · ${t.guideInbox.length}</summary><small>仅队长可见。确认来源后再读取，短链接可能跳转。</small>${join(t.guideInbox, (x) => `<section class="option"><b>${esc(x.kind)} · ${esc(x.source)}</b><p>${esc(x.url)}</p>${row(btn("fillGuide", "填入链接", "", "soft", x.id) + btn("dismissGuide", "移出列表", "", "link", x.id))}</section>`)}</details>`
           : "") +
           link("抖音、小红书、B 站或大众点评 · 分享链接") +
           manualWindow(t) +

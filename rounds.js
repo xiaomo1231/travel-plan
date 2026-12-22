@@ -3,7 +3,7 @@ import { stayEdges } from "./public/stay.js";
 import { priceWarning } from "./public/quotes.js";
 import { randomUUID, createHash } from "node:crypto";
 import { days } from "./public/core.js";
-import { audit, combine } from "./public/review.js";
+import { audit, combine, support } from "./public/review.js";
 import { legKey, dayList } from "./public/legs.js";
 
 export function hearts(t, me) {
@@ -171,6 +171,7 @@ export function publish(t, p, make) {
     if (v !== x) {
       const same = (y) => y.title === x.title && y.d === x.d;
       const previous = t.items.filter(same);
+      if (x.category) v.category = x.category;
       if (
         previous.length === 1 &&
         !previous[0].done &&
@@ -179,9 +180,7 @@ export function publish(t, p, make) {
         v.id = previous[0].id;
         v.loc ??= previous[0].loc;
       }
-      const citations = (x.refs || [])
-        .map((i) => t.round?.report?.catalog?.[i - 1])
-        .filter(Boolean);
+      const citations = support(t.round?.report?.catalog || [], x).cited;
       if (citations.length)
         v.citations = citations.map(({ url, platform, title, at, ad }) => ({
           url,

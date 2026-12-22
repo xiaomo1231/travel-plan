@@ -574,15 +574,39 @@ function observePage(w, offers) {
         "，需核对库存、税费及限制。",
     };
 }
+// Reuse a public listing snapshot only inside one scheduler pass for this
+// team and the exact same dates/party. Evaluate every watched rate separately.
+export function pageBatch(watches) {
+  return {
+    versions: new Map(watches.map((w) => [w.id, w.version])),
+    pages: new Map(),
+  };
+}
+function batchKey(w, link) {
+  return JSON.stringify([
+    w.platform,
+    w.page,
+    link,
+    w.hotel,
+    w.date,
+    w.end,
+    w.adults,
+    w.from,
+    w.to,
+    w.currency,
+    !!w.reference,
+  ]);
+}
 export function attachPrices(db, read, save, readPage = browse) {
   const pending = new Set();
   const waiting = new Map();
   const waiter = (code, id) => code + ":" + id;
-  async function run(code, id, manual = false) {
+  async function run(code, id, manual = false, batch = null) {
     const t = read(code),
       w = t.watches?.find((x) => x.id === id);
     if (
       !w ||
+      (batch && batch.versions.get(w.id) !== w.version) ||
       pending.has(code + ":" + id) ||
       (!manual && (!w.active || w.loginRequired || w.next > Date.now()))
     )
@@ -599,14 +623,18 @@ export function attachPrices(db, read, save, readPage = browse) {
       let result,
         loginRequired = false,
         personal = false,
+        reused = false,
+        snapshotAt,
         error = "";
       try {
         if (w.page) {
-          const data = await readPage(
-            code,
-            { link: t.pageSources[w.id], kind: w.page },
-            true,
-          );
+          const link = t.pageSources[w.id];
+          const key = batchKey(w, link);
+          const saved = batch?.pages.get(key);
+          reused = !!saved && !manual && saved.at + 90000 > Date.now();
+          const data = reused
+            ? saved.data
+            : await readPage(code, { link, kind: w.page }, true);
           if (data.busy) {
             if (!manual) {
               const k = waiter(code, id);
@@ -619,6 +647,21 @@ export function attachPrices(db, read, save, readPage = browse) {
             }
             throw Error("请先关闭本次浏览或登录窗口，再复查");
           }
+          snapshotAt = reused ? saved.at : Date.now();
+          if (
+            batch &&
+            !manual &&
+            !reused &&
+            !data.reason &&
+            !data.loginRequired &&
+            data.offers?.length
+          ) {
+            const { offers, title, personal, productLink } = data;
+            batch.pages.set(key, {
+              at: snapshotAt,
+              data: { offers, title, personal, productLink },
+            });
+          }
           loginRequired = !!data.loginRequired;
           personal = !!data.personal;
           result = filterPage(w, data);
@@ -629,15 +672,21 @@ export function attachPrices(db, read, save, readPage = browse) {
       if (manual && error.startsWith("请先关闭本次")) throw Error(error);
       const fresh = read(code),
         now = fresh.watches.find((x) => x.id === id);
-      if (!now || now.version !== w.version) return;
+      if (
+        !now ||
+        now.version !== w.version ||
+        (reused && now.checked > snapshotAt)
+      )
+        return;
       waiting.delete(waiter(code, id));
-      now.checked = Date.now();
+      now.checked = snapshotAt ?? Date.now();
       now.failures = error ? (now.failures || 0) + 1 : 0;
       if (!error) now.lastSuccess = now.checked;
       now.attempts = [
         {
           at: now.checked,
-          elapsed: now.checked - began,
+          elapsed: Date.now() - began,
+          reused,
           manual: !!manual,
           state: loginRequired
             ? "待验证"
@@ -764,7 +813,7 @@ export function attachPrices(db, read, save, readPage = browse) {
                 w.active && !w.loginRequired && nextTime(code, w) <= Date.now(),
             )
             .sort((a, b) => (a.next || 0) - (b.next || 0));
-          return { code, due };
+          return { code, due, batch: pageBatch(due) };
         })
         .filter((x) => x.due.length);
       // Round robin, with at most two simultaneous teams and one browser per team.
@@ -773,7 +822,7 @@ export function attachPrices(db, read, save, readPage = browse) {
           const q = queues.shift();
           const w = q.due.shift();
           try {
-            await run(q.code, w.id);
+            await run(q.code, w.id, false, q.batch);
           } catch {
             heartbeat.failed = Date.now();
             console.warn("单项监控跳过，本轮继续");

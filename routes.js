@@ -27,9 +27,11 @@ function checked(x) {
   if (!Number.isFinite(x.price) || x.price < 0) x.price = null;
   return x;
 }
-async function amap(key, path, params) {
+async function amap(key, path, params, version = "v3") {
   const res = await fetch(
-    "https://restapi.amap.com/v3/" +
+    "https://restapi.amap.com/" +
+      version +
+      "/" +
       path +
       "?" +
       new URLSearchParams({ ...params, key }),
@@ -64,6 +66,85 @@ export async function places(t, q, city) {
       })),
   };
 }
+// Web Service POI 2.0 uses GCJ-02. Keep response fields deliberately narrow:
+// no tracking links, raw API payloads or contact numbers in shared trip data.
+export function parseAround(res, radius) {
+  const seen = new Set(),
+    list = [];
+  for (const p of array(res?.pois)) {
+    if (
+      !p ||
+      typeof p.name !== "string" ||
+      !p.name.trim() ||
+      typeof p.location !== "string" ||
+      !/^\d{2,3}(\.\d+)?,\d{1,2}(\.\d+)?$/.test(p.location)
+    )
+      continue;
+    const [lng, lat] = p.location.split(",").map(Number);
+    if (lng < 70 || lng > 140 || lat < 3 || lat > 56) continue;
+    const meters = number(p.distance);
+    if (!Number.isFinite(meters) || meters < 0 || meters > radius) continue;
+    const key = p.name + p.location;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const b = p.business || {},
+      cost = number(b.cost),
+      rating = number(b.rating);
+    list.push({
+      title: p.name.trim().slice(0, 90),
+      loc: fromA(p.location),
+      meters,
+      address: [valid(p.adname), valid(p.address)]
+        .filter(Boolean)
+        .join(" ")
+        .slice(0, 160),
+      hours: valid(b.opentime_today).slice(0, 100),
+      week: valid(b.opentime_week).slice(0, 180),
+      tag: valid(b.tag).slice(0, 90),
+      type: valid(p.type).split(";").slice(-1)[0].slice(0, 50),
+      rating: rating > 0 && rating <= 5 ? rating : null,
+      cost: cost > 0 && cost < 100000 ? cost : null,
+    });
+  }
+  return list.sort((a, b) => a.meters - b.meters).slice(0, 12);
+}
+export const pointOk = (p) =>
+  Array.isArray(p) &&
+  p.length === 2 &&
+  p.every(Number.isFinite) &&
+  p[0] >= 3 &&
+  p[0] <= 56 &&
+  p[1] >= 70 &&
+  p[1] <= 140;
+export async function around(t, center, keyword, radius) {
+  const key = t.amapKey || process.env.AMAP_KEY;
+  if (!key) throw Error("请队长先设置高德 Web 服务密钥");
+  if (!pointOk(center)) throw Error("请在高德服务覆盖范围内选一个已标点的站点");
+  if (
+    ![500, 1000, 2000, 3000].includes(radius) ||
+    !keyword ||
+    keyword.length > 40 ||
+    /[|\r\n]/.test(keyword)
+  )
+    throw Error("请选择搜索范围并填写一个关键词");
+  const params = {
+    location: toA(center),
+    radius,
+    keywords: keyword,
+    page_size: 20,
+    show_fields: "business",
+  };
+  if (
+    ["餐厅", "咖啡", "火锅", "小吃", "夜宵", "美食", "早餐", "甜品"].includes(
+      keyword,
+    )
+  )
+    Object.assign(params, { types: "050000", sortrule: "distance" });
+  if (["餐厅", "美食"].includes(keyword)) delete params.keywords;
+  const res = await amap(key, "place/around", params, "v5");
+  return parseAround(res, radius);
+}
+
 export function parseAmap(route, mode) {
   const isTransit = mode === "transit";
   const v = isTransit ? route?.transits?.[0] : route?.paths?.[0];

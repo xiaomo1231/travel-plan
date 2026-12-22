@@ -728,3 +728,200 @@ a {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+/* On the move: thumb-sized navigation, fixed-width times, uncluttered lists. */
+.roadTools,
+.browseFind,
+.trialModes,
+.browseTerms,
+.poiHead,
+.walkMove {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.roadTools {
+  justify-content: space-between;
+  border-top: 1px solid var(--line);
+}
+.roadTools button {
+  padding-inline: 0;
+  color: var(--jade);
+}
+.wander button,
+.timelineTry button,
+.walkSheet button,
+.draftDelta summary {
+  min-height: 44px;
+}
+.walkSheet .line {
+  justify-content: space-between;
+  margin: 24px 0 12px;
+  color: var(--jade);
+}
+.walkSheet progress {
+  width: 52%;
+  height: 9px;
+  accent-color: var(--jade);
+}
+.walkSheet .direction {
+  font-size: clamp(21px, 5.3vw, 27px);
+  line-height: 1.52;
+  font-weight: 680;
+  margin: 12px 0 18px;
+  text-wrap: pretty;
+}
+.walkSheet .nextTurn {
+  color: var(--muted);
+  line-height: 1.75;
+}
+.walkMove {
+  margin: 24px 0 12px;
+}
+.walkMove .primary {
+  flex: 1;
+  min-height: 54px;
+  font-size: 17px;
+}
+.walkSheet small,
+.wander small,
+.timelineTry small,
+.swapNote small {
+  display: block;
+  font-size: 13px;
+  color: #59635d;
+  line-height: 1.65;
+}
+.browseOrigin {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 104px;
+  gap: 12px;
+}
+.browseOrigin select,
+.browseFind input {
+  font-size: 16px;
+  min-height: 46px;
+  max-width: 100%;
+  min-width: 0;
+}
+.browseFind {
+  align-items: end;
+  margin-bottom: 12px;
+}
+.browseFind label {
+  flex: 1;
+  min-width: 116px;
+  margin: 0;
+}
+.browseFind button {
+  min-height: 46px;
+}
+.browseTerms,
+.trialModes {
+  gap: 3px 6px;
+  margin: 4px 0 12px;
+}
+.browseTerms button,
+.trialModes button {
+  color: var(--jade);
+  padding-inline: 9px;
+}
+.browseTerms button:focus-visible,
+.trialModes button[aria-pressed="true"] {
+  background: var(--spruce);
+  color: #1e4a40;
+  box-shadow: inset 0 0 0 1px #598477;
+}
+.browseContext,
+.trialDetails,
+.swapNote {
+  padding: 12px 14px;
+  background: #f8f5ec;
+  border-radius: 10px;
+  font-size: 14px;
+  margin: 14px 0;
+}
+.poiRow {
+  padding: 18px 0 12px;
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+}
+.poiHead {
+  justify-content: space-between;
+  align-items: baseline;
+  font-size: 17px;
+}
+.poiHead b {
+  flex: 1;
+}
+.poiHead span,
+.poiFacts {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--jade);
+  font-variant-numeric: tabular-nums;
+}
+.poiRow p,
+.poiRow details,
+.tryRow p,
+.trialDetails p,
+.swapNote p {
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 5px 0;
+}
+.poiRow details {
+  padding: 0;
+  border: 0;
+}
+.poiRow summary {
+  padding: 10px 0;
+}
+.poiRow .row {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.timelineTry .browseFind {
+  margin: 16px 0;
+}
+.tryRow {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.tryRow time {
+  color: var(--jade);
+  font-variant-numeric: tabular-nums;
+  font-weight: 660;
+}
+.tryRow small {
+  margin-top: 5px;
+}
+#simulation {
+  margin-block: 18px 8px;
+}
+#simulation > small,
+#simulation > h3 {
+  margin: 0 0 12px;
+}
+@media (max-width: 420px) {
+  dialog:has(.walkSheet, .timelineTry, .wander) {
+    padding: 18px;
+    width: calc(100% - 16px);
+    max-width: 100%;
+  }
+  .browseOrigin {
+    gap: 8px;
+  }
+  .browseFind {
+    gap: 6px;
+  }
+  .browseFind button {
+    padding-inline: 8px;
+  }
+  .walkSheet .line {
+    margin-top: 16px;
+  }
+}

@@ -4,10 +4,23 @@ import { compact } from "./stays.js";
 import { priceSnapshot, priceWarning } from "./public/quotes.js";
 import { randomUUID } from "node:crypto";
 import { basis, openRound, results } from "./rounds.js";
-import { audit, evidence, sourceInfo, preflight } from "./public/review.js";
+import {
+  audit,
+  evidence,
+  sourceInfo,
+  preflight,
+  support,
+  mentions,
+} from "./public/review.js";
 import { day, days } from "./public/core.js";
 import { coords } from "./public/map.js";
-import { legKey, dayList } from "./public/legs.js";
+import { bookingWarnings, dueList } from "./public/field.js";
+import {
+  legKey,
+  dayList,
+  plan as trafficPlan,
+  straight,
+} from "./public/legs.js";
 
 function mergeParts(parts, name) {
   const extras = {};
@@ -53,6 +66,188 @@ function topics(t, depth) {
         ]
       : []),
   ];
+}
+// Query only names already present in shared material. A model-generated string
+// on its own is never sent to a second service.
+export function targeted(t, items, catalog, limit) {
+  const pool = [],
+    seen = new Set();
+  const allowed = new Set([
+    ...(t.notes || []).flatMap((n) => (n.spots || []).map((x) => x.title)),
+    ...(t.items || []).map((x) => x.title),
+    ...(t.criteria?.must || "").split(/[,，、\n]/).map((x) => x.trim()),
+  ]);
+  for (const x of items) {
+    const city = routeCity(t, x.d);
+    const name = x.title.trim();
+    if (
+      !city ||
+      !["用餐", "游玩", "交通"].includes(x.category) ||
+      !/^[\p{L}\p{N}·•&'（）() -]{2,42}$/u.test(name) ||
+      /[0-9]{5}|住址|住处|家里|集合|酒店|宾馆|民宿|公寓|小区|宿舍|公司|单元|幢|栋|号楼|住宅|出发点|联系人|电话/.test(
+        name,
+      ) ||
+      (x.category === "交通" && !/(站|机场|码头|车站|航站楼)$/.test(name))
+    )
+      continue;
+    const { platforms } = support(catalog, x);
+    if (!allowed.has(name) && !mentions(catalog, name).length) continue;
+    const key = city + " " + name + " " + x.d;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const need =
+      x.category === "交通"
+        ? "出入口 行李寄存 服务时间 官方"
+        : x.category === "用餐"
+          ? "分店 营业时间 人均 招牌菜 排队"
+          : "官方 开放时间 预约 闭馆 入口";
+    const booked = t.reservations?.some(
+      (r) => !r.done && r.d === x.d && r.stopTitle === name,
+    );
+    pool.push({
+      q: [city.slice(0, 48), name, day(t, x.d), need].join(" "),
+      title: name,
+      city,
+      d: x.d,
+      priority: (booked ? 0 : 3) + Math.min(platforms, 2),
+    });
+  }
+  const chosen = [],
+    cities = new Set(),
+    dates = new Set();
+  while (chosen.length < limit && pool.length) {
+    const rank = (x) =>
+      x.priority + (cities.has(x.city) ? 2 : 0) + (dates.has(x.d) ? 1 : 0);
+    pool.sort((a, b) => rank(a) - rank(b) || a.d - b.d);
+    const pick = pool.shift();
+    chosen.push(pick);
+    cities.add(pick.city);
+    dates.add(pick.d);
+  }
+  return chosen;
+}
+
+function addReferences(j) {
+  const urls = new Set(j.catalog.map((x) => x.url));
+  let added = 0,
+    gaps = 0;
+  for (const { title, q } of j.targets) {
+    const found = evidence({ sources: j.found.filter((x) => x.q === q) });
+    const hits = mentions(found, title).sort(
+      (a, b) => Number(a.ad) - Number(b.ad),
+    );
+    if (!hits.length) gaps++;
+    const platforms = new Set();
+    for (const entry of hits) {
+      if (urls.has(entry.url) || platforms.has(entry.platform)) continue;
+      j.catalog.push({ ...entry, id: j.catalog.length + 1 });
+      urls.add(entry.url);
+      platforms.add(entry.platform);
+      added++;
+      if (platforms.size === 2) break;
+    }
+  }
+  j.notes.push(
+    `逐站补查 ${j.targets.length} 处，新增 ${added} 条同名资料。${gaps ? gaps + " 处未查到同名结果。" : ""}请对照分店、日期与原文。`,
+  );
+}
+
+const roadId = (t, a, b) =>
+  JSON.stringify([coords(a, t), coords(b, t), a.d, a.time, a.stay]);
+
+// Swap the middle two stops of a four-stop window. Keep the day boundaries,
+// meal slots, tickets and transport fixed. Straight lines only rank which
+// swaps to check. Require all timings and show missing fares as unknown.
+export function orderCandidates(t, items) {
+  const trip = { ...t, items },
+    out = [];
+  for (let d = 0; d < days(t); d++) {
+    if (
+      !routeCity(t, d) ||
+      t.groups?.some((g) => g.d === d) ||
+      t.items.some((x) => x.d === d && x.done)
+    )
+      continue;
+    const line = dayList(trip, d);
+    const booked = dueList(t, d).filter((r) => !r.done);
+    if (booked.some((r) => !r.stopTitle)) continue;
+    for (let i = 0; i + 3 < line.length; i++) {
+      const [a, b, c, z] = line.slice(i, i + 4);
+      if (
+        [b, c].some(
+          (x) =>
+            x.category !== "游玩" ||
+            x.bag ||
+            x.done ||
+            booked.some((r) => r.stopTitle === x.title) ||
+            x.title === t.meetings?.[d]?.place,
+        )
+      )
+        continue;
+      if (b.title === c.title || b.time === c.time) continue;
+      const [A, B, C, Z] = [a, b, c, z].map((x) => coords(x, t));
+      if (!A || !B || !C || !Z) continue;
+      const rank =
+        straight(A, B) + straight(C, Z) - straight(A, C) - straight(B, Z);
+      const changed = [a, { ...c, time: b.time }, { ...b, time: c.time }, z];
+      out.push({ d, i, changed, rank });
+    }
+  }
+  return out.sort((a, b) => b.rank - a.rank).slice(0, 10);
+}
+export function assessOrder(t, items, { d, i, changed }) {
+  const original = dayList({ ...t, items }, d),
+    next = original.slice();
+  next.splice(i, 4, ...changed);
+  const metrics = (line) => {
+    const v = trafficPlan({ ...t, items: line }, d);
+    if (v.legs.some((l) => !l.choice)) return;
+    const cost = v.legs.every(
+      (l) =>
+        l.choice.total === 0 ||
+        (l.choice.currency === t.currency && l.choice.total != null),
+    )
+      ? +v.legs.reduce((n, l) => n + l.choice.total, 0).toFixed(2)
+      : null;
+    return {
+      minutes: v.minutes,
+      cost,
+      walk: v.legs.reduce(
+        (n, l) => n + (l.choice.mode === "walk" ? l.choice.minutes : 0),
+        0,
+      ),
+      late: v.legs.reduce((n, l) => n + (l.late || 0), 0),
+      warnings: [...v.warnings, ...bookingWarnings(t, d, line)],
+    };
+  };
+  const a = metrics(original),
+    b = metrics(next);
+  if (
+    !a ||
+    !b ||
+    b.minutes + 5 > a.minutes ||
+    b.late > a.late ||
+    b.warnings.some((w) => !a.warnings.includes(w))
+  )
+    return;
+  if (
+    t.rhythm?.priority === "尽量少花钱" &&
+    (b.cost == null || a.cost == null || b.cost > a.cost)
+  )
+    return;
+  if (t.rhythm?.priority === "少走路" && b.walk > a.walk) return;
+  return {
+    d,
+    from: changed[0].title,
+    to: changed.at(-1).title,
+    proposed: changed
+      .slice(1, 3)
+      .map((x) => ({ title: x.title, time: x.time })),
+    minutes: [a.minutes, b.minutes],
+    groupFares: [a.cost, b.cost],
+    currency: t.currency,
+    saved: a.minutes - b.minutes,
+  };
 }
 export function planningQueue({
   db,
@@ -134,12 +329,13 @@ export function planningQueue({
       errors,
       calls: j.calls || 0,
       usage: j.usage,
-      searches: queries.length,
+      searches: queries.length + (j.targets?.length || 0),
       completed,
       checks,
       matched,
       notes,
       stages,
+      changes: j.changes,
       priceWarning: priceWarning(t, j.prices),
       changed: j.basis !== basis(t),
     };
@@ -206,6 +402,10 @@ export function planningQueue({
         depth,
         started: Date.now(),
         queries,
+        limit:
+          depth === "深度" && queries.length && [3, 6, 12].includes(+p.followup)
+            ? +p.followup
+            : 0,
         q: clean(p.q),
         seed: seed
           ? {
@@ -228,6 +428,7 @@ export function planningQueue({
             : null,
         refresh: !!p.fresh,
         network: p.checkRoutes && depth !== "快速",
+        orderBudget: p.checkRoutes && depth === "深度" && p.orderCheck ? 9 : 0,
         lookups: 0,
         hits: 0,
         completed: 0,
@@ -286,9 +487,9 @@ export function planningQueue({
       write(j);
     };
     const t = fresh();
-    for (const q of j.queries) {
-      if (j.queriesDone[q]) continue;
-      step("查资料 · " + (j.completed + 1) + "/" + j.queries.length);
+    const collect = async (q, label) => {
+      if (j.queriesDone[q]) return;
+      step(label);
       const cached = j.refresh
         ? []
         : [...t.sources, ...(j.previous?.found || [])].filter(
@@ -310,7 +511,12 @@ export function planningQueue({
       j.completed++;
       j.queriesDone[q] = true;
       step();
-    }
+    };
+    for (const q of j.queries)
+      await collect(
+        q,
+        "查资料 · " + (j.completed + 1) + "/" + j.queries.length,
+      );
     if (!j.catalog) {
       const balanced = [];
       for (let i = 0; i < 6; i++)
@@ -406,6 +612,19 @@ export function planningQueue({
     if (j.depth === "深度") {
       j.revised ??= [];
       const original = j.plans[0];
+      if (j.limit && !j.supplemented) {
+        j.targets ??= targeted(t, original.items, j.catalog, j.limit);
+        for (const [i, target] of j.targets.entries())
+          await collect(target.q, `逐站补查 · ${i + 1}/${j.targets.length}`);
+        if (j.targets.length) addReferences(j);
+        else
+          j.notes.push("初稿没有可从共享资料对照的具体站名，已跳过逐站补查。");
+        j.supplemented = true;
+        step();
+      }
+      if (!j.orderIdeas) {
+        await compareOrders(j, t, original.items, step, fresh);
+      }
       const before = audit(
         {
           ...publicTrip,
@@ -428,7 +647,23 @@ export function planningQueue({
             range: [start, end],
             draft: items.map(({ id, loc, ...rest }) => rest),
             issues: before.issues,
+            fullTripSpending: {
+              ...before.spending,
+              total: before.cost,
+              missingFares: before.priceGaps,
+            },
+            sourceReview: items.map((x) => {
+              const r = support(j.catalog, x);
+              return {
+                d: x.d,
+                title: x.title,
+                coverage: r.reason,
+                sameName: r.related.map((v) => v.id),
+                unmatched: r.rejected,
+              };
+            }),
             routeChecks: before.daily.filter(within),
+            orderIdeas: j.orderIdeas.filter(within),
           });
           fresh();
           v.items = v.items.filter(within);
@@ -465,7 +700,7 @@ export function planningQueue({
       await enrich(j, t, [alt], step, fresh);
       const after = audit(
         {
-          ...t,
+          ...publicTrip,
           checkLinks: j.hotelLinks || {},
           legs: { ...t.legs, ...j.legs },
         },
@@ -484,13 +719,58 @@ export function planningQueue({
       );
       const content = ({ name, ...rest }) =>
         JSON.stringify(rest, (k, v) => (k === "id" ? undefined : v));
-      if (content(alt) !== content(original))
-        j.plans =
-          after.count <= before.count && after.unknown <= before.unknown
-            ? [alt, original]
-            : [original, alt];
+      if (content(alt) !== content(original)) {
+        const newProblems =
+          after.issues.some((s) => !before.issues.includes(s)) ||
+          after.daily.some((x, i) =>
+            x.warnings.some(
+              (w) =>
+                !before.daily[i].warnings.includes(w) &&
+                /预约|关联地点|到场|集合|赶不上|迟到|前一段交通/.test(w),
+            ),
+          );
+        const prefer =
+          !newProblems &&
+          after.count <= before.count &&
+          after.unknown <= before.unknown;
+        j.plans = prefer ? [alt, original] : [original, alt];
+        j.notes.push(
+          prefer
+            ? "复核稿排在前面，初稿保留供逐日挑选。"
+            : "复核稿有新增约束风险、提醒或待查路段，优先展示初稿。",
+        );
+        for (const z of after.daily) {
+          const old = before.daily[z.d];
+          const change = z.minutes - old.minutes;
+          if (
+            z.unknown === old.unknown &&
+            !change &&
+            z.warnings.length === old.warnings.length
+          )
+            continue;
+          (j.changes ??= []).push({
+            d: z.d,
+            minutes: [old.minutes, z.minutes],
+            unknown: [old.unknown, z.unknown],
+            warnings: [old.warnings.length, z.warnings.length],
+          });
+        }
+      }
     }
     fresh();
+    let rejected = 0;
+    for (const p of j.plans)
+      for (const x of p.items) {
+        const r = support(j.catalog, x);
+        if (r.rejected) {
+          rejected += r.rejected;
+          x.refs = r.cited.map((y) => y.id);
+        }
+      }
+    if (rejected)
+      j.notes.push(
+        "已移除 " + rejected + " 条无法在资料摘要或收藏地点中对应站名的引用。",
+      );
     j.stage = "待队长审阅";
     j.state = "ready";
     delete j.parts;
@@ -499,6 +779,57 @@ export function planningQueue({
     delete j.positions;
     delete j.addresses;
     write(j);
+  }
+
+  async function compareOrders(j, t, items, step, fresh) {
+    const best = new Map(),
+      candidates = orderCandidates(t, items);
+    for (const window of candidates) {
+      const { d, changed } = window;
+      const legs = { ...t.legs, ...j.legs };
+      const route = trafficPlan({ ...t, items, legs }, d);
+      if (route.legs.some((l) => !l.choice)) continue;
+      for (let i = 1; i < changed.length; i++) {
+        const a = changed[i - 1],
+          b = changed[i],
+          k = roadId(t, a, b);
+        if (
+          j.orderBudget &&
+          (j.orderChecks || 0) < j.orderBudget &&
+          !(k in j.roads)
+        ) {
+          step("比较第 " + (d + 1) + " 天游玩顺序");
+          j.checks++;
+          j.orderChecks = (j.orderChecks || 0) + 1;
+          try {
+            j.roads[k] = await lookup(t, a, b, routeCity(t, d));
+          } catch {
+            j.roads[k] = null;
+          }
+          fresh();
+          step();
+        }
+        if (j.roads[k]) legs[legKey(t, a, b)] = j.roads[k];
+      }
+      const idea = assessOrder({ ...t, legs }, items, window);
+      if (idea && idea.saved > (best.get(d)?.saved || 0)) best.set(d, idea);
+    }
+    j.orderIdeas = [...best.values()].sort((a, b) => a.d - b.d);
+    for (const x of j.orderIdeas) {
+      const fare = x.groupFares.includes(null)
+        ? "车费待查"
+        : "全队车费 " + x.groupFares.join(" → ") + " " + x.currency;
+      j.notes.push(
+        `第 ${x.d + 1} 天试排 · ${x.proposed.map((y) => y.title).join(" → ")}，当天站间路程 ${x.minutes.join(" → ")} 分钟，${fare}。供复核稿参考，需核对开放时间。`,
+      );
+    }
+    if (j.orderBudget && !best.size)
+      j.notes.push(
+        candidates.length
+          ? "没有找到满足路程与时间条件且节省至少 5 分钟的换序。路段资料不足时会跳过。"
+          : "没有符合换序条件的连续游玩站点。",
+      );
+    step();
   }
 
   async function enrich(j, t, plans, step, fresh) {
@@ -554,7 +885,7 @@ export function planningQueue({
                 e.same ||
                 t.stayRoutes?.[base.id]?.[e.id]?.key === e.key ||
                 e.key in j.hotelLinks ||
-                j.checks >= 12
+                j.checks - (j.orderChecks || 0) >= 12
               )
                 continue;
               fresh();
@@ -597,8 +928,8 @@ export function planningQueue({
             if (known?.data && !j.network) j.legs[legKey(t, a, b)] = known;
           }
           if (!j.network) continue;
-          const k = JSON.stringify([from, to, d, a.time, a.stay]);
-          if (!(k in j.roads) && j.checks < 12) {
+          const k = roadId(t, a, b);
+          if (!(k in j.roads) && j.checks - (j.orderChecks || 0) < 12) {
             fresh();
             j.checks++;
             try {
@@ -661,6 +992,7 @@ export function planningQueue({
       catalog: j.catalog,
       notes: j.notes,
       checks: j.checks,
+      changes: j.changes,
       hits: j.hits,
       lookups: j.lookups,
     });

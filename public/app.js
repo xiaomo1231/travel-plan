@@ -541,7 +541,7 @@ function team() {
 ${kit.departure(t)}${row(btn("gather", "查看集合进度", "users", "soft") + btn("roadPlans", "当天分组", "map", "link"))}
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 ${t.round && !t.round.closed ? btn("goPlans", "路线投票 · " + t.round.count + " 人已选", "layers", "wide") : ""}<h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
-${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
+${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${x.around?.summary ? `<div class="swapNote"><b>${esc(x.around.summary.label)}</b><small>${esc(new Date(x.around.at).toLocaleString("zh-CN"))} · 高德相邻路段估算，未含餐费。${Date.now() - x.around.at > 3600000 ? "采纳后需重查路线。" : ""}</small>${join(x.around.summary.after.segments, (l) => `<p>${esc(l.from)} → ${esc(l.to)}　${l.mode ? esc(l.mode) + " " + l.minutes + " 分钟" : "待查"}</p>`)}${join(x.around.summary.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}</div>` : ""}${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
 }
 function ledger() {
   return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
@@ -762,7 +762,80 @@ const shareControls = sharing({
   esc,
   dialog,
 });
+// Keep shared text in the open form only. Use the selected trip's identity
+// without switching or copying an unrelated session into the active view.
+const shareLinks = (s) =>
+  [
+    ...new Set(
+      String(s).match(/https?:\/\/[^\s"'<>【】《》，。！？、（）]+/gi) || [],
+    ),
+  ].join("\n");
+function shareForm(links = "") {
+  const list = trips.slice();
+  if (!list.length) {
+    modal(
+      "还没有加入旅行",
+      "<p>先加入小队，再从路线工坊的攻略页发送链接。</p>" +
+        area("copy", "本次收到的链接", links, "readonly") +
+        btn("join", "加入小队", "users", "primary"),
+    );
+    return;
+  }
+  modal(
+    "送到攻略收件箱",
+    `<label>选择旅行<select name="recipient">${join(list, (s, i) => `<option value="${i}">${esc(s.title || "未命名旅行")}${s.token === session?.token ? "（当前）" : ""}</option>`)}</select></label>
+    ${area("links", "分享链接 · 一次最多 6 条", links, 'required maxlength=24576 placeholder="粘贴抖音、小红书、B 站或大众点评分享内容"')}
+    <p>发送前请核对旅行和链接。只提交网址，队长确认后才会打开平台。队友可在队长整理后查看攻略。</p>
+    ${choice("temporary", "临时保留小红书笔记的访问参数")}
+    <small>默认移除分享参数。开启后，服务器在内存保留笔记访问参数最多 30 分钟，队长可选择用它读取。请勿粘贴账号、订单或付款链接。</small>
+    `,
+    "sendGuides",
+    "送到收件箱",
+  );
+  const form = dialog.querySelector("form");
+  form.recipients = list;
+  form.elements.links.onpaste = (e) => {
+    const urls = shareLinks(e.clipboardData?.getData("text/plain") || "");
+    if (urls) {
+      e.preventDefault();
+      const input = e.target;
+      input.setRangeText(
+        (input.selectionStart &&
+        !input.value.slice(0, input.selectionStart).endsWith("\n")
+          ? "\n"
+          : "") +
+          urls +
+          "\n",
+        input.selectionStart,
+        input.selectionEnd,
+        "end",
+      );
+    }
+  };
+}
+function incomingShare() {
+  if (!location.hash.startsWith("#receive=")) return;
+  const id = location.hash.slice(9);
+  history.replaceState(null, "", "/");
+  const sw = navigator.serviceWorker?.controller;
+  return new Promise((resolve) => {
+    if (!sw) return resolve("");
+    const pipe = new MessageChannel();
+    const finish = (s) => {
+      clearTimeout(timer);
+      pipe.port1.close();
+      resolve(shareLinks(s));
+    };
+    const timer = setTimeout(() => finish(""), 3000);
+    pipe.port1.onmessage = (e) => finish(e.data);
+    sw.postMessage({ type: "receiveGuide", id }, [pipe.port2]);
+  });
+}
 async function act(a, id) {
+  if (a === "shareLinks") {
+    shareForm();
+    return;
+  }
   if (await shareControls(a, id)) return;
   if (await stays.run(a, id)) return;
   if (await bench.run(a, id)) return;
@@ -942,7 +1015,10 @@ async function act(a, id) {
               ) +
               (!x.done
                 ? btn("condition", "现场情况", "bell", "", x.id) +
-                  btn("idea", "提替代方案", "git-branch", "", x.id)
+                  btn("idea", "提替代方案", "git-branch", "", x.id) +
+                  (t.amap && !offline && x.d === d
+                    ? btn("poiSearch", "找附近", "search", "link", x.id)
+                    : "")
                 : ""),
           ) +
           extra.detail(t, x, d) +
@@ -1798,6 +1874,12 @@ async function act(a, id) {
       return;
     case "yes":
     case "no":
+      if (
+        a === "yes" &&
+        t.ideas.find((x) => x.id === id)?.around &&
+        !confirm("确认替换这站？将保留原版，超过一小时的路程估算需重查。")
+      )
+        return;
       await mutate("decide", { id, accept: a === "yes" });
       return;
     case "adopt":
@@ -2005,6 +2087,28 @@ document.onsubmit = async (e) => {
   e.submitter.disabled = true;
   $("form [role=alert]").textContent = "正在处理，请稍候…";
   try {
+    if (a === "sendGuides") {
+      const owner = form.recipients[+p.recipient],
+        links = shareLinks(p.links);
+      if (!owner || !links) throw Error("请选择旅行，并粘贴可读的分享链接");
+      const x = await request(a, {
+        code: owner.code,
+        token: owner.token,
+        links,
+        temporary: !!p.temporary,
+      });
+      if (!form.isConnected) return;
+      dialog.close();
+      if (session?.token === owner.token) {
+        cache(x);
+        page = 1;
+        bench.select(1);
+        showMap = false;
+        render();
+      }
+      toast("已送到「" + x.title + "」的队长收件箱");
+      return;
+    }
     if (a === "offlineSettings") {
       const k = "saveGuides" + t.code + t.me;
       if (offline && p.guides) throw Error("请联网后再下载共享攻略");
@@ -2115,6 +2219,7 @@ document.onsubmit = async (e) => {
 };
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 async function init() {
+  const incoming = incomingShare();
   if (location.hash.startsWith("#slip=")) return slip(location.hash.slice(6));
   if (location.hash.startsWith("#day=")) {
     const share = location.hash.slice(5);
@@ -2136,8 +2241,19 @@ async function init() {
           btn("demo", "体验重庆示例", "map"),
       );
     lucide.createIcons();
-    if (!locked && (!location.hash || location.hash === "#platforms"))
+    if (
+      !incoming &&
+      !locked &&
+      (!location.hash || location.hash === "#platforms")
+    )
       await enter("create", { demo: true });
+  }
+  if (incoming) {
+    const links = await incoming;
+    shareForm(links);
+    if (!links)
+      dialog.querySelector("[role=alert]").textContent =
+        "没有收到可读链接。请在原平台复制链接后粘贴。";
   }
   const platformsShortcut = () => {
     if (location.hash !== "#platforms" || !t) return;
