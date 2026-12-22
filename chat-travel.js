@@ -1,3 +1,6 @@
+import { personalDeparture } from "./public/arrival.js";
+import { personalFit } from "./public/review.js";
+import { rhythm, describe } from "./public/rhythm.js";
 import { randomBytes } from "node:crypto";
 import { pendingIdeas, lockedStop } from "./public/outing.js";
 import { dayList } from "./public/legs.js";
@@ -309,13 +312,86 @@ export function memberChats(db, save, dropCaptain) {
     save(t);
     return "已提交队长，主线未变。发 /trip 换站 查看进度。";
   }
+  function preference(t, link, person, q) {
+    const old = t.profiles?.[person];
+    if (q === "我的需求")
+      return [
+        old
+          ? "已提交 · " + (old.scope === "AI" ? "仅供模型规划" : "仅队长可见")
+          : "尚未提交个人需求",
+        "私聊发 /trip 需求 AI 想拍胶片，不吃辣 或 /trip 需求 队长 想住双床房。",
+        "发 /trip 通勤 AI 90 35 11:00 22:00 设每日和单程上限、开始和结束时间。已有需求请沿用原权限。",
+        "完整内容和修改权限请在网页查看。",
+      ].join("\n");
+    const args = q.match(/^(需求|通勤)\s+(AI|队长)\s+(.+)$/i);
+    if (!args || /[\r\n]/.test(q))
+      return "请用一行填写，例如 /trip 需求 AI 逛博物馆。发 /trip 我的需求 查看用法。";
+    const scope = args[2].toUpperCase();
+    if (old && old.scope !== scope)
+      return "权限和已有需求不一致。为避免改变原来的可见范围，请在网页确认或使用原来的权限。";
+    const profile = old || {
+      scope,
+      wish: "",
+      travel: 0,
+      buffer: 0,
+      transfer: null,
+      shareArrival: false,
+      rhythm: {},
+      plannedMeet: t.meet,
+      plannedMeetTime: t.meetings?.[0]?.time || "",
+    };
+    const input = args[3].trim();
+    let patch, text;
+    if (args[1] === "需求") {
+      if (!input || input.length > 500 || /https?:\/\//i.test(input))
+        return "请填写 1 到 500 字需求，不要含网址。";
+      if (profile.wish?.split("\n").includes(input))
+        return "已提交过相同内容。";
+      patch = { wish: [profile.wish, input].filter(Boolean).join("\n") };
+      if (patch.wish.length > 2500) return "需求已满，请在网页整理后重试。";
+      text = "追加这条个人需求 · " + input;
+    } else {
+      const fields = input.split(/\s+/);
+      const [daily, single, beginAt, finishAt] = fields;
+      if (
+        ![2, 4].includes(fields.length) ||
+        !fields.slice(0, 2).every((x) => /^\d{1,4}$/.test(x)) ||
+        +single > +daily
+      )
+        return "请核对总时长和单段上限，例如 /trip 通勤 AI 90 35 或 /trip 通勤 队长 90 35 11:00 22:00";
+      try {
+        const limits = rhythm({ daily, single, beginAt, finishAt });
+        patch = { rhythm: rhythm({ ...profile.rhythm, ...limits }) };
+        text = "仅修改本人通勤偏好 · " + describe(limits);
+      } catch {
+        return "请检查通勤分钟数和起止时间。";
+      }
+    }
+    return confirmable(
+      link,
+      person,
+      "需求",
+      {
+        version: JSON.stringify([old, t.meet, t.meetings?.[0]?.time]),
+        next: { ...profile, ...patch },
+      },
+      text +
+        "\n" +
+        (scope === "AI"
+          ? "仅供规划使用。使用时会发给队长配置的模型，行程可能体现偏好。"
+          : "仅队长可见，不交给模型。") +
+        "请勿包含证件和账号信息。",
+    );
+  }
   function decide(t, link, person, q) {
+    if (/^(?:我的需求|需求|通勤\s+(?:AI|队长))(?:\s|$)/i.test(q))
+      return preference(t, link, person, q);
     if (q === "取消操作") {
       pending.delete(link.id);
       return "当前私聊没有待确认的操作了。";
     }
     const ack = q.match(
-      /^确认(到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
+      /^确认(需求|到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
     );
     if (q.startsWith("确认")) {
       const v = pending.get(link.id);
@@ -330,6 +406,16 @@ export function memberChats(db, save, dropCaptain) {
       )
         return "确认码不匹配、已使用或已过期，请重新发起。";
       pending.delete(link.id);
+      if (v.type === "需求") {
+        if (
+          v.details.version !==
+          JSON.stringify([t.profiles?.[person], t.meet, t.meetings?.[0]?.time])
+        )
+          return "个人需求或集合已变化，请重新提交。";
+        (t.profiles ??= {})[person] = v.details.next;
+        save(t);
+        return "已保存个人需求，主线未改。队长下次规划时可按权限使用。";
+      }
       if (v.type === "到站") {
         try {
           updateParty(t, person, v.details);
@@ -496,6 +582,31 @@ export function memberChats(db, save, dropCaptain) {
     const r = results(t, person);
     if (!r || r.closed) return "目前没有开放投票的方案。";
     if (r.changed) return "本轮依据已变化，请先在网页核对。";
+    if (q.startsWith("适合我")) {
+      const d = +(q.match(/^适合我\s+(\d+)$/)?.[1] || 0) - 1;
+      if (d < 0 || d >= days(t)) return "请按天数查询，例如 /trip 适合我 2";
+      return [
+        day(t, d) + " · 仅按你的时间偏好核对，路线和票价仍需确认",
+        ...t.plans.map((p, i) => {
+          const fit = personalFit(
+            t,
+            p.items,
+            d,
+            person,
+            t.profiles?.[person]?.rhythm,
+          );
+          return (
+            "方案 " +
+            (i + 1) +
+            " · " +
+            (fit?.summary ||
+              "请先在个人需求中填通勤偏好，或核对当天是否有安排。")
+          );
+        }),
+      ]
+        .join("\n")
+        .slice(0, 1200);
+    }
     if (q.startsWith("选日")) {
       const [, which, n] = q.match(/^选日\s+(\d+)\s+(\d+|清除)$/) || [];
       const d = Number(which) - 1,
@@ -591,7 +702,8 @@ export function memberChats(db, save, dropCaptain) {
   }
   function incoming(t, link, q) {
     const decision =
-      /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|选日(?:\s.*)?|分摊名单|我的垫付|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
+      /^(?:我的需求|需求|确认需求|通勤\s+(?:AI|队长))(?:\s|$)/i.test(q) ||
+      /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|适合我(?:\s.*)?|选日(?:\s.*)?|分摊名单|我的垫付|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
         q,
       );
 
@@ -659,6 +771,9 @@ export function memberChats(db, save, dropCaptain) {
         const plans = [...today, ...preparation(t, n, person)];
         return [
           day(t, n) + " · " + local.zone,
+          ...(!n && q.includes("出发")
+            ? [personalDeparture(t, person)].map((x) => x?.issue || x?.detail)
+            : []),
           meeting.place
             ? [
                 meeting.confirmed ? "集合" : "首站参考",

@@ -17,7 +17,7 @@ Object.assign(process.env, {
   BROWSER_WINDOW: "",
   TRIP_PUBLIC_URL: "",
   WEB_PUSH_CONTACT: "",
-  TRIP_GATEWAY_KEY: "",
+  TRIP_GATEWAY_KEY: "fixture-qq-phone-only-12345678901234",
   SERPAPI_KEY: "",
   AI_BASE: "https://model.invalid/v1",
   GOOGLE_ROUTES_KEY: "fixture",
@@ -58,6 +58,12 @@ chromium.launch = async (opts) => {
         return serve(
           '<h1>山城半日</h1><div data-e2e="video-desc">下午从李子坝步行去鹅岭二厂，留足拍照时间。</div>',
         );
+      if (u.hostname === "www.dianping.com" && u.pathname === "/hotel/56789")
+        return serve(`<h1>山城旅馆</h1><input placeholder="入住时间" value="2031-09-03"><input placeholder="离店时间" value="2031-09-05"><p>1间房，2成人</p>
+        <article class="room-card"><h3 class="room-name">江景双床房</h3>
+        <div data-testid="rate-item">无早<div>含税总价 <span class="price">¥450</span></div><button>立即预订</button></div>
+        <div data-testid="rate-item">双早<div>含税总价 <span class="price">¥498</span></div><button>预订</button></div>
+        <div data-testid="rate-item">售罄<div>含税总价 <span class="price">¥50</span></div><button>预订</button></div></article>`);
       if (u.hostname === "www.dianping.com")
         return serve(
           '<h1>茶馆小吃</h1><div class="score">4.6</div><div>人均 ¥31</div><p class="address">重庆市九龙坡区黄桷坪街道</p>',
@@ -436,6 +442,51 @@ try {
   await page.locator("dialog").waitFor({ state: "hidden" });
   await click("day", 0);
   await click("inbox");
+  await click("chat");
+  const qq = async (q, op) => {
+    const response = await fetch(url + "/bridge", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        authorization: "Bearer " + process.env.TRIP_GATEWAY_KEY,
+      },
+      body: JSON.stringify({
+        room: "e".repeat(64),
+        channel: "qqbot",
+        kind: "QQ群",
+        q,
+        op,
+        canSubscribe: true,
+        push: true,
+      }),
+    });
+    assert.equal(response.status, 200);
+    return (await response.json()).text;
+  };
+  const pin = (await qq("绑定")).match(/[A-F0-9]{12}/)[0];
+  await page.fill("dialog [name=pin]", pin);
+  await page.fill("dialog [name=label]", "山城同行 · 本地模拟群");
+  await submit();
+  await click("linkPrefs");
+  await page.locator("dialog [name=journey]").waitFor({ state: "attached" });
+  assert.equal(
+    await page.locator("dialog [name=depart],dialog [name=private]").count(),
+    0,
+  );
+  await page.locator("dialog [name=journey]").check();
+  await fits();
+  await submit();
+  await page.locator("dialog [data-a=linkPrefs]").waitFor();
+  assert.match(await qq("订阅"), /^已订阅/);
+  await qq("", "claim");
+  await close();
+  await click("inbox");
+  await click("chat");
+  await page.getByText("最近轮询", { exact: false }).waitFor();
+  await fits();
+  await qq("退订");
+  await close();
+  await click("inbox");
   await click("phoneSettings");
   await page.getByText("请让部署者设置", { exact: false }).waitFor();
   await fits();
@@ -527,6 +578,9 @@ try {
   assert.equal(await page.locator(".foundPages label").count(), 1);
   await page.locator(".foundPages input").check();
   await click("useFound");
+  await page.check("dialog [name=audio]");
+  await page.check("dialog [name=continuous]");
+  await fits();
   assert.equal(
     await page.inputValue("dialog [name=links]"),
     "https://www.bilibili.com/video/BV12345/?p=2",
@@ -604,6 +658,16 @@ try {
     ).offers[0].flightNumber,
     "MU1234",
   );
+  const multiRate = await localRequest(
+    "price",
+    "https://www.dianping.com/hotel/56789",
+  );
+  assert.deepEqual(
+    multiRate.offers.map((o) => o.price),
+    [450, 498],
+  );
+  assert.match(multiRate.offers[1].snippet, /2031-09-03.*2031-09-05.*双早/);
+  assert.equal(multiRate.offers[0].label, "含税总价");
   const deals = await localRequest("deal", "https://live.douyin.com/123456");
   assert.deepEqual(
     deals.offers.map((o) => o.price),
@@ -891,6 +955,26 @@ try {
   ]);
   assert.match(file.suggestedFilename(), /全部照片\.zip$/);
   await close();
+  const live = await app("webWatch", {
+    rev: (await app("get")).rev,
+    kind: "优惠",
+    query: "山城酒店",
+    match: "双人住宿",
+    link: "https://live.douyin.com/123456",
+    currency: "CNY",
+    amount: 168,
+    adults: 1,
+    target: 180,
+    dateIn: "2099-06-30",
+    hours: 3,
+    auto: true,
+    detail: "核对柜台和使用期限",
+  });
+  const id = live.watches[0].id;
+  const started = await app("startLive", { id, rev: live.rev });
+  assert.equal(started.watches[0].liveWindow.left, 4);
+  const stopped = await app("stopLive", { id, rev: started.rev });
+  assert.equal(stopped.watches[0].liveWindow, undefined);
   assert.deepEqual(errors, []);
   console.log("手机流程、离线缓存和模拟平台检查完成");
   if (process.env.PHONE_CAPTURE) console.log(join(dir, "journey.png"));

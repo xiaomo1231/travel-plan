@@ -63,6 +63,7 @@ const labels = {
   team: "小队",
   price: "价格",
   private: "队长待办",
+  depart: "本人出门",
 };
 export function phoneNotices({
   db,
@@ -200,7 +201,9 @@ export function phoneNotices({
                 ...list.map((x) => Math.floor((x.expires - now) / 1000)),
               ),
             ),
-        urgency: list.some((x) => x.topic === "journey") ? "high" : "normal",
+        urgency: list.some((x) => ["journey", "depart"].includes(x.topic))
+          ? "high"
+          : "normal",
       });
       db.prepare(
         "UPDATE phone_notices SET cursor=max(cursor,?),success=?,issue='',retry=0,failures=0 WHERE tag=?",

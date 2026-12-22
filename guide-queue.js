@@ -370,6 +370,7 @@ export function guideQueue({
         model: p.useAI ? t.model : "",
         pictures: !!(p.useAI && p.pictures),
         audio: !!p.audio && source !== "大众点评",
+        continuous: !!p.audio && !!p.continuous && source !== "大众点评",
       };
       const inbox = p.useShared && t.guideInbox?.find((r) => r.url === link);
       const original = inbox && url === link && sharedURL(code, inbox);
@@ -444,7 +445,14 @@ export function guideQueue({
                   kind: "guide",
                   link: url,
                   ...(row.audio
-                    ? { audio: true, spread: true, start: 0, seconds: 15 }
+                    ? {
+                        audio: true,
+                        spread: true,
+                        continuous: row.continuous,
+                        start: 0,
+                        seconds: 15,
+                        cancelled: () => !get(code, row.id),
+                      }
                     : {}),
                 },
                 true,
@@ -502,8 +510,11 @@ export function guideQueue({
               write(code, row);
             }
             const notices = [];
-            const heard = [];
+            const heard = [],
+              captured = [];
             if (row.audio) {
+              if (row.continuous && v.duration > 180)
+                notices.push("视频超过 3 分钟，仅尝试转写前 180 秒。");
               const clips = (v.clips?.length ? v.clips : [v.clip])
                 .filter(Boolean)
                 .slice(0, 3);
@@ -523,10 +534,12 @@ export function guideQueue({
                 write(code, row);
                 try {
                   const v = clean((await listen(fresh, clip)).text);
-                  if (v)
+                  if (v) {
+                    captured.push(clip);
                     heard.push(
                       clip.from + "–" + clip.to + " 秒　" + v.slice(0, 1600),
                     );
+                  }
                 } catch {
                   notices.push("转写中断，请核对语音服务与 WebM 支持。");
                   break;
@@ -538,6 +551,21 @@ export function guideQueue({
               else {
                 row.transcript = heard.join("\n");
                 row.scope += "、转写 " + heard.length + " 段";
+                if (row.continuous) {
+                  const actual = captured;
+                  row.intervals = actual.map(({ from, to }) => ({ from, to }));
+                  row.scope +=
+                    "（" +
+                    actual.map((c) => c.from + "–" + c.to + " 秒").join("、") +
+                    "）";
+                  if (
+                    actual.some(
+                      (c, i) => c.from > (actual[i - 1]?.to || 0) + 1,
+                    ) ||
+                    actual.at(-1).to < Math.min(v.duration || 0, 180) - 1
+                  )
+                    notices.push("录制有缺口，请按标注时段核对。");
+                }
                 if (heard.length < (v.expected || clips.length))
                   notices.push("仅部分时段转写成功。");
               }

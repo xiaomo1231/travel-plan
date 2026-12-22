@@ -228,6 +228,29 @@ try {
   );
   assert.equal(offers[0].label, "含税总价");
   assert.equal(offers[1].name, "山景双床房");
+  await ota.goto("https://www.dianping.com/shop/12345");
+  const shop = await ota.evaluate(readDocument, { merchant: "山城酒店" });
+  assert.deepEqual(offersFrom("", "price", shop.cards), offers);
+  assert.equal(shop.multiRate, true);
+  const { filterPage } = await import("../prices.js");
+  assert.equal(
+    filterPage(
+      {
+        platform: "大众点评",
+        currency: "CNY",
+        page: "price",
+        match: "双床",
+        query: "山城酒店",
+        hotel: true,
+        adults: 2,
+        date: "2031-05-03",
+        end: "2031-05-05",
+        terms: ["含早"],
+      },
+      { title: shop.title, offers },
+    )[0].price,
+    752,
+  );
   await ota.setContent(
     '<div data-testid="goods-card">酒店团购 到手价 ¥288 <button>抢购</button></div><div data-testid="goods-card">酒店团购 到手价 ¥10 <button disabled>抢购</button></div>',
   );
@@ -236,6 +259,68 @@ try {
   console.log(
     "平台接入样例通过 · 活动播放器、字幕轨恢复、作品地点、多档房价与可用商品卡",
   );
+  const audioPage = await gallery.newPage();
+  const { readClip } = await import("../reader.js");
+  // A local PCM fixture exercises real captureStream/MediaRecorder, including
+  // restoration of the media element. No external audio file or microphone.
+  const clipPlayer = await audioPage.evaluateHandle(async () => {
+    const video = document.createElement("video");
+    video.muted = true;
+    document.body.append(video);
+    const hz = 16000,
+      n = hz * 4,
+      bytes = new ArrayBuffer(44 + n * 2),
+      view = new DataView(bytes);
+    const text = (i, s) =>
+      [...s].forEach((c, j) => view.setUint8(i + j, c.charCodeAt(0)));
+    text(0, "RIFF");
+    view.setUint32(4, 36 + 2 * n, true);
+    text(8, "WAVEfmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, hz, true);
+    view.setUint32(28, 2 * hz, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    text(36, "data");
+    view.setUint32(40, 2 * n, true);
+    for (let i = 0; i < n; i++)
+      view.setInt16(
+        44 + i * 2,
+        12000 * Math.sin((2 * Math.PI * 440 * i) / hz),
+        true,
+      );
+    video.src = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+    await new Promise((resolve, reject) => {
+      video.oncanplay = resolve;
+      video.onerror = reject;
+    });
+    video.loop = true;
+    video.playbackRate = 1.5;
+    return { video, src: video.currentSrc };
+  });
+  const recorded = await audioPage.evaluate(readClip, {
+    player: clipPlayer,
+    start: 1,
+    seconds: 2,
+  });
+  assert.ok(
+    recorded?.data?.startsWith("data:audio/webm;base64,"),
+    "本地测试音轨应可以分段录制",
+  );
+  assert.equal(recorded.from, 1);
+  assert.equal(recorded.to, 3);
+  assert.deepEqual(
+    await clipPlayer.evaluate(({ video: v }) => [
+      v.paused,
+      v.loop,
+      v.playbackRate,
+    ]),
+    [true, true, 1.5],
+  );
+  await audioPage.close();
+  console.log("本地媒体实录通过 · WebM 分段、循环与倍速恢复");
   const hotel = await gallery.newPage();
   await hotel.route("**/*", (r) =>
     r.fulfill({

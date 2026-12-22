@@ -63,12 +63,12 @@ export function instant(wall, zone) {
     return null;
   }
 }
-const depart = (p) => {
+export const depart = (p) => {
   const time = instant(p?.meetTime, p?.zone);
   if (time == null) return null;
   return time - 60000 * (Number(p.buffer) + Number(p.travel));
 };
-const localTime = (ms, zone) =>
+export const localTime = (ms, zone) =>
   new Intl.DateTimeFormat("zh-CN", {
     timeZone: zone,
     month: "numeric",

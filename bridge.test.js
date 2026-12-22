@@ -319,6 +319,38 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   assert.match(await chat("行李", weixin), /先去.*酒店寄存/);
   assert.match(await chat("几点出发", weixin), /前出发/);
   assert.match(await chat("记账 15 行李寄存", weixin), /尚未入账/);
+  const beforeShares = await call("get", demo);
+  const item = "https://www.bilibili.com/video/BV7788?p=2&secret=PRIVATE";
+  assert.match(
+    await chat("收集 " + item + " https://localhost/private", weixin),
+    /未新增/,
+  );
+  assert.equal(
+    (await call("get", demo)).guideInbox.length,
+    beforeShares.guideInbox.length,
+  );
+  const mixed = await chat(
+    "收集 分享给你 " +
+      item +
+      " https://hotels.ctrip.com/hotels/654321.html?session=PRIVATE https://live.douyin.com/678912",
+    qq,
+  );
+  assert.match(mixed, /攻略 1 条、酒店 1 条、优惠 1 条/);
+  assert.match(await chat(item, weixin), /已经/);
+  const shared = await call("get", demo);
+  assert.equal(shared.guideInbox.length, beforeShares.guideInbox.length + 1);
+  assert.equal(shared.priceInbox.length, beforeShares.priceInbox.length + 2);
+  assert.doesNotMatch(
+    JSON.stringify([shared.guideInbox, shared.priceInbox]),
+    /PRIVATE/,
+  );
+  assert.equal(shared.guideInbox[0].url, item.split("&")[0]);
+  assert.equal(shared.watches.length, beforeShares.watches.length);
+  const newWish = await chat("需求 AI 想逛街头美术馆", qqPerson);
+  const challenge = newWish.match(/\/trip (确认需求 \w+)/)[1];
+  assert.match(await chat(challenge, weixin), /过期/);
+  assert.match(await chat(challenge, qqPerson), /已保存/);
+  assert.match((await call("get", demo)).profile.wish, /街头美术馆/);
   assert.doesNotMatch(
     await chat("集合", { ...weixin, from: "different" }),
     /北广场/,

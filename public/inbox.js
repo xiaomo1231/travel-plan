@@ -13,6 +13,7 @@ const labels = {
   brief: "简报",
   price: "价格",
   private: "队长待办",
+  depart: "本人出门",
 };
 export function inboxUI({
   get,
@@ -55,7 +56,7 @@ export function inboxUI({
       if (!t.captain) throw Error("请由队长管理会话");
       const status = (channel, label) => {
         const x = box.pulses[channel];
-        const active = x && box.now - x.at < 180000;
+        const active = x && box.now - x.at < 300000;
         return `<div class="dispatch"><b>${label}</b><small>${!x ? "未收到网关心跳" : active ? "网关在线 · " + (x.push ? "允许订阅" : "仅回复") : "上次连接 " + stamp(x.at)}</small></div>`;
       };
       modal(
@@ -68,11 +69,11 @@ export function inboxUI({
            (
              v,
            ) => `<section class="dispatchRow"><div class="line"><b>${esc(v.label)}</b><span class="fill"></span>${btn("linkPrefs", "设置", "settings", "link", v.id)}${btn("unlinkChat", "解除", "", "link", v.id)}</div>
-       <small>${v.kind} · ${v.subscribed ? "已订阅" : v.topics ? "等待订阅" : "仅查询"}${v.slips ? " · 可晒单" : ""}<br>${v.lastIn ? "最近指令 " + stamp(v.lastIn) : "绑定后还没收到指令"}${v.lastOut ? " · 网关已提交 " + stamp(v.lastOut) : ""}</small>${v.lastFail > (v.lastOut || 0) ? `<p class="warn">${stamp(v.lastFail)} 投递未确认，可发 /trip 提醒 查询。</p>` : ""}
+       <small>${v.kind} · ${v.subscribed ? "已订阅" : v.topics ? "等待订阅" : "仅查询"}${v.slips ? " · 可晒单" : ""}<br>${v.lastIn ? "最近指令 " + stamp(v.lastIn) : "绑定后还没收到指令"}${v.lastOut ? " · 网关已提交 " + stamp(v.lastOut) : ""}</small>${v.relayIssue ? `<p class="warn">${esc(v.relayIssue)}</p>` : v.subscribed ? `<small>${v.lastPoll ? "最近轮询 " + stamp(v.lastPoll) + " · 送达以聊天记录为准" : "等待网关首次轮询"}</small>` : ""}${v.lastFail > (v.lastOut || 0) ? `<p class="warn">${stamp(v.lastFail)} 投递未确认，可发 /trip 提醒 查询。</p>` : ""}
       ${v.queue?.length ? `<details><summary>待处理的提醒 · ${v.queue.length}</summary>${v.queue.map((x) => `<p>${{ ready: "等待发送", claimed: "网关处理中", failed: "提交失败", unknown: "未收到回执" }[x.status]} · ${esc(x.send)}</p>${["failed", "unknown"].includes(x.status) ? btn("retryNote", "核对后重发", "refresh-cw", "soft", v.id + ":" + x.seq) : ""}`).join("")}</details>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 对照 2<br>认领后可发 /trip 选日 2 1、/trip 分摊名单、/trip 我垫付 68 晚餐 分给 1,3、/trip 我的垫付<br>/trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 对照 2<br>认领后可发 /trip 选日 2 1、/trip 分摊名单、/trip 我垫付 68 晚餐 分给 1,3、/trip 我的垫付<br>/trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 收集 多条链接　 /trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 需求进度　 /trip 我的需求　 /trip 适合我 2<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(
@@ -201,6 +202,10 @@ export function inboxUI({
           choice("price", "已核实或接口返回的目标价、降幅", on("price")) +
           choice("team", "候选投票与主线变更（不发个人意见）", on("team")) +
           choice("weather", "降雨与高温", on("weather")) +
+          (v.personalChat
+            ? choice("depart", "本人出门前 30 分钟", on("depart")) +
+              "<small>按本人在出行需求填写的时区、发车或集合时间、路程和预留计算。仅本人私聊收到，不含起点。取消认领会停订该会话。</small>"
+            : "") +
           (v.captainChat
             ? choice(
                 "private",

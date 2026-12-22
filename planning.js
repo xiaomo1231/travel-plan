@@ -8,6 +8,8 @@ import { basis, openRound, results } from "./rounds.js";
 import {
   audit,
   visitChecks,
+  scheduleTrial,
+  personalFit,
   datedHours,
   evidence,
   sourceInfo,
@@ -27,6 +29,32 @@ import {
   straight,
 } from "./public/legs.js";
 
+// Only AI-consented preferences participate. Aggregate by day without
+// names, raw wishes, personal limits or per-person hotel labels.
+export function teamPace(t, items, daysToCheck) {
+  const people = (t.members || []).filter(
+    (m) => t.profiles?.[m.id]?.scope === "AI",
+  );
+  if (!people.length) return [];
+  return daysToCheck.flatMap(({ d }) => {
+    const issues = {},
+      unknown = new Set(),
+      affected = new Set();
+    for (const m of people) {
+      const fit = personalFit(t, items, d, m.id, t.profiles[m.id].rhythm);
+      if (!fit) continue;
+      if (fit.uncertain) unknown.add(m.id);
+      if (fit.limits.length) affected.add(m.id);
+      for (const raw of fit.limits) {
+        const label = raw.replace(/ \d+ 分钟$/, "");
+        issues[label] = (issues[label] || 0) + 1;
+      }
+    }
+    return affected.size || unknown.size
+      ? [{ d, issues, affected: affected.size, unknown: unknown.size }]
+      : [];
+  });
+}
 function mergeParts(parts, name) {
   const extras = {};
   for (const k of ["summary", "food", "hotel", "rain", "access"]) {
@@ -764,6 +792,7 @@ export function planningQueue({
       data.plans = j.plans;
       data.legs = j.legs;
       data.mealIdeas = j.mealIdeas;
+      data.scheduleIdeas = j.scheduleIdeas;
       data.hotelLinks = j.hotelLinks;
       data.sources = j.found;
       data.catalog = j.catalog;
@@ -1246,6 +1275,25 @@ export function planningQueue({
         },
         original.items,
       );
+      const planningTrip = {
+        ...publicTrip,
+        checkLinks: j.hotelLinks || {},
+        legs: { ...t.legs, ...j.legs },
+      };
+      const checkedDays = before.daily.filter(selected);
+      const paceBefore = teamPace(planningTrip, original.items, checkedDays);
+      if (!j.scheduleIdeas) {
+        j.scheduleIdeas = checkedDays
+          .map((z) => scheduleTrial(planningTrip, original.items, z.d))
+          .filter(Boolean);
+        if (j.scheduleIdeas.length)
+          j.notes.push(
+            "已按营业、预约和站间交通试排 " +
+              j.scheduleIdeas.length +
+              " 天。改时后需重新核对班次。",
+          );
+        step();
+      }
       for (let index = j.revised.length; index < j.segments.length; index++) {
         const [start, end] = j.segments[index];
         step("复核交通与预约 · 第 " + (start + 1) + " 至 " + (end + 1) + " 天");
@@ -1278,6 +1326,8 @@ export function planningQueue({
             }),
             evidenceGaps: j.findings?.filter(within),
             routeChecks: before.daily.filter(within),
+            partyPace: paceBefore.filter(within),
+            scheduleIdeas: j.scheduleIdeas.filter(within),
             orderIdeas: j.orderIdeas.filter(within),
             nearbyMeals: j.mealIdeas?.filter(within),
           });
@@ -1356,6 +1406,24 @@ export function planningQueue({
             ),
           );
         const risks = [];
+        const reviewTrip = {
+          ...publicTrip,
+          checkLinks: j.hotelLinks || {},
+          legs: { ...t.legs, ...j.legs },
+        };
+        const noWorse = (candidate) =>
+          teamPace(reviewTrip, candidate.items, checkedDays).every((now) => {
+            const prev = paceBefore.find((x) => x.d === now.d);
+            return (
+              now.affected <= (prev?.affected || 0) &&
+              now.unknown <= (prev?.unknown || 0) &&
+              Object.entries(now.issues).every(
+                ([k, n]) => n <= (prev?.issues[k] || 0),
+              )
+            );
+          });
+        if (!noWorse(alt))
+          risks.push("个人通勤或作息冲突增加，或有更多条件待查");
         // Fewer warnings by deleting a visit or replacing priced options with
         // missing data is not a robust improvement.
         const loss = (p, d) =>
@@ -1422,7 +1490,7 @@ export function planningQueue({
           j.catalog,
           j.scope,
         );
-        if (mixed) {
+        if (mixed && noWorse(mixed)) {
           j.plans.unshift(mixed);
           j.notes.push(
             "已另排一套逐日优选，保留两份原稿。拼合只使用已有路程和资料。",

@@ -1,5 +1,7 @@
 // Runs in the page. Read public text, native captions and playable pixels only.
 export async function readDocument(kind) {
+  const merchant = typeof kind === "object" && kind?.merchant;
+  if (merchant) kind = "price";
   const player = typeof kind === "object" ? kind.player : null;
   if (player) kind = "guide";
   const visible = (el) =>
@@ -56,13 +58,15 @@ export async function readDocument(kind) {
   const criteria = () => {
     const labels = Array.from(
       document.querySelectorAll(
-        'input[type="date"],[class*="checkin" i],[class*="checkout" i],[class*="check-out" i],[class*="stay-date" i]',
+        'input[type="date"],input[placeholder*="入住"],input[placeholder*="离店"],[data-testid*="check-in" i],[data-testid*="check-out" i],[data-testid="stay-dates"],[class*="check-in" i],[class*="checkin" i],[class*="checkout" i],[class*="check-out" i],[class*="stay-date" i]',
       ),
     )
       .filter(
         (x) =>
           visible(x) &&
-          !x.closest("aside,[class*=recommend i],[class*=calendar i]"),
+          !x.closest(
+            "aside,[class*=recommend i],[class*=calendar i],[class*=comment i],[class*=review i],[class*=nearby i]",
+          ),
       )
       .map((x) => x.value || x.innerText || "")
       .filter((x) => x.length < 70);
@@ -348,27 +352,29 @@ export async function readDocument(kind) {
   // cards or use a search-list "from" amount as a stay total.
   if (
     kind === "price" &&
-    /(^|\.)(meituan|ctrip)\.com$/.test(location.hostname) &&
-    /hotel|jiudian/i.test(location.hostname + location.pathname)
+    ((/(^|\.)(meituan|ctrip)\.com$/.test(location.hostname) &&
+      /hotel|jiudian/i.test(location.hostname + location.pathname)) ||
+      (merchant && /(^|\.)dianping\.com$/.test(location.hostname)))
   ) {
-    const hotel = text(
-      'h1,[class*="hotel-name" i],[class*="hotelName" i]',
-    ).find(
-      (x) =>
-        x.length < 90 && /酒店|民宿|旅馆|公寓|客栈|宾馆|旅舍|度假村/.test(x),
-    );
+    const hotel =
+      merchant ||
+      text('h1,[class*="hotel-name" i],[class*="hotelName" i]').find(
+        (x) =>
+          x.length < 90 && /酒店|民宿|旅馆|公寓|客栈|宾馆|旅舍|度假村/.test(x),
+      );
     const rows = [
       ...document.querySelectorAll(
-        '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-item"],[data-testid*="room-card"],[data-test*="room-card" i],[data-e2e*="room-item" i],[class*="room_type" i],[class*="room-type-card" i]',
+        '[class*="room-item" i],[class*="roomItem" i],[class*="room_item" i],[data-e2e="room-card"],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-item"],[data-testid*="room-card"],[data-test*="room-card" i],[data-e2e*="room-item" i],[class*="room_type" i],[class*="room-type-card" i],.room-type,[data-testid="hotel-room"],[data-type="room-item"]',
       ),
     ].filter(visible);
     if (hotel && rows.length) {
       const cards = [],
         explicit = criteria();
       const rateSelector =
-        '[data-testid="rate-plan"],[data-testid="room-rate"],[data-e2e="room-rate"],[class*="rate-plan-item" i],[class*="ratePlanItem" i],[class*="roomRateItem" i],[class*="room-rate-item" i],[class*="sku-item" i]';
+        '[data-testid="rate-plan"],[data-testid="room-rate"],[data-e2e="room-rate"],[class*="rate-plan-item" i],[class*="ratePlanItem" i],[class*="roomRateItem" i],[class*="room_rate" i],[data-e2e="rate-plan"],[class*="room-rate-item" i],[class*="sku-item" i],[data-testid="rate-item"],[data-rate-id],[class*="rate-item" i],[class*="rateItem" i]';
       const nameSelector =
-        '[class*="room-name" i],[class*="roomName" i],[data-testid="room-name"],[class*="room-title" i]';
+        '[class*="room-name" i],[class*="roomName" i],[class*="room_name" i],[data-testid="room-name"],[class*="room-title" i],[class*="roomTitle" i]';
+      const multiRate = rows.some((room) => room.querySelector(rateSelector));
       const rates = [];
       const parents = new Set();
       const rowSet = new Set(rows);
@@ -408,8 +414,8 @@ export async function readDocument(kind) {
         if (
           !value ||
           value.length > 700 ||
-          !/预订|在线订|立即订|抢订|预定/.test(value) ||
-          /售罄|订满|满房|无房|停售|钟点|小时房|分时房|代金券|押金|加床费|已抢光|手机号|订单|身份证|1[3-9]\d{9}/.test(
+          !/预订|订房|在线订|立即订|抢订|预定/.test(value) ||
+          /售罄|订满|满房|无房|停售|钟点|小时房|分时房|代金券|押金|加床费|已抢光|手机号|订单|身份证|1[3-9]\d{9}|套餐券|人均|已售完|不可订|不可预订/.test(
             value,
           )
         )
@@ -505,8 +511,9 @@ export async function readDocument(kind) {
         });
         if (cards.length >= 48) break;
       }
-      return { title: hotel, cards, body: "" };
+      return { title: hotel, cards, body: "", multiRate };
     }
+    if (merchant) return { title: merchant, cards: [], body: "" };
     if (rows.length || location.hostname === "hotels.ctrip.com")
       return { title, cards: [], body: "" };
   }
@@ -1130,9 +1137,13 @@ export async function readClip({ start, seconds, player }) {
     return null;
   let stream, recorder;
   const playing = !video.paused,
-    pos = video.currentTime;
+    pos = video.currentTime,
+    rate = video.playbackRate,
+    loop = video.loop;
   try {
     video.pause();
+    video.playbackRate = 1;
+    video.loop = false;
     if (video.seeking || Math.abs(video.currentTime - start) > 0.2) {
       const seek = new Promise((resolve) => {
         const startTime = performance.now();
@@ -1156,6 +1167,13 @@ export async function readClip({ start, seconds, player }) {
       new Promise((resolve) => setTimeout(() => resolve(false), 3000)),
     ]);
     if (!ready) return null;
+    if (
+      !video.isConnected ||
+      video.currentSrc !== player.src ||
+      video.mediaKeys ||
+      Math.abs(video.currentTime - start) > 1.25
+    )
+      return null;
     stream = video.captureStream();
     const tracks = stream.getAudioTracks();
     if (!tracks.length) return null;
@@ -1184,6 +1202,8 @@ export async function readClip({ start, seconds, player }) {
       video.currentSrc !== player.src
     )
       return null;
+    const to = video.currentTime;
+    if (to - from > seconds + 1 || video.mediaKeys) return null;
     const blob = new Blob(chunks, { type: "audio/webm" });
     if (blob.size < 1200 || blob.size > 1800000) return null;
     const data = await new Promise((resolve) => {
@@ -1192,15 +1212,20 @@ export async function readClip({ start, seconds, player }) {
       reader.onerror = () => resolve(null);
       reader.readAsDataURL(blob);
     });
-    return { from: Math.round(from), to: Math.round(video.currentTime), data };
+    return { from: Math.round(from), to: Math.round(to), data };
   } catch {
     return null;
   } finally {
     if (recorder?.state === "recording") recorder.stop();
     stream?.getTracks().forEach((t) => t.stop());
     try {
-      video.currentTime = pos;
-      if (!playing) video.pause();
+      if (video.isConnected && video.currentSrc === player.src) {
+        video.currentTime = pos;
+        if (!playing) video.pause();
+        else if (video.paused) video.play().catch(() => {});
+      }
+      video.playbackRate = rate;
+      video.loop = loop;
     } catch {}
   }
 }

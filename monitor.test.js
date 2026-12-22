@@ -163,6 +163,42 @@ for (const kind of ["微信私聊", "QQ私聊"])
     claim("b");
     assert.doesNotMatch(command("提醒"), /本人验证/);
   });
+test("关闭网页后监控订阅会话，区分网关掉线、关闭推送和单个会话漏取", (ctx) => {
+  ctx.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { db, t, id, monitor, send } = group(ctx);
+  t.drafts = [];
+  db.prepare("INSERT INTO trips VALUES (?,?)").run(t.code, JSON.stringify(t));
+  monitor.update(t, { id, journey: true });
+  assert.match(send("订阅"), /^已订阅/);
+  const status = () => monitor.inbox(t, "a", true);
+  const alerts = () => status().rows.filter((x) => x.action === "chat");
+  monitor.tick();
+  assert.equal(alerts().length, 0);
+  ctx.mock.timers.tick(310000);
+  monitor.tick();
+  assert.match(status().links[0].relayIssue, /网关失联/);
+  assert.equal(alerts().length, 1);
+  assert.equal(alerts()[0].send, "");
+  const seq = alerts()[0].seq;
+  assert.equal(monitor.inbox(t, "b", true).rows.length, 0);
+  send("", { op: "pulse", push: false });
+  monitor.tick();
+  assert.match(status().links[0].relayIssue, /只允许回复/);
+  send("", { op: "pulse" });
+  send("订阅状态");
+  monitor.tick();
+  assert.match(status().links[0].relayIssue, /此会话未取/);
+  assert.equal(alerts()[0].seq, seq);
+  assert.equal(status().links[0].queue.length, 0);
+  send("", { op: "claim" });
+  monitor.tick();
+  assert.equal(alerts().length, 0);
+  assert.equal(status().links[0].lastPoll, Date.now());
+  send("退订");
+  ctx.mock.timers.tick(310000);
+  monitor.tick();
+  assert.equal(alerts().length, 0);
+});
 test("晒单需单独授权，每会话只有一个有效链接，撤销后失效", (ctx) => {
   const { t, monitor, id, send, bridge } = group(ctx);
   assert.doesNotMatch(send("晒单"), /slip=/);
@@ -176,6 +212,102 @@ test("晒单需单独授权，每会话只有一个有效链接，撤销后失�
   monitor.update(t, { id });
   assert.throws(() => bridge.slip(second, "info"));
 });
+for (const kind of ["微信私聊", "QQ私聊"])
+  test(
+    kind + " · 私聊填需求和通勤，出门提醒只给本人，改权限或撤销时阻止误投",
+    (ctx) => {
+      const { db, t, monitor, id, send, bridge } = group(ctx);
+      const ch = {
+        kind,
+        room: "d".repeat(64),
+        channel: kind === "微信私聊" ? "openclaw-weixin" : "qqbot",
+      };
+      const command = (q, p = {}) => send(q, { ...ch, ...p });
+      bridge.bind(t, { pin: command("绑定").match(/[A-F0-9]{12}/)[0] });
+      const link = bridge.list(t.code).find((l) => l.kind === kind).id;
+      const claim = (me) =>
+        bridge.personal(t, me, {
+          action: "chatConnect",
+          pin: command("认领").match(/[A-F0-9]{12}/)[0],
+        });
+      assert.throws(() => monitor.update(t, { id, depart: true }), /已认领/);
+      assert.throws(
+        () => monitor.update(t, { id: link, depart: true }),
+        /已认领/,
+      );
+      assert.match(command("需求 AI 想拍剪纸"), /认领/);
+      assert.match(send("需求 AI 想拍剪纸"), /私聊/);
+      claim("b");
+      const ack = (q) => command(q).match(/\/trip (确认需求 \w+)/)[1];
+      const wish = ack("需求 AI 想拍剪纸");
+      assert.equal(t.profiles, undefined);
+      assert.match(command(wish), /已保存/);
+      assert.match(command(wish), /过期/);
+      assert.equal(t.profiles.b.wish, "想拍剪纸");
+      assert.match(send("需求进度"), /1/);
+      assert.doesNotMatch(command("我的需求"), /剪纸/);
+      assert.match(command("需求 队长 改选美术馆"), /权限/);
+      const old = ack("需求 AI 交通茶馆");
+      t.profiles.b.wish = "博物馆";
+      assert.match(command(old), /变化/);
+      assert.equal(t.profiles.b.wish, "博物馆");
+      assert.match(command(ack("通勤 AI 90 35 11:00 22:00")), /已保存/);
+      assert.deepEqual(t.profiles.b.rhythm, {
+        daily: 90,
+        single: 35,
+        beginAt: "11:00",
+        finishAt: "22:00",
+      });
+      assert.equal(t.profiles.b.wish, "博物馆");
+      assert.match(command("通勤 AI 10 35"), /核对/);
+      monitor.update(t, { id: link, depart: true });
+      assert.match(command("订阅"), /^已订阅/);
+      Object.assign(t.profiles.b, {
+        from: "秘密地址",
+        zone: "UTC",
+        meetTime: new Date(Date.now() + 80 * 60000).toISOString().slice(0, 16),
+        travel: 45,
+        buffer: 15,
+      });
+      monitor.sync(t);
+      monitor.sync(t);
+      const captain = monitor.inbox(t, "a", true);
+      assert.doesNotMatch(
+        JSON.stringify(captain),
+        /秘密地址|博物馆|UTC|前出门/,
+      );
+      const person = monitor
+        .inbox(t, "b", true)
+        .rows.filter((n) => n.topic === "depart");
+      assert.equal(person.length, 1);
+      assert.equal(person[0].send, "");
+      assert.match(person[0].detail, /UTC/);
+      assert.doesNotMatch(send("提醒"), /UTC/);
+      assert.match(command("提醒"), /前出门/);
+      const packet = command("", { op: "claim" });
+      assert.match(packet.text, /前出门/);
+      assert.doesNotMatch(packet.text, /秘密地址|博物馆/);
+      assert.equal(command("", { op: "claim" }).text, undefined);
+      command("解除认领");
+      assert.equal(
+        db.prepare("SELECT COUNT(*) n FROM pushq WHERE link=?").get(link).n,
+        0,
+      );
+      claim("a");
+      assert.doesNotMatch(command("提醒"), /前出门/);
+      t.meet = "新的集合";
+      t.profiles.b.plannedMeet = "原集合";
+      monitor.sync(t);
+      assert.ok(
+        !monitor.inbox(t, "b", true).rows.some((n) => n.topic === "depart"),
+      );
+      assert.doesNotMatch(
+        JSON.stringify(monitor.inbox(t, "a", true)),
+        /前出门/,
+      );
+    },
+  );
+
 test("目的地时区与跨午夜免打扰参数", () => {
   const p = {
     zone: "America/Vancouver",

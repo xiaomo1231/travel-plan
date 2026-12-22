@@ -288,7 +288,7 @@ ${cap(hidden(id) + field("city", "高德市内交通所在城市", routeCity(t, 
                 "min=0 max=100 step=1 required",
               ) +
               "<small>比较相邻两次记录，网页金额须经人工核对且说明相同。条件仍需下单前确认。</small>") +
-          "<p>从上次复查开始计算。修改不会恢复已暂停的任务。</p>",
+          "<p>从上次复查开始计算。修改不会恢复已暂停的任务，调整间隔会结束短时盯券。</p>",
         "adjustWatch",
         "保存监控",
       );
@@ -327,7 +327,7 @@ ${
     ${w.samples?.length ? `<h3>${esc(w.currency)} ${w.samples[0].price}</h3><details><summary>参考记录 · ${w.samples.length}</summary>${join(w.samples, (q) => `<p>${time(q.at)}　${esc(w.currency)} ${q.price}</p>`)}</details>` : "<p>等待首次复查</p>"}
     ${cap(row(btn("checkPrice", "复查网页", "refresh-cw", "link", w.id) + (w.candidates?.length ? btn("reviewPage", "查看推荐", "", "link", w.id) : "") + btn("pauseWatch", w.active ? "暂停" : "恢复", "", "link", w.id) + btn("removeWatch", "删除", "", "link", w.id)))}</section>`
         : `<section class="option"><b>${esc(w.hotel || w.coupon ? w.query : w.from + " → " + w.to)} · ${esc(w.date)}${w.hotel ? " 至 " + esc(w.end) : ""}</b><p>${w.coupon ? "直播优惠" : w.adults + " 成人"} · 目标 ${w.target} · ${w.active ? "每 " + w.hours + " 小时" : "已暂停"} ${w.match ? " · 指定 " + esc(w.match) : ""}${w.terms?.length ? " · " + esc(w.terms.join("、")) : ""}</p>
-${status(w)}${w.lead && !w.lead.seen ? `<p class="warn">${esc(w.lead.label)} ${esc(w.currency)} ${w.lead.price} 在目标以内，未核实总价</p>` : ""}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
+${status(w)}${cap(w.active && w.platform === "抖音直播" && w.page === "deal" ? (w.liveWindow?.until > Date.now() ? `<p>正在短时盯券 · 至 ${time(w.liveWindow.until)}，最多再查 ${w.liveWindow.left} 次</p>` + btn("stopLive", "恢复普通间隔", "pause", "soft", w.id) : btn("startLive", "盯这场直播 1 小时", "video", "soft", w.id)) : "")}${w.lead && !w.lead.seen && (!w.lead.expires || w.lead.expires > Date.now()) ? `<p class="warn">${esc(w.lead.label)} ${esc(w.currency)} ${w.lead.price} 在目标以内，未核实总价</p>` : ""}${w.observing ? "<small>仅跟踪页面，尚无核实总价。</small>" : ""}${web.watch(w)}
 ${w.alert && !quoteState(w) ? '<b class="warn">达到目标价 · ' + w.alert.price + " · " + time(w.alert.at) + "</b>" : ""}
 ${w.history[0] ? `<h3>${w.history[0].price} · ${esc(w.history[0].name)}</h3><p>${esc(w.history[0].detail)} · ${time(w.history[0].at)} ${movement(w) ? "同名报价变化 " + movement(w).change.toFixed(2) + "（" + movement(w).percent + "%）" : w.history.length > 1 ? "上次产品或条件不同" : ""}</p>` : ""}
 ${cap(w.hotel && w.date >= t.start && w.end <= t.end && !quoteState(w) ? btn("linkLodging", "合并房费与通勤", "bed", "soft", w.id) : "")}${w.error ? '<p class="warn">' + esc(w.error) + "</p>" : ""}
@@ -453,9 +453,23 @@ ${grid(number("adults", hotel ? "每间成人数" : "成人数", hotel ? 2 : Mat
         "确认并查询",
       );
     };
-  for (const a of ["checkPrice", "removeWatch", "readWatch", "pauseWatch"])
+  for (const a of [
+    "checkPrice",
+    "removeWatch",
+    "readWatch",
+    "pauseWatch",
+    "startLive",
+    "stopLive",
+  ])
     actions[a] = async (t, d, id) => {
       if (a === "removeWatch" && !confirm("删除这条监控和历史记录？")) return;
+      if (
+        a === "startLive" &&
+        !confirm(
+          "接下来一小时每隔约 15 分钟查一次公开商品卡，最多 4 次。会占用部署机浏览器，遇到验证、限流或下播即停止短时复查。之后恢复普通间隔。不会下单。",
+        )
+      )
+        return;
       await mutate(a, { id });
       actions.watches(get().t);
     };

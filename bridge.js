@@ -28,6 +28,46 @@ import {
   delaySummary,
 } from "./public/field.js";
 import { day, days } from "./public/core.js";
+// Stage all inbox edits until every URL validates. No browser session,
+// access token or model credit is needed to collect shares.
+function collectShares(t, q, link) {
+  const raw = q.match(/https?:\/\/[^\s"'<>【】《》，。！？、（）]+/gi) || [];
+  if (!raw.length || raw.length > 6) throw Error("一次收集 1 到 6 条");
+  const tmp = {
+    guideInbox: [...(t.guideInbox || [])],
+    priceInbox: [...(t.priceInbox || [])],
+  };
+  const counts = { 攻略: 0, 酒店: 0, 机票: 0, 优惠: 0 };
+  for (const text of raw) {
+    let result;
+    try {
+      result = linksFrom(text);
+    } catch {}
+    if (result) {
+      if (tmp.guideInbox.some((x) => x.url === result[0].link)) continue;
+      counts.攻略 += inboxGuides(tmp, result, link.id, link.kind).length;
+      continue;
+    }
+    const u = new URL(text);
+    const type =
+      u.hostname === "live.douyin.com"
+        ? "优惠"
+        : /^(?:flights?|air)\.|\/(?:flights?|airticket)/i.test(
+              u.hostname + u.pathname,
+            )
+          ? "机票"
+          : "酒店";
+    counts[type] += submitListings(tmp, type, text, link.kind, true);
+  }
+  const summary = Object.entries(counts)
+    .filter(([, n]) => n)
+    .map(([type, n]) => type + " " + n + " 条")
+    .join("、");
+  if (!summary) return;
+  if (counts.攻略) t.guideInbox = tmp.guideInbox;
+  if (counts.酒店 + counts.机票 + counts.优惠) t.priceInbox = tmp.priceInbox;
+  return summary;
+}
 // Read-only. Use the group route only. A personal meeting, ticket title,
 // free-text reason or room assignment must never appear in a chat response.
 export function timingReply(t, text, now = Date.now()) {
@@ -237,7 +277,21 @@ export function makeBridge(db, read, save, monitor, guides) {
       let link = db
         .prepare("SELECT code,kind,id FROM links WHERE room=?")
         .get(room);
-      q = q.trim().slice(0, /^(攻略|送查价)/.test(q.trim()) ? 4096 : 160);
+      if (/^(需求|通勤\s+(AI|队长))\s/i.test(q.trim()) && q.trim().length > 520)
+        return "请将需求缩短到 500 字以内。";
+      if (
+        /^(?:收集(?:\s|$)|https?:\/\/)/i.test(q.trim()) &&
+        q.trim().length >= 4096
+      )
+        return "链接或分享文案太长，请分开发送。";
+      q = q
+        .trim()
+        .slice(
+          0,
+          /^(攻略|送查价|需求|通勤|收集|https?:\/\/)/i.test(q.trim())
+            ? 4096
+            : 160,
+        );
       if (!link) {
         if (q !== "绑定") return "请先发送 /trip 绑定，由队长在网页中确认。";
         for (let [k, v] of pending)
@@ -276,10 +330,33 @@ export function makeBridge(db, read, save, monitor, guides) {
         );
       }
       const t = read(link.code);
+      if (/^(收集(?:\s|$)|https?:\/\/\S+$)/i.test(q)) {
+        let summary;
+        try {
+          summary = collectShares(t, q, link);
+        } catch {
+          return "本批未新增。请核对公开链接和收件箱容量，或用 /trip 攻略 和 /trip 送查价 分开发送。";
+        }
+        if (!summary) return "这些链接已经在队长收件箱。";
+        save(t);
+        return (
+          "已送交队长 · " +
+          summary +
+          "。仅收集链接，尚未读取、查价或调用模型。点评门店按攻略收集，如需查房价请用 /trip 送查价 酒店 加链接。"
+        );
+      }
       const own = personal.incoming(t, link, q);
       if (own) return own;
       q = normalizeQuestion(q);
       if (q === "绑定") return "已绑定 " + t.title;
+      if (q === "需求进度")
+        return (
+          "已提交个人需求 " +
+          t.members.filter((x) => t.profiles?.[x.id]).length +
+          " / " +
+          t.size +
+          " 人。已认领的私聊可发 /trip 我的需求 查看填写方式。"
+        );
       if (/^送查价(?:\s|$)/.test(q)) {
         const match = q.match(/^送查价\s+(酒店|机票|优惠)\s+([\s\S]+)$/);
         if (!match || q.length >= 4096)
@@ -934,7 +1011,7 @@ export function makeBridge(db, read, save, monitor, guides) {
             (c.total == null
               ? "，价格待查"
               : "，全队约 " + c.currency + " " + c.total),
-          ...c.steps.slice(0, 6),
+          ...(c.steps || []).slice(0, 6),
           c.source,
         ]
           .join("\n")
@@ -972,7 +1049,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 对照 2 · /trip 分摊名单 · /trip 我的垫付 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 需求进度 · /trip 我的需求 · /trip 适合我 2 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 收集 多条链接 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 对照 2 · /trip 分摊名单 · /trip 我的垫付 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
   const receive = api.message;

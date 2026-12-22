@@ -481,6 +481,17 @@ export async function loginAction(code, p) {
     active.delete(code);
   }
 }
+// Keep a bounded listening budget. Do not silently replace a missing segment
+// with audio from another point or another work.
+export function narrationWindows(duration) {
+  if (!Number.isFinite(duration) || duration < 1) return [];
+  const length = Math.min(Math.floor(duration), 180);
+  const n = Math.ceil(length / 60);
+  return Array.from({ length: n }, (_, i) => {
+    const start = Math.floor((length * i) / n);
+    return { start, seconds: Math.floor((length * (i + 1)) / n) - start };
+  });
+}
 // Two matching readings of a visible rate guard against stale placeholder
 // amounts during hydration. Never join fields across snapshots.
 export async function stableRates(first, readAgain) {
@@ -788,7 +799,18 @@ export async function browse(code, p, scheduled = false) {
       const type = dianpingPage(new URL(target.url));
       if (type === "short")
         return fail("点评分享链接尚未到达详情页，请在平台打开后再读");
-      let data = await page.evaluate(readDianping, type).catch(() => null);
+      const readShop = async () => {
+        const shop = await page.evaluate(readDianping, type).catch(() => null);
+        if (kind !== "price" || !shop?.title || shop.reason) return shop;
+        const rates = await page
+          .evaluate(readDocument, { merchant: shop.title })
+          .catch(() => null);
+        if (!rates || rates.reason) return rates;
+        return rates.multiRate || rates.cards?.length
+          ? { ...shop, rooms: rates.cards }
+          : shop;
+      };
+      let data = await readShop();
       for (
         let n = 0;
         n < 3 &&
@@ -806,7 +828,7 @@ export async function browse(code, p, scheduled = false) {
               ? "平台要求登录或验证"
               : "点评页面正在跳转，请核对门店和日期",
           );
-        data = await page.evaluate(readDianping, type).catch(() => null);
+        data = await readShop();
       }
       if (
         !data ||
@@ -827,7 +849,7 @@ export async function browse(code, p, scheduled = false) {
         async () => {
           await page.waitForTimeout(750);
           if (page.url() !== target.url) return null;
-          const r = await page.evaluate(readDianping, type).catch(() => null);
+          const r = await readShop();
           if (!r || page.url() !== target.url) return null;
           return { ...r, cards: r.rooms || [] };
         },
@@ -936,7 +958,26 @@ export async function browse(code, p, scheduled = false) {
         +p.start <= 36000 &&
         [15, 45, 90].includes(+p.seconds)
       ) {
-        if (p.spread && data.duration >= 45) {
+        if (scheduled && p.continuous) {
+          const slots = narrationWindows(data.duration);
+          out.clips = [];
+          out.expected = slots.length;
+          out.duration = data.duration;
+          for (const interval of slots) {
+            if (page.url() !== target.url)
+              return fail("作品已切换，停止读取讲解");
+            if (
+              p.cancelled?.() ||
+              Date.now() + interval.seconds * 1000 + 10000 > session.expires
+            )
+              break;
+            const clip = await page
+              .evaluate(readClip, { ...interval, player })
+              .catch(() => null);
+            if (!clip) break;
+            out.clips.push(clip);
+          }
+        } else if (p.spread && data.duration >= 45) {
           out.clips = [];
           for (const start of [
             0,

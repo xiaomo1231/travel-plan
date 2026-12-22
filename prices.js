@@ -165,7 +165,34 @@ export function pageWatch(t, p) {
   }
   w.platform = target.source;
   const u = new URL(target.safe);
-  if (target.source === "携程") checkCtrip(w, u);
+  if (target.source === "携程") {
+    checkCtrip(w, u);
+    if (p.observe === true) {
+      const attrs = [...u.searchParams.keys()].map((k) => k.toLowerCase());
+      const fill = (key, value, alias) => {
+        if (!attrs.includes(key) && !attrs.includes(alias))
+          u.searchParams.set(key, value);
+      };
+      if (
+        w.hotel &&
+        u.hostname === "hotels.ctrip.com" &&
+        /^\/hotels\/\d+\.html\/?$/i.test(u.pathname)
+      ) {
+        fill("checkin", w.date, "checkindate");
+        fill("checkout", w.end, "checkoutdate");
+        fill("adult", w.adults, "adults");
+        fill("rooms", 1, "room");
+      } else if (
+        !w.hotel &&
+        u.hostname === "flights.ctrip.com" &&
+        /^\/online\/list\/oneway-[a-z]{3}-[a-z]{3}\/?$/i.test(u.pathname)
+      ) {
+        fill("depdate", w.date);
+        fill("adult", w.adults, "adults");
+      }
+      target.safe = u.href;
+    }
+  }
   if (p.observe === true) {
     if (
       kind !== "price" ||
@@ -189,7 +216,7 @@ export function pageWatch(t, p) {
 }
 // Untrusted chat and web shares stay inert until a captain opens the form.
 // Keep only product selectors, never a session parameter, fragment or referer.
-export function submitListings(t, type, text, via) {
+export function submitListings(t, type, text, via, skipExisting = false) {
   if (!["酒店", "机票", "优惠"].includes(type))
     throw Error("请选择酒店、机票或优惠");
   const matches =
@@ -218,6 +245,7 @@ export function submitListings(t, type, text, via) {
     if ([...saved, ...rows].some((r) => r.url === url)) continue;
     rows.push({ url, source, type, via, at: Date.now(), id: randomUUID() });
   }
+  if (!rows.length && skipExisting) return 0;
   if (!rows.length) throw Error("链接已在队长收件箱");
   if (rows.length + saved.length > 24) throw Error("请队长先清理查价收件箱");
   t.priceInbox = [...rows, ...saved];
@@ -401,6 +429,7 @@ export function leadFor(w) {
   const stamp = [total.amount, total.label, x.snippet].join("|");
   if (w.lead?.stamp !== stamp)
     w.lead = { price: total.amount, label: total.label, stamp, at: w.checked };
+  if (w.page === "deal") w.lead.expires = w.checked + 900000;
 }
 // Match only the terms on this exact rate. A hotel amenity, nearby rate or
 // room name mentioning breakfast is not a promise attached to this offer.
@@ -432,12 +461,17 @@ function matchesRate(w, o) {
     return false;
   });
 }
+const compact = (x) =>
+  String(x || "")
+    .toLowerCase()
+    .replace(/\s+/g, "");
+function hasDealPair(w) {
+  const store = compact(w.query),
+    item = compact(w.match);
+  return store.length >= 2 && item.length >= 2 && store !== item;
+}
 export function filterPage(w, data) {
   if (data.reason) throw Error(data.reason);
-  const compact = (x) =>
-    String(x || "")
-      .toLowerCase()
-      .replace(/\s+/g, "");
   const found = [];
   let rejectedTerms = false;
   if (data.productLink && ["美团", "大众点评"].includes(w.platform)) {
@@ -508,8 +542,7 @@ export function filterPage(w, data) {
       ].filter(Boolean);
       // A keyword may point to another merchant in a rotating live room.
       const dealMatch =
-        compact(w.match).length >= 2 &&
-        compact(w.query).length >= 2 &&
+        hasDealPair(w) &&
         info.includes(compact(w.query)) &&
         o.label === "直播优惠线索";
       found.push({
@@ -817,6 +850,47 @@ function observePage(w, offers) {
 }
 // Reuse a public listing snapshot only inside one scheduler pass for this
 // team and the exact same dates/party. Evaluate every watched rate separately.
+export function liveSession(t, w, start, now = Date.now()) {
+  if (w.page !== "deal" || w.platform !== "抖音直播")
+    throw Error("请选择具体抖音直播间的优惠监控");
+  if (start) {
+    if (!w.active || w.date < tripClock(t, now).date)
+      throw Error("请先确认监控未过期且已开启");
+    if (!hasDealPair(w))
+      throw Error("请分别填写门店名和不同的商品关键词，至少两个字");
+    if (challenged(t, w, tripClock(t, now).date) || gate(t, w, now))
+      throw Error("该平台需要验证或正在等待恢复");
+    if (t.watches.some((x) => x.liveWindow?.until > now && x.liveWindow.left))
+      throw Error("小队已有一条短时盯券在运行");
+    w.liveWindow = {
+      until: now + 3600000,
+      left: 4,
+      normal: w.liveWindow?.normal ?? w.next,
+      started: now,
+    };
+    w.next = now;
+  } else {
+    if (!w.liveWindow) return;
+    w.next = w.liveWindow.normal;
+    delete w.liveWindow;
+  }
+  w.version = randomUUID();
+}
+
+export function afterLiveRead(w, stop = false, now = Date.now()) {
+  const run = w.liveWindow;
+  if (!run) return;
+  // The ordinary cadence resumes after the last actual read. A stopped
+  // service never needs to catch up on expired live streams.
+  run.normal = w.next;
+  const again = now + 15 * 60000;
+  if (stop || --run.left <= 0 || again >= run.until) {
+    delete w.liveWindow;
+    return;
+  }
+  w.next = again;
+}
+
 export function pageBatch(watches) {
   return {
     versions: new Map(watches.map((w) => [w.id, w.version])),
@@ -884,6 +958,12 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
       w.error = "日期已过，监控结束";
       save(t);
       return;
+    }
+    if (w.liveWindow && w.liveWindow.until <= Date.now()) {
+      w.next = w.liveWindow.normal;
+      delete w.liveWindow;
+      save(t);
+      if (!manual && w.next > Date.now()) return;
     }
     const block = providerGate(t, w);
     if (manual && block?.issue === "limit")
@@ -1032,6 +1112,15 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
         providerGate(fresh, now)?.until || 0,
       );
       now.error = error;
+      if (now.liveWindow)
+        afterLiveRead(
+          now,
+          !!(
+            problem ||
+            loginRequired ||
+            /直播已结束|无法展示作品|平台要求|验证|已下架/.test(error)
+          ),
+        );
       if (w.page) {
         now.loginRequired = loginRequired;
         now.personal = personal;

@@ -1842,7 +1842,7 @@ async function act(a, id) {
                 'min="0" required',
               ),
           ) +
-          '<p id="departureHint" role="status"></p><p>乘飞机可预留 120–180 分钟，请按实际要求调整。出门提醒按出发地时间计算，跨时区请核对日历。</p>' +
+          '<p id="departureHint" role="status"></p><p>乘飞机可预留 120–180 分钟，请按实际要求调整。出门提醒按出发地时间计算，跨时区请核对日历。可在「旅行提醒 → 手机通知」单独订阅本人出门前 30 分钟的提醒。</p>' +
           row(
             [
               "热门地标",

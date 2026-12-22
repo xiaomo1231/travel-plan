@@ -1,5 +1,6 @@
 import {
   audit,
+  personalFit,
   combine,
   evidence,
   mentions,
@@ -112,7 +113,9 @@ export function workshop({
         .map((x, i) => ({ x, i }))
         .filter(({ x }) => x.d === z.d)
         .sort((a, b) => a.x.time.localeCompare(b.x.time));
+      const fit = personalFit(t, p.items, z.d, t.me, t.profile?.rhythm);
       return `<section class="routeDay"><div class="line"><b>${day(t, z.d).slice(5)}　第 ${z.d + 1} 天</b><small>${z.minutes} 分钟在路上${score?.days[z.d] ? " · " + score.days[z.d] + " 人偏爱这天" : ""}</small></div>
+      ${fit ? `<p class="stayHint">按我的偏好 · ${esc(fit.summary)}</p>` : ""}
       ${join(z.timeIdeas || [], (v) => `<p class="stayHint">按攻略时段，可试把${esc(v.title)}从 ${v.from} 改到 ${v.to}，停留 ${v.stay} 分钟。按原路程余 ${v.slack} 分钟，改后需重查交通。</p>`)}
       ${z.deadline ? `<p class="stayHint">${esc(z.deadline)}</p>` : ""}
       ${join(z.hotel, (s) => `<p class="stayHint">${esc(s)}</p>`)}
@@ -618,6 +621,18 @@ export function workshop({
           "审阅规划草稿",
           `<div class="studio"><p>仅队长可见。发起讨论会替换上一轮候选和投票，主线保持不变。请检查草稿中是否有个人信息。</p>
        ${stages(j)}${
+         j.scheduleIdeas?.length
+           ? details(
+               "scheduleTrial",
+               "初稿时间调整建议 · " + j.scheduleIdeas.length + " 天",
+               join(
+                 j.scheduleIdeas,
+                 (x) =>
+                   `<div class="entry"><b>第 ${x.d + 1} 天</b>${join(x.shifts, (s) => `<p>${esc(s.title)}　${esc(s.from)} → ${esc(s.to)}</p>`)}<small>整组调整才能衔接。按初稿路程保留原停留时间，班次与营业需再查。请对照复核稿。</small></div>`,
+               ),
+             )
+           : ""
+       }${
          j.mealIdeas?.length
            ? details(
                "nearMeals",
@@ -699,8 +714,12 @@ export function workshop({
                 "<small>每条最多调用一次聊天模型。</small>"
               : "") +
             (t.ai || t.voice
-              ? choice("audio", "抽听视频开头、中间和结尾的讲解") +
-                "<small>可播放的视频每段约 15 秒，短视频最多 45 秒。将可读取的 WebM 片段交给配置的转写服务，每条最多 3 次，可能产生费用。只保存转写文字。</small>"
+              ? choice("audio", "读取视频讲解并发送给转写服务") +
+                choice(
+                  "continuous",
+                  "改为从头连续听，最多 3 分钟（需开启上项）",
+                ) +
+                "<small>默认开头、中间、结尾各听约 15 秒。连续听按实际播放时间读取，期间会占用平台浏览器。将可读取的 WebM 片段交给配置的转写服务，每条最多 3 次，可能产生费用。只保存转写文字。</small>"
               : "") +
             choice("recover", "网络恢复或我确认登录后自动继续", true) +
             "<small>每条最多尝试读取 3 次，最长等待 24 小时。已开始的模型和转写调用不会自动重发。临时链接过期后需重新提交。</small>" +

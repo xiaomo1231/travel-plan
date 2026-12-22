@@ -5,6 +5,7 @@ const options = {
   team: "小队投票和主线调整",
   price: "降价和目标价",
   private: "仅队长可见的待办",
+  depart: "本人出门前 30 分钟（按个人需求里的出发地时区）",
 };
 function problem(state) {
   if (!state.enabled)
@@ -69,7 +70,13 @@ export function phoneUI({
     ${Object.entries(options)
       .filter(([k]) => k !== "private" || t.captain)
       .map(([k, v]) =>
-        choice(k, v, data.topics ? data.topics.includes(k) : k !== "private"),
+        choice(
+          k,
+          v,
+          data.topics
+            ? data.topics.includes(k)
+            : !["private", "depart"].includes(k),
+        ),
       )
       .join("")}</fieldset>
     <small>${data.quiet ? "免打扰时段 " + esc(data.quiet) + "，结束后再推送仍有效的未读消息。" : "开启后只推送新提醒，送达时间取决于网络和系统设置。"}</small>

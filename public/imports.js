@@ -919,7 +919,7 @@ export function imports(
        ${hotel ? rateTerms() : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
        ${hotel ? btn("findForMonitor", "从平台找这家酒店", "search", "link", stay?.id || "") : ""}
        ${area("links", hotel ? "每行一条酒店详情链接或携程酒店编号" : "其他航班列表链接 · 每行一条")}
-       <small>每批最多 6 页。${hotel ? "支持携程、美团、大众点评。请选同一家酒店。" : "支持携程、美团的航班页面。"} 请粘贴已选好日期、人数的公开链接。不会提交订单。</small>
+       <small>每批最多 6 页。${hotel ? "支持携程、美团、大众点评。请选同一家酒店。" : "支持携程、美团的航班页面。"} 携程标准酒店详情和单程链接缺少的日期、人数会按表单补齐。其他链接请先选好日期和人数。不会提交订单。</small>
        ${grid(field("target", "提醒金额 · " + esc(t.currency), "", "number", "required min=0.01 step=0.01") + select("hours", "每隔多少小时复查", ["12", "24", "6", "3"]))}
        <p>后台将分批打开这些页面。仅在你允许时使用已保存登录，遇到验证暂停。网页起价和券价不能直接当成总价。</p>${!t.browser ? esc(info(t)) : ""}`,
         "queuePages",

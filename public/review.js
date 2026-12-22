@@ -277,6 +277,192 @@ export function venueWarnings(
     .slice(0, 4)
     .map((m) => stop.title + " · 攻略提示" + m + "，请核对当日公告");
 }
+// Try a jointly feasible clock for the whole day. These are estimates from
+// the draft legs, never saved route results for a different departure time.
+export function scheduleTrial(t, items, d) {
+  const trip = { ...t, items },
+    v = plan(trip, d),
+    stops = v.items,
+    pace = t.rhythm || {};
+  if (
+    stops.length < 3 ||
+    stops.length > 36 ||
+    t.groups?.some((g) => g.d === d) ||
+    t.items?.some((x) => x.d === d && x.done) ||
+    stops.some((s) => s.done || s.bag) ||
+    v.legs.some((l) => !l.choice)
+  )
+    return;
+  const tickets = dueList(t, d).filter((x) => !x.done);
+  if (
+    tickets.some(
+      (r) =>
+        !r.stop ||
+        !r.stopTitle ||
+        stops.filter((s) => s.title === r.stopTitle).length !== 1,
+    )
+  )
+    return;
+  const meeting = meetFor(t, d);
+  if (
+    meeting.confirmed &&
+    (stops[0].title !== meeting.place ||
+      (meeting.time && meeting.time !== stops[0].time))
+  )
+    return;
+  const venues = new Map(
+    venueNotes({ ...t, notes: t.notes || [] }).map((x) => [norm(x.title), x]),
+  );
+  // Each column is sorted by arrival. A prefix minimum over the previous
+  // column selects the least disruptive reachable predecessor in linear time.
+  let column = [{ end: 0, cost: 0 }];
+  for (const [i, s] of stops.entries()) {
+    const n = mins(s.time),
+      stay = v.legs[i]?.stay ?? s.stay ?? 45,
+      leg = v.legs[i - 1];
+    const booked = tickets.filter((x) => x.stopTitle === s.title);
+    const limit = Math.min(
+      1440 - stay,
+      ...booked.map((x) => mins(x.time) - (x.buffer || 0)),
+    );
+    const fixed =
+      !i ||
+      i === stops.length - 1 ||
+      booked.length ||
+      !["游玩", "用餐", "自由"].includes(s.category);
+    const low = Math.max(
+      t.criteria?.brunch && ["用餐", "游玩"].includes(s.category) ? 660 : 0,
+      pace.beginAt ? mins(pace.beginAt) : 0,
+    );
+    const high = Math.min(
+      limit,
+      pace.finishAt ? mins(pace.finishAt) - stay : 1440,
+    );
+    const windows = venueLimits(t, s, venues.get(norm(s.title)));
+    const travel = leg
+      ? Math.max(
+          leg.choice.minutes + leg.pref.buffer,
+          ...booked.map((r) => r.approach || 0),
+        ) + leg.rest
+      : 0;
+    const times = new Set([n]);
+    if (!fixed)
+      for (let h = Math.ceil((n - 90) / 5) * 5; h <= n + 90; h += 5)
+        times.add(h);
+    let best = null,
+      cursor = 0;
+    const next = [];
+    for (const h of [...times].sort((a, b) => a - b)) {
+      if (h < low || h > high || !windows.every((x) => fitsLimit(x, h)))
+        continue;
+      while (cursor < column.length && column[cursor].end + travel <= h) {
+        const row = column[cursor++];
+        if (!best || row.cost < best.cost) best = row;
+      }
+      if (!best) continue;
+      next.push({
+        end: h + stay,
+        h,
+        cost: best.cost + (h === n ? 0 : 10 + Math.abs(h - n)),
+        prev: best,
+      });
+    }
+    if (!next.length) return;
+    column = next;
+  }
+  let end = column[0];
+  const shifts = [];
+  for (let i = stops.length - 1; i >= 0; i--, end = end.prev) {
+    const s = stops[i];
+    if (end.h !== mins(s.time))
+      shifts.unshift({ title: s.title, from: s.time, to: clock(end.h) });
+  }
+  if (shifts.length) return { d, shifts };
+}
+
+// Evaluate the team's actual mode choices against personal limits. Never
+// silently choose a different taxi or count another party's hotel transfer.
+export function personalFit(t, items, d, person, rhythm) {
+  const r = rhythm || {};
+  if (
+    ![
+      "daily",
+      "single",
+      "roundTrip",
+      "beginAt",
+      "finishAt",
+      "changes",
+      "rest",
+    ].some((k) => r[k] != null && r[k] !== "")
+  )
+    return;
+  const trip = {
+    ...t,
+    items,
+    checkLinks: t.checkLinks ?? t.round?.report?.hotelLinks,
+  };
+  const v = plan(trip, d),
+    first = v.items[0],
+    last = v.items.at(-1);
+  if (!first) return;
+  const home = activeStay(trip, d, person);
+  const minutes = home?.combined ?? v.minutes;
+  const legs = v.legs.map((x) => x.choice).filter(Boolean);
+  const outdoor = (home?.edges || []).filter((x) => x.mode);
+  const unknown =
+    v.legs.some((x) => !x.choice) ||
+    !!home?.unmapped ||
+    !!home?.edges.some((x) => !x.mode) ||
+    (scheduled(t, d).some((x) => x.block) && !home);
+  const limits = [];
+  if (r.daily && minutes > r.daily)
+    limits.push("全天通勤超 " + (minutes - r.daily) + " 分钟");
+  const peak = Math.max(0, ...[...legs, ...outdoor].map((x) => x.minutes || 0));
+  if (r.single && peak > r.single)
+    limits.push("最长一段超 " + (peak - r.single) + " 分钟");
+  if (r.roundTrip && home?.minutes > r.roundTrip)
+    limits.push("住处往返超 " + (home.minutes - r.roundTrip) + " 分钟");
+  const entrance = Math.min(mins(first.time), home?.out?.leave ?? Infinity);
+  const finish = Math.max(
+    mins(last.time) + (last.stay ?? 45),
+    home?.back?.arrive ?? 0,
+  );
+  if (r.beginAt && entrance < mins(r.beginAt))
+    limits.push("比期望早出发 " + (mins(r.beginAt) - entrance) + " 分钟");
+  if (r.finishAt && finish > mins(r.finishAt))
+    limits.push("比期望晚结束 " + (finish - mins(r.finishAt)) + " 分钟");
+  const transfers = [
+    ...legs,
+    ...outdoor.map((x) => x.choices?.find((c) => c.mode === x.mode)),
+  ]
+    .filter((x) => x?.mode === "transit")
+    .map((x) => x.transfers);
+  if (r.changes != null && transfers.some((n) => n > r.changes))
+    limits.push("换乘次数超限");
+  if (
+    r.rest &&
+    v.legs.some((l) => !l.a.bag && l.choice && l.choice.slack + l.rest < r.rest)
+  )
+    limits.push("站间休息不足");
+  const uncertain =
+    unknown ||
+    (r.changes != null && transfers.some((n) => n == null)) ||
+    (!!r.roundTrip && !home);
+  return {
+    limits,
+    minutes,
+    uncertain,
+    home: !!home,
+    summary:
+      "已知交通 " +
+      minutes +
+      " 分钟" +
+      (home ? "（含本人已查住处路段）" : "（仅站间）") +
+      " · " +
+      (limits.join("，") || (uncertain ? "资料不足" : "符合已核对的时间偏好")) +
+      (uncertain ? "，部分通勤条件待查" : ""),
+  };
+}
 // Keep both neighbours fixed. Propose one independent change at a time.
 // Shifting a departure invalidates the live route, so never copy leg records.
 export function visitChecks(

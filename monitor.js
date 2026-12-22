@@ -1,4 +1,4 @@
-import { arrivalPlan } from "./public/arrival.js";
+import { arrivalPlan, personalDeparture } from "./public/arrival.js";
 import { liveTracks, trackWindow } from "./public/pulse.js";
 import { statusText, gate, challenged, source } from "./availability.js";
 import { scheduled, period, nightSheet, changeover } from "./public/nights.js";
@@ -30,6 +30,7 @@ const topicNames = {
   team: "投票与主线",
   brief: "每日简报",
   private: "队长待办",
+  depart: "本人出门",
 };
 const types = Object.keys(topicNames);
 // Allowlist only fixed, non-identifying messages. Private notice titles and
@@ -450,7 +451,7 @@ function collect(t, now, job, batch) {
       w.lead &&
       !w.lead.seen &&
       !w.notice &&
-      w.checked + w.hours * hour > now
+      (w.lead.expires ?? w.checked + w.hours * hour) > now
     ) {
       put(
         "lead:" + w.id,
@@ -464,7 +465,7 @@ function collect(t, now, job, batch) {
           "，请复核适用日期、规格与限制。暂不计入实价。",
         "watches",
         w.id,
-        w.checked + w.hours * hour - now,
+        (w.lead.expires ?? w.checked + w.hours * hour) - now,
         String(w.lead.at),
       );
     }
@@ -906,6 +907,28 @@ function collect(t, now, job, batch) {
         );
     }
   }
+  for (const person of t.members || []) {
+    const trip = personalDeparture(t, person.id, now);
+    if (
+      !trip ||
+      trip.issue ||
+      trip.sent ||
+      now < trip.at - 30 * 60000 ||
+      now >= trip.until
+    )
+      continue;
+    put(
+      "depart:" + person.id,
+      "depart",
+      "我的出门提醒",
+      trip.detail,
+      "profile",
+      "",
+      trip.until - now,
+      String(trip.at),
+      "个人提醒 · " + trip.label + "。请核对实时交通，出发后记得报到。",
+    );
+  }
   return entries;
 }
 export function createMonitor(db, read, job = () => null, batches = () => []) {
@@ -918,28 +941,60 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
  CREATE TABLE IF NOT EXISTS pushq(link TEXT,seq INTEGER,status TEXT,claim TEXT,claimed INTEGER,PRIMARY KEY(link,seq));
  `);
   const pulses = new Map();
+  // A healthy gateway can still lose the destination file for one room.
+  // Never use incoming commands as proof that reminder delivery is polling.
+  const lastPoll = new Map(),
+    subscribedAt = new Map(),
+    boot = Date.now();
+  const grace = 5 * 60000;
+  function channelState(link, now) {
+    if (!link.subscribed) return;
+    const channel = link.kind === "微信私聊" ? "openclaw-weixin" : "qqbot";
+    const pulse = pulses.get(channel),
+      polled = lastPoll.get(link.id);
+    if (now - (polled ?? subscribedAt.get(link.id) ?? boot) < grace) return;
+    if (!pulse || now - pulse.at >= grace)
+      return "网关失联，请检查部署机与聊天网关进程。";
+    if (!pulse.push) return "网关只允许回复，请检查主动提醒设置并重启网关。";
+    return "网关在线，此会话未取提醒。请核对授权，在原会话重新发 /trip 订阅。";
+  }
+  function clearPoll(id) {
+    lastPoll.delete(id);
+    subscribedAt.delete(id);
+  }
   const get = (sql, ...args) => db.prepare(sql).get(...args);
   const run = (sql, ...args) => db.prepare(sql).run(...args);
   const all = (sql, ...args) => db.prepare(sql).all(...args);
-  function claimed(t, id) {
+  function recipient(t, id) {
     if (
+      !t ||
       !get(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='member_chats'",
       )
     )
-      return false;
-    return !!get(
-      "SELECT 1 FROM member_chats m JOIN links l ON m.link=l.id AND m.code=l.code AND m.kind=l.kind WHERE m.link=? AND m.code=? AND m.person=? AND l.kind IN ('微信私聊','QQ私聊')",
+      return;
+    const person = get(
+      "SELECT m.person FROM member_chats m JOIN links l ON m.link=l.id AND m.code=l.code AND m.kind=l.kind WHERE m.link=? AND m.code=? AND l.kind IN ('微信私聊','QQ私聊')",
       id,
       t.code,
-      t.members[0].id,
+    )?.person;
+    return person && t.members.some((m) => m.id === person)
+      ? person
+      : undefined;
+  }
+  const claimed = (t, id) => !!t && recipient(t, id) === t.members[0].id;
+  function revoked(t, id, topics) {
+    return (
+      (topics.includes("private") && !claimed(t, id)) ||
+      (topics.includes("depart") && !recipient(t, id))
     );
   }
   function dropCaptain(id) {
     const prior =
       get("SELECT topics FROM prefs WHERE link=?", id)?.topics?.split(",") ||
       [];
-    if (!prior.includes("private")) return;
+    if (!prior.some((x) => ["private", "depart"].includes(x))) return;
+    clearPoll(id);
     run(
       "UPDATE prefs SET topics=?,subscribed=0 WHERE link=?",
       prior.filter((x) => x !== "private").join(","),
@@ -949,6 +1004,31 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   }
   function sync(t, now = Date.now()) {
     const latest = collect(t, now, job(t), batches(t));
+    if (get("SELECT 1 FROM pragma_table_info('links') WHERE name='kind'")) {
+      const lost = new Map();
+      for (const link of all(
+        "SELECT id,kind,subscribed FROM links JOIN prefs ON links.id=prefs.link WHERE code=? AND subscribed=1",
+        t.code,
+      )) {
+        const detail = channelState(link, now);
+        if (!detail) continue;
+        const channel = link.kind === "微信私聊" ? "微信" : "QQ";
+        lost.set(channel, (lost.get(channel) || 0) + 1);
+      }
+      for (const [channel, count] of lost)
+        latest.push({
+          key: "relay:" + channel,
+          topic: "private",
+          title: channel + " 提醒可能中断",
+          detail:
+            count +
+            " 个订阅会话超过 5 分钟未取提醒。打开聊天连接检查，紧急安排请直接联系同行。",
+          action: "chat",
+          ref: "",
+          stamp: channel,
+          expires: now + hour,
+        });
+    }
     for (const x of latest)
       if (x.topic === "private") x.send = captainText(x.key);
     const map = new Map(latest.map((x) => [x.key, x]));
@@ -966,6 +1046,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           x.action !== row.action ||
           x.ref !== row.ref ||
           x.send !== row.send ||
+          row.expires < now ||
           Math.abs(row.expires - x.expires) > 1800000
         )
           run(
@@ -1003,7 +1084,8 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
         )) {
           if (
             row.topics.split(",").includes(x.topic) &&
-            (x.topic !== "private" || claimed(t, row.id))
+            (x.topic !== "private" || claimed(t, row.id)) &&
+            (x.topic !== "depart" || x.key === "depart:" + recipient(t, row.id))
           )
             run(
               "INSERT OR IGNORE INTO pushq(link,seq,status) VALUES(?,?,'ready')",
@@ -1024,11 +1106,12 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       get("SELECT seq FROM seen WHERE code=? AND person=?", t.code, person)
         ?.seq || 0;
     const rows = all(
-      "SELECT seq,topic,title,detail,action,ref,at,expires,live,send,(seq>? AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.seq=notices.seq AND r.person=?)) AS unread FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND live=1 AND expires>? ORDER BY seq DESC",
+      "SELECT seq,topic,title,detail,action,ref,at,expires,live,send,(seq>? AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.seq=notices.seq AND r.person=?)) AS unread FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic!='depart' OR tag=?) AND live=1 AND expires>? ORDER BY seq DESC",
       last,
       person,
       t.code,
       +captain,
+      "depart:" + person,
       Date.now(),
     );
     const result = {
@@ -1039,22 +1122,30 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     if (full) {
       // The web "整理群提醒" action may only pick public text.
       result.rows = rows.map((x) =>
-        x.topic === "private" ? { ...x, send: "" } : x,
+        ["private", "depart"].includes(x.topic) ? { ...x, send: "" } : x,
       );
       result.past = all(
-        "SELECT seq,title,detail,at FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND live=0 ORDER BY seq DESC LIMIT 20",
+        "SELECT seq,title,detail,at FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic!='depart' OR tag=?) AND live=0 ORDER BY seq DESC LIMIT 20",
         t.code,
         +captain,
+        "depart:" + person,
       );
       if (captain) {
         result.links = all(
           "SELECT l.id,l.kind,l.label,topics,subscribed,slips,lastIn,lastOut,lastFail FROM links l LEFT JOIN prefs p ON p.link=l.id WHERE l.code=?",
           t.code,
         );
-        for (const link of result.links) link.captainChat = claimed(t, link.id);
+        for (const link of result.links) {
+          link.captainChat = claimed(t, link.id);
+          link.personalChat = !!recipient(t, link.id);
+          if (link.subscribed) {
+            link.lastPoll = lastPoll.get(link.id);
+            link.relayIssue = channelState(link, Date.now());
+          }
+        }
         for (const link of result.links)
           link.queue = all(
-            "SELECT q.seq,q.status,n.send FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND n.live=1 AND n.expires>? AND q.status!='sent' ORDER BY q.seq DESC LIMIT 30",
+            "SELECT q.seq,q.status,n.send FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND n.live=1 AND n.expires>? AND n.topic!='depart' AND q.status!='sent' ORDER BY q.seq DESC LIMIT 30",
             link.id,
             t.code,
             Date.now(),
@@ -1087,6 +1178,8 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     );
     if (!link) throw Error("会话已解除");
     const prior = get("SELECT topics FROM prefs WHERE link=?", link.id)?.topics;
+    if (p.depart && !recipient(t, link.id))
+      throw Error("个人出门提醒只支持已认领的私聊");
     if (p.private && !claimed(t, link.id))
       throw Error("队长待办仅可发到队长本人已认领的私聊");
     const topics = types.filter((x) => p[x]).join(",");
@@ -1097,10 +1190,13 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       +!!p.slips,
     );
     if (prior !== topics) run("DELETE FROM pushq WHERE link=?", link.id);
-    if (!topics || prior !== topics)
+    if (!topics || prior !== topics) {
+      clearPoll(link.id);
       run("UPDATE prefs SET subscribed=0 WHERE link=?", link.id);
+    }
   }
   function unlink(id) {
+    clearPoll(id);
     run("DELETE FROM pushq WHERE link=?", id);
     run("DELETE FROM prefs WHERE link=?", id);
   }
@@ -1111,14 +1207,11 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       Date.now(),
     );
     const p = get("SELECT * FROM prefs WHERE link=?", link.id);
-    if (
-      p.topics.split(",").includes("private") &&
-      !claimed(read(link.code), link.id)
-    ) {
+    if (revoked(read(link.code), link.id, p.topics.split(","))) {
       dropCaptain(link.id);
       p.topics = p.topics
         .split(",")
-        .filter((k) => k !== "private")
+        .filter((k) => !["private", "depart"].includes(k))
         .join(",");
       p.subscribed = 0;
     }
@@ -1161,10 +1254,15 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       if (!canSubscribe)
         return "此网关未打开主动提醒。可发送 /trip 提醒 查询。";
       if (!p.topics) return "请队长先在聊天连接里选择允许推送的内容。";
+      if (!p.subscribed) {
+        clearPoll(link.id);
+        subscribedAt.set(link.id, Date.now());
+      }
       run("UPDATE prefs SET subscribed=1 WHERE link=?", link.id);
       return "已订阅本会话后续提醒，发送 /trip 退订 可关闭。";
     }
     if (q === "退订") {
+      clearPoll(link.id);
       run("UPDATE prefs SET subscribed=0 WHERE link=?", link.id);
       run("DELETE FROM pushq WHERE link=?", link.id);
       return "已关闭本会话的主动提醒。";
@@ -1173,10 +1271,11 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       return "请在队长本人认领的私聊开启队长待办。";
     if (q === "提醒" || q === "队长待办") {
       const notes = all(
-        "SELECT topic,send FROM notices WHERE code=? AND live=1 AND expires>? AND send<>'' AND (?=0 OR topic='private') ORDER BY seq DESC LIMIT 50",
+        "SELECT topic,send FROM notices WHERE code=? AND live=1 AND expires>? AND send<>'' AND (?=0 OR topic='private') AND (topic!='depart' OR tag=?) ORDER BY seq DESC LIMIT 50",
         link.code,
         Date.now(),
         +(q === "队长待办"),
+        "depart:" + recipient(read(link.code), link.id),
       );
       return (
         notes
@@ -1203,6 +1302,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     );
     if (
       !item?.subscribed ||
+      item.topic === "depart" ||
       (item.topic === "private" && !claimed(t, p.id)) ||
       !item.topics.split(",").includes(item.topic) ||
       !item.send ||
@@ -1233,10 +1333,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       (link.kind === "微信私聊") !== (p.channel === "openclaw-weixin")
     )
       return { forget: true };
-    if (
-      link.topics.split(",").includes("private") &&
-      !claimed(read(link.code), link.id)
-    ) {
+    if (revoked(read(link.code), link.id, link.topics.split(","))) {
       dropCaptain(link.id);
       return { forget: true };
     }
@@ -1257,18 +1354,16 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
         );
       return { ok: !!accepted };
     }
-    if (
-      p.op !== "claim" ||
-      p.push !== true ||
-      muted(read(link.code).monitor, now)
-    )
-      return {};
+    if (p.op !== "claim" || p.push !== true) return {};
+    lastPoll.set(link.id, now);
+    if (muted(read(link.code).monitor, now)) return {};
     sync(read(link.code), now);
     const rows = all(
-      "SELECT q.seq,n.send,n.topic FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND q.status='ready' AND n.live=1 AND n.expires>? ORDER BY q.seq LIMIT 5",
+      "SELECT q.seq,n.send,n.topic FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND q.status='ready' AND n.live=1 AND n.expires>? AND (n.topic!='depart' OR n.tag=?) ORDER BY q.seq LIMIT 5",
       link.id,
       link.code,
       now,
+      "depart:" + recipient(read(link.code), link.id),
     ).filter((x) => link.topics.split(",").includes(x.topic));
     if (!rows.length) return {};
     const claim = randomUUID();
@@ -1286,8 +1381,15 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     };
   }
   function tick() {
+    const subscribed = get(
+      "SELECT 1 FROM pragma_table_info('links') WHERE name='kind'",
+    )
+      ? "code IN (SELECT code FROM links JOIN prefs ON links.id=prefs.link WHERE subscribed=1) OR code IN (SELECT code FROM notices WHERE live=1 AND tag LIKE 'relay:%') OR "
+      : "";
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_array_length(json,'$.tracks')>0 OR json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.priceInbox')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
+      "SELECT code FROM trips WHERE " +
+        subscribed +
+        "json_extract(json,'$.profiles') IS NOT NULL AND json_extract(json,'$.profiles')!='{}' OR json_array_length(json,'$.tracks')>0 OR json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.priceInbox')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
     )) {
       try {
         sync(read(code));
