@@ -44,6 +44,22 @@ export function decodeTransit(json) {
 }
 export async function transit({ from, to, at, arrive }, key) {
   if (!key) throw Error("部署机尚未配置 Google Routes");
+  const waypoint = (value) => {
+    if (typeof value === "string") return { address: value };
+    if (
+      !Array.isArray(value) ||
+      value.length !== 2 ||
+      !value.every(Number.isFinite) ||
+      Math.abs(value[0]) > 90 ||
+      Math.abs(value[1]) > 180
+    )
+      throw Error("请核对地图标点");
+    return {
+      location: { latLng: { latitude: value[0], longitude: value[1] } },
+    };
+  };
+  const origin = waypoint(from),
+    destination = waypoint(to);
   const fields = [
     "duration",
     "distanceMeters",
@@ -67,8 +83,8 @@ export async function transit({ from, to, at, arrive }, key) {
           "X-Goog-FieldMask": fields,
         },
         body: JSON.stringify({
-          origin: { address: from },
-          destination: { address: to },
+          origin,
+          destination,
           travelMode: "TRANSIT",
           [arrive ? "arrivalTime" : "departureTime"]: new Date(
             at,

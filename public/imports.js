@@ -154,6 +154,12 @@ export function imports(
         : "")
     );
   }
+  const rateTerms = () =>
+    "<details><summary>只盯符合条件的房价</summary>" +
+    choice("breakfast", "含早餐") +
+    choice("freeCancel", "标明可免费取消") +
+    choice("payAtHotel", "支持到店付") +
+    "<small>仅按同一房价卡明确写出的条件筛选。免费取消可能有截止时间，早餐份数和具体期限请在预订前核对。</small></details>";
   function saveOffer(t, i, w, observe = false) {
     const deal = product === "优惠",
       hotel = product === "酒店",
@@ -208,7 +214,7 @@ export function imports(
             : "核对" + product + "报价",
       `<p>${esc(result.source)} · ${esc(q.label)} ${display(q)}</p><small>${esc(q.snippet)}</small>` +
         (w
-          ? `<p>${esc(w.query || w.from + " → " + w.to)} · ${esc(w.date)} ${esc(w.end)} · ${w.adults} 成人</p>`
+          ? `<p>${esc(w.query || w.from + " → " + w.to)} · ${esc(w.date)} ${esc(w.end)} · ${w.adults} 成人 ${esc((w.terms || []).join("、"))}</p>`
           : (hotel || deal
               ? field(
                   "query",
@@ -293,6 +299,7 @@ export function imports(
                 ? [q.name, q.detail].filter(Boolean).join(" · ").slice(0, 120)
                 : "",
             )) +
+        (hotel && !w ? rateTerms() : "") +
         (observe
           ? select("hours", "复查间隔（小时）", ["12", "24", "6", "3"])
           : w
@@ -909,7 +916,7 @@ export function imports(
        ${hotel ? field("query", "酒店全名（含分店）", stay?.product || stay?.title || "", "text", "required maxlength=100") : grid(field("from", "出发三字码", "", "text", "required maxlength=3") + field("to", "到达三字码", "", "text", "required maxlength=3"))}
        ${grid(field("match", hotel ? "房型关键词" : "航班号", "", "text", "required") + field("adults", hotel ? "每间成人" : "成人", hotel ? Math.min(9, stay?.block?.capacity || 2) : Math.min(9, t.size), "number", "required min=1 max=9"))}
        ${grid(field("dateIn", hotel ? "入住" : "出发", start, "date", "required") + (hotel ? field("dateOut", "离店", end, "date", "required") : ""))}
-       ${hotel ? "" : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
+       ${hotel ? rateTerms() : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
        ${hotel ? btn("findForMonitor", "从平台找这家酒店", "search", "link", stay?.id || "") : ""}
        ${area("links", hotel ? "每行一条酒店详情链接或携程酒店编号" : "其他航班列表链接 · 每行一条")}
        <small>每批最多 6 页。${hotel ? "支持携程、美团、大众点评。请选同一家酒店。" : "支持携程、美团的航班页面。"} 请粘贴已选好日期、人数的公开链接。不会提交订单。</small>

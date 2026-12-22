@@ -79,7 +79,7 @@ export function workshop({
    ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed ? btn("resumePlan", "从断点继续", "play", "soft", j.id) : "") + (j.shorter && !j.changed ? btn("shortenPlan", "拆短这一段再试", "split", "link", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
   }
   function itinerary(t, p, k, catalog, privateView = false) {
-    const a = audit(t, p.items),
+    const a = audit({ ...t, reviewCatalog: catalog }, p.items),
       round = t.round;
     const score = privateView ? null : round?.scores[k];
     const extra = [

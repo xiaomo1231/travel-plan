@@ -55,12 +55,19 @@ export function meetFor(t, d) {
   const key = JSON.stringify([day(t, d), place, time, current?.version || ""]);
   return { place, time, key, confirmed, detail: current?.detail || "", stop };
 }
-export function rolls(t, d) {
+export function rolls(t, d, now = Date.now()) {
   const meet = meetFor(t, d),
     entries = t.rollDays?.[d] || {};
   return Object.fromEntries(
     t.members.flatMap((m) => {
       const x = entries[m.id] || t.roll?.[m.id];
+      if (
+        x?.waitAtStop &&
+        (now - x.at >= 7200000 ||
+          !t.rendezvous?.people?.[m.id] ||
+          meet.stop?.done)
+      )
+        return [];
       return x?.d === d &&
         x.meet === meet.place &&
         (x.key ? x.key === meet.key : !d && !t.meetings?.[d])
@@ -165,7 +172,7 @@ export function delaySummary(t, d) {
     status = rolls(t, d);
   const late = Object.values(status).filter(
     (s) =>
-      s.state === "可能迟到" ||
+      (s.state === "可能迟到" && !s.waitAtStop) ||
       (s.state === "已出发" && s.eta && meet.time && s.eta > meet.time),
   );
   const latest = late
@@ -342,6 +349,98 @@ export function variantReview(t, d, items) {
 }
 export const types = ["车票", "航班", "住宿", "门票", "餐厅", "行李", "其他"];
 
+// Link the two entry points only while the confirmed meeting is the first
+// unfinished stop. A personal signal never sets the team's shared done flag.
+export function stopParty(t, now = Date.now()) {
+  if (!t?.start || !t.end || !t.items?.length) return null;
+  const local = tripClock(t, now);
+  if (!local.active) return null;
+  const list = dayList(t, local.index),
+    index = list.findIndex((x) => !x.done);
+  if (index < 0) return null;
+  const stop = list[index],
+    meet = meetFor(t, local.index),
+    meeting = meet.confirmed && meet.stop?.id === stop.id,
+    key = JSON.stringify([
+      local.date,
+      meeting ? meet.key : null,
+      stop.id,
+      stop.time,
+      stop.title,
+      stop.loc || null,
+    ]);
+  const data = t.rendezvous?.key === key ? t.rendezvous.people : {};
+  const people = Object.fromEntries(
+    (t.members || []).flatMap(({ id }) =>
+      data[id] && data[id].at <= now && now - data[id].at < 7200000
+        ? [[id, data[id]]]
+        : [],
+    ),
+  );
+  const waiting = Object.entries(people).filter(([, v]) => v.state === "等我");
+  const arrived = Object.values(people).filter(
+    (v) => v.state === "已到站",
+  ).length;
+  return {
+    stop,
+    key,
+    people,
+    meeting,
+    number: index + 1,
+    waiting: waiting.length,
+    arrived,
+    ack: waiting.length
+      ? JSON.stringify(waiting.map(([id, v]) => [id, v.at]))
+      : "",
+  };
+}
+export function updateParty(t, me, p, now = Date.now()) {
+  const current = stopParty(t, now);
+  if (!current || current.key !== p.stopKey)
+    throw Error("下一站已变，请重新核对");
+  if ((current.people[me]?.at || 0) !== p.previous)
+    throw Error("你的到站状态已更新，请重新核对");
+  if (
+    !["已到站", "在路上", "等我", "撤回"].includes(p.state) ||
+    !t.members.some((y) => y.id === me)
+  )
+    throw Error("请核对到站状态");
+  if (p.state === "撤回" && !current.people[me])
+    throw Error("当前没有可撤回的到站状态");
+  if (p.state === "撤回") delete current.people[me];
+  else current.people[me] = { state: p.state, at: now };
+  t.rendezvous = { key: current.key, people: current.people };
+  if (current.meeting) {
+    const d = current.stop.d,
+      meet = meetFor(t, d),
+      old = rolls(t, d, now)[me];
+    if (p.state === "撤回") {
+      if (t.roll?.[me]?.key === meet.key) delete t.roll[me];
+      if (t.rollDays?.[d]) delete t.rollDays[d][me];
+    } else {
+      const result = {
+        d,
+        meet: meet.place,
+        key: meet.key,
+        at: now,
+        state: { 已到站: "已到达", 在路上: "已出发", 等我: "可能迟到" }[
+          p.state
+        ],
+        ...(p.state === "等我" ? { waitAtStop: true } : {}),
+        eta: p.state === "已到站" ? "" : old?.eta || "",
+        detail: old?.detail || "",
+      };
+      (t.roll ??= {})[me] = result;
+      ((t.rollDays ??= {})[d] ??= {})[me] = result;
+    }
+  }
+}
+export function checkParty(t, id, ack) {
+  if (!t.rendezvous) return;
+  const party = stopParty(t);
+  if (party?.stop.id === id && party.waiting && ack !== party.ack)
+    throw Error("还有队友请大家等一等，请刷新后在下一站单独确认打卡");
+}
 // Only progress additions can be combined. Reversals and bills need their
 // original, individual review. Validate the complete selection before writing.
 export function progressChecks(t, me, rows) {
@@ -370,6 +469,7 @@ export function progressChecks(t, me, rows) {
           (!x.done && (x.doneAt || null) !== (p.wasDoneAt || null))))
     )
       throw Error("原地点、时间或清单已变动，请单独核对");
+    if (stop) checkParty(t, x.id);
     return { x, stop, already: stop ? !!x.done : !!x.checked?.includes(me) };
   });
 }

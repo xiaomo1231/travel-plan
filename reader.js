@@ -1,16 +1,21 @@
 // Runs in the page. Read public text, native captions and playable pixels only.
 export async function readDocument(kind) {
+  const player = typeof kind === "object" ? kind.player : null;
+  if (player) kind = "guide";
+  const visible = (el) =>
+    !!el.getClientRects().length &&
+    getComputedStyle(el).visibility === "visible" &&
+    (!el.checkVisibility || el.checkVisibility({ opacityProperty: true })) &&
+    !el.closest('[aria-hidden="true"],[hidden],template');
   const articleNode = (el) =>
-    el.getClientRects().length &&
+    visible(el) &&
     !el.closest(
       '[class*="recommend" i],[class*="comment" i],[class*="related-video" i],[class*="live-chat" i],[aria-hidden="true"]',
     ) &&
     getComputedStyle(el).visibility !== "hidden";
   const text = (s) =>
     Array.from(document.querySelectorAll(s))
-      .filter((n) =>
-        kind === "guide" ? articleNode(n) : n.getClientRects().length,
-      )
+      .filter((n) => (kind === "guide" ? articleNode(n) : visible(n)))
       .map((n) => n.innerText?.trim())
       .filter(Boolean);
   const body = (document.body?.innerText || "").slice(0, 90000);
@@ -54,7 +59,11 @@ export async function readDocument(kind) {
         'input[type="date"],[class*="checkin" i],[class*="checkout" i],[class*="check-out" i],[class*="stay-date" i]',
       ),
     )
-      .filter((x) => x.getClientRects().length)
+      .filter(
+        (x) =>
+          visible(x) &&
+          !x.closest("aside,[class*=recommend i],[class*=calendar i]"),
+      )
       .map((x) => x.value || x.innerText || "")
       .filter((x) => x.length < 70);
     const dates = [
@@ -286,7 +295,8 @@ export async function readDocument(kind) {
       if (
         !rate ||
         !room ||
-        !el.getClientRects().length ||
+        !visible(el) ||
+        rate.querySelector("button:disabled,[aria-disabled=true]") ||
         el.closest("s,del,strike")
       )
         continue;
@@ -306,7 +316,8 @@ export async function readDocument(kind) {
         .filter(
           (s) =>
             s.length <= 38 &&
-            /^(?:无早餐|含早|不含早|\d+份早餐|.*取消|.*确认|在线付|到店付|仅剩\d+间)$/.test(
+            !/[￥¥]/.test(s) &&
+            /无早|含早|早餐|双早|单早|取消|退订|确认|在线付|到店付|酒店现付|前台付|会员|新客|首单|券后|领券|补差|仅剩\d+间/.test(
               s,
             ),
         )
@@ -350,34 +361,60 @@ export async function readDocument(kind) {
       ...document.querySelectorAll(
         '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-item"],[data-testid*="room-card"],[data-test*="room-card" i],[data-e2e*="room-item" i],[class*="room_type" i],[class*="room-type-card" i]',
       ),
-    ].filter((x) => x.getClientRects().length);
+    ].filter(visible);
     if (hotel && rows.length) {
       const cards = [],
         explicit = criteria();
-      const nested = new Set(
-        rows.map((r) =>
-          r.parentElement?.closest(
-            '[class*="room-item" i],[class*="roomItem" i],[class*="room-card" i],[class*="roomCard" i],[data-testid*="room-card"]',
-          ),
-        ),
-      );
-      for (const row of rows) {
+      const rateSelector =
+        '[data-testid="rate-plan"],[data-testid="room-rate"],[data-e2e="room-rate"],[class*="rate-plan-item" i],[class*="ratePlanItem" i],[class*="roomRateItem" i],[class*="room-rate-item" i],[class*="sku-item" i]';
+      const nameSelector =
+        '[class*="room-name" i],[class*="roomName" i],[data-testid="room-name"],[class*="room-title" i]';
+      const rates = [];
+      const parents = new Set();
+      const rowSet = new Set(rows);
+      for (const row of rows)
+        for (let p = row.parentElement; p; p = p.parentElement)
+          if (rowSet.has(p)) parents.add(p);
+      for (const room of rows) {
         if (
-          nested.has(row) ||
-          row.closest('aside,[class*="recommend" i],[class*="nearby" i]')
+          parents.has(room) ||
+          room.closest('aside,[class*="recommend" i],[class*="nearby" i]')
         )
           continue;
+        const groups = [...room.querySelectorAll(rateSelector)].filter(
+          (el) => visible(el) && !el.querySelector(rateSelector),
+        );
+        if (!groups.length) {
+          rates.push({ row: room });
+          continue;
+        }
+        const titles = [
+          ...new Set(
+            [...room.querySelectorAll(nameSelector)]
+              .filter((x) => visible(x) && !x.closest(rateSelector))
+              .map((x) => x.innerText.trim()),
+          ),
+        ];
+        if (
+          titles.length !== 1 ||
+          titles[0].length > 55 ||
+          /[￥¥\n]|推荐|套餐券|小时房|钟点/.test(titles[0])
+        )
+          continue;
+        for (const row of groups) rates.push({ row, parent: titles[0] });
+      }
+      for (const { row, parent } of rates) {
         const value = row.innerText;
         if (
           !value ||
           value.length > 700 ||
           !/预订|在线订|立即订|抢订|预定/.test(value) ||
-          /售罄|订满|满房|无房|停售|押金|加床费|已抢光|手机号|订单|身份证|1[3-9]\d{9}/.test(
+          /售罄|订满|满房|无房|停售|钟点|小时房|分时房|代金券|押金|加床费|已抢光|手机号|订单|身份证|1[3-9]\d{9}/.test(
             value,
           )
         )
           continue;
-        const name = value
+        const localName = value
           .split(/\n/)
           .map((x) => x.trim())
           .find(
@@ -388,13 +425,16 @@ export async function readDocument(kind) {
               ) &&
               !/[¥￥]|订满|查看/.test(x),
           );
-        if (!name) continue;
+        if (parent && localName && parent !== localName) continue;
+        const name = parent || localName;
+        if (!name || row.querySelector("button:disabled,[aria-disabled=true]"))
+          continue;
         const amounts = new Set();
         for (const node of row.querySelectorAll(
           '[class*="price" i], [data-testid*="price"], [data-e2e*="price"], [data-test*="price" i]',
         )) {
           if (
-            !node.getClientRects().length ||
+            !visible(node) ||
             node.closest(
               'del,s,strike,[class*="origin" i],[class*="discount" i],[class*="old-price" i]',
             ) ||
@@ -406,7 +446,22 @@ export async function readDocument(kind) {
             .match(/^([¥￥]\d[\d,]*(?:\.\d{1,2})?)(?:起|\/晚)?$/);
           if (match) amounts.add(match[1]);
         }
-        if (amounts.size !== 1) continue;
+        // The active offer must account for every visible amount other than struck rates.
+        const struck = [
+          ...row.querySelectorAll(
+            's,del,strike,[class*="old-price" i],[class*="origin" i]',
+          ),
+        ].filter(
+          (x) =>
+            visible(x) &&
+            !x.querySelector("s,del,strike") &&
+            /[¥￥]/.test(x.innerText),
+        );
+        if (
+          amounts.size !== 1 ||
+          (value.match(/[¥￥]\s*\d/g) || []).length > 1 + struck.length
+        )
+          continue;
         const detail = value
           .split("\n")
           .map((x) => x.trim())
@@ -414,7 +469,9 @@ export async function readDocument(kind) {
             (x) =>
               x.length < 35 &&
               !/[￥¥]/.test(x) &&
-              /早餐|含早|取消|确认|到店付|在线付|不可退|限时|会员|券后/.test(x),
+              /早餐|含早|双早|单早|无早|取消|确认|到店付|酒店现付|前台付|在线付|不可退|退订|限时|会员|新客|首单|券后|领券|补差/.test(
+                x,
+              ),
           )
           .join(" · ")
           .slice(0, 150);
@@ -512,15 +569,16 @@ export async function readDocument(kind) {
       const deals = [];
       const seen = new Set();
       for (const el of document.querySelectorAll(
-        '[class*="product" i],[class*="goods" i],[class*="coupon" i],[data-e2e*="product"]',
+        '[class*="product" i],[class*="goods" i],[class*="coupon" i],[data-e2e*="product"],[data-e2e*="goods"],[data-testid*="product-card" i],[data-testid*="goods-card" i],[data-e2e="live-shopping-item"]',
       )) {
         if (
-          !el.getClientRects().length ||
+          !visible(el) ||
           el.closest(
             '[class*="comment" i],[class*="gift" i],[class*="chatroom" i],[class*="barrage" i]',
           )
         )
           continue;
+        if (el.querySelector("button[disabled],[aria-disabled=true]")) continue;
         const value = el.innerText?.trim().replace(/\s+/g, " ");
         if (
           !value ||
@@ -593,13 +651,11 @@ export async function readDocument(kind) {
     }
     return { title, body };
   }
-  const video = [...document.querySelectorAll("video")]
-    .filter(
-      (x) =>
-        x.getBoundingClientRect().width > 100 &&
-        !x.closest('[class*="recommend" i],[class*="comment" i]'),
-    )
-    .sort((a, b) => b.clientWidth - a.clientWidth)[0];
+  const video = player
+    ? player.video
+    : [...document.querySelectorAll("video")].find(
+        (v) => articleNode(v) && v.clientWidth > 100,
+      );
   const meta = document.querySelector(
     'meta[name="description" i],meta[property="og:description"]',
   )?.content;
@@ -620,24 +676,75 @@ export async function readDocument(kind) {
   ];
   const chapters = new Set(),
     captions = new Set();
-  if (video)
-    for (const track of video.textTracks) {
-      if (
-        !track.cues ||
-        !["captions", "subtitles", "chapters"].includes(track.kind)
-      )
+  // A native <track> is often disabled until its controls are opened. Ask
+  // the player for cues without changing what a user sees or fetching a URL.
+  const temporary = [];
+  if (video && !video.mediaKeys) {
+    for (const el of video.querySelectorAll(
+      "track[kind=subtitles],track[kind=captions],track[kind=chapters]",
+    )) {
+      if (temporary.length >= 3) break;
+      if (el.track.mode !== "disabled" || el.readyState === 3 || !el.src)
         continue;
-      const target = track.kind === "chapters" ? chapters : captions;
-      for (const cue of track.cues) {
-        if (target.size >= 800) break;
-        if (cue.text)
-          target.add(
-            Math.floor(cue.startTime) +
-              "s " +
-              cue.text.trim().replace(/\s+/g, " "),
-          );
-      }
+      temporary.push(el);
+      el.track.mode = "hidden";
     }
+  }
+  try {
+    if (temporary.length) {
+      const end = Date.now() + 2800;
+      while (
+        temporary.some((el) => el.readyState < 2 && !el.track.cues?.length) &&
+        Date.now() < end
+      )
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (video && !video.mediaKeys)
+      for (const track of video.textTracks) {
+        if (
+          !track.cues ||
+          !["captions", "subtitles", "chapters"].includes(track.kind)
+        )
+          continue;
+        const target = track.kind === "chapters" ? chapters : captions;
+        for (const cue of track.cues) {
+          if (target.size >= 800) break;
+          if (cue.text)
+            target.add(
+              Math.floor(cue.startTime) +
+                "s " +
+                cue.text.trim().replace(/\s+/g, " "),
+            );
+        }
+      }
+  } finally {
+    for (const el of temporary)
+      if (el.track.mode === "hidden") el.track.mode = "disabled";
+  }
+  const pois = new Set();
+  for (const el of document.querySelectorAll(
+    '[data-e2e="video-poi"],[data-e2e="poi-name"],[data-testid="note-poi"],#noteContainer .poi-name,.video-info-container .poi-name,.note-content .location-name,.video-desc-container a[href*="/poi/"]',
+  )) {
+    if (
+      !articleNode(el) ||
+      el.closest('aside,footer,[class*="shop-window" i],[class*="nearby" i]')
+    )
+      continue;
+    const name = el.innerText
+      ?.trim()
+      .replace(/^(?:位置|地点|打卡地)[：:]\s*/, "");
+    if (
+      !name ||
+      name.length < 2 ||
+      name.length > 24 ||
+      /[\r\n¥￥]|https?:|定位|推荐|团购|广告|领取|电话|手机号|1[3-9]\d{9}/.test(
+        name,
+      )
+    )
+      continue;
+    pois.add("📍" + name + "：作品标注地点");
+    if (pois.size >= 12) break;
+  }
   // Some sites split the clock and caption into sibling blocks. Preserve only
   // visible clocks, never guess units from undocumented data-start attributes.
   const chapter =
@@ -783,6 +890,12 @@ export async function readDocument(kind) {
       } catch {}
     }
   }
+  if (
+    video &&
+    player &&
+    (!video.isConnected || video.currentSrc !== player.src)
+  )
+    return { reason: "页面正在跳转，请在作品加载后重新读取" };
   return {
     title,
     duration: Number.isFinite(video?.duration) ? Math.floor(video.duration) : 0,
@@ -795,6 +908,7 @@ export async function readDocument(kind) {
       )
       .join("\n")
       .slice(0, 9000),
+    places: [...pois].join("\n"),
     chapters: [...chapters].join("\n").slice(0, 6000),
     captions: [...captions].join("\n").slice(0, 22000),
     frames,
@@ -818,6 +932,7 @@ export function guideFrom(data) {
           ],
         ]
       : []),
+    ["作品地点", data.places],
     ["正文与简介", data.description],
     ["章节", data.chapters],
     ["字幕", data.captions],
@@ -964,15 +1079,48 @@ export function offersFrom(body, kind, cards) {
   }
   return results.slice(0, 24);
 }
-export async function readClip({ start, seconds }) {
-  const video = [...document.querySelectorAll("video")]
-    .filter(
-      (v) =>
-        v.getBoundingClientRect().width > 100 &&
-        !v.closest('[class*="recommend" i],[class*="comment" i]'),
+// The handle stays inside this page. A feed can mount several offscreen
+// videos at once. Bind audio and image sampling to the same visible player.
+export function activePlayer() {
+  const ranked = [];
+  for (const video of document.querySelectorAll("video")) {
+    if (
+      video.closest(
+        '[aria-hidden=true],[hidden],aside,[class*="recommend" i],[class*="comment" i],[class*="related-video" i]',
+      ) ||
+      video.mediaKeys ||
+      getComputedStyle(video).visibility !== "visible" ||
+      (video.checkVisibility &&
+        !video.checkVisibility({ opacityProperty: true }))
     )
-    .sort((a, b) => b.clientWidth - a.clientWidth)[0];
+      continue;
+    const r = video.getBoundingClientRect();
+    const width = Math.min(r.right, innerWidth) - Math.max(r.left, 0),
+      height = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+    if (width < 100 || height < 70) continue;
+    ranked.push({
+      video,
+      area: width * height,
+      playing: !video.paused && !video.ended,
+    });
+  }
+  ranked.sort(
+    (a, b) => Number(b.playing) - Number(a.playing) || b.area - a.area,
+  );
   if (
+    !ranked.length ||
+    (ranked[1]?.playing === ranked[0].playing &&
+      ranked[1].area > ranked[0].area * 0.85)
+  )
+    return { video: null };
+  const { video } = ranked[0];
+  return { video, src: video.currentSrc };
+}
+export async function readClip({ start, seconds, player }) {
+  const video = player?.video;
+  if (
+    !video?.isConnected ||
+    video.currentSrc !== player.src ||
     !video?.captureStream ||
     video.mediaKeys ||
     !Number.isFinite(video.duration) ||
@@ -1029,7 +1177,13 @@ export async function readClip({ start, seconds }) {
       setTimeout(resolve, seconds * 1000);
     });
     if (recorder.state !== "inactive") recorder.stop();
-    if (!(await done) || video.currentTime - from < 1) return null;
+    if (
+      !(await done) ||
+      video.currentTime - from < 1 ||
+      !video.isConnected ||
+      video.currentSrc !== player.src
+    )
+      return null;
     const blob = new Blob(chunks, { type: "audio/webm" });
     if (blob.size < 1200 || blob.size > 1800000) return null;
     const data = await new Promise((resolve) => {

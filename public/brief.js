@@ -290,14 +290,17 @@ export function sharedDay(root, share, request, esc) {
   let delay = 0,
     selected = 1,
     latest = null,
+    stale = false,
+    lastSync = 0,
     loading = false,
     expires;
   const render = () => {
     if (!latest || Date.now() >= latest.expires) {
+      latest = null;
       root.textContent = "分享已过期，请联系队长。";
       return;
     }
-    const r = latest,
+    const r = stale ? { ...latest, reports: false, rain: "" } : latest,
       next = r.items.find((x) => !x.done);
     const answers = shareAnswers(r, Date.now(), delay);
     const oldInput = root.querySelector("[name=question]");
@@ -314,6 +317,7 @@ export function sharedDay(root, share, request, esc) {
     root.innerHTML = `<section class="dayShare">
  <small>出逃计划　/　同行只读 · ${esc(r.date)}</small>
  <h1>${esc(r.title)}</h1>
+ ${stale ? '<p role="status" class="briefRetry">连接中断，下方是 ' + new Date(lastSync).toLocaleTimeString() + ' 的行程。进度可能有变，现场报告暂不显示。 <button type="button" data-reload>重新连接</button></p>' : ""}
  <p>已走 ${count} / ${r.items.length} 站　·　路上 ${r.rideMinutes} 分钟${r.rideIncomplete ? "（部分待查）" : ""}</p>
  <form id="groupQuestion"><label>问当天安排<input name="question" maxlength="60" placeholder="比如，晚 15 分钟出发来得及吗" value="${esc(previous)}" required></label><button type="submit">查一下</button></form><small id="questionHint" role="status">只在本机匹配问题，按小队已保存的路线估算。</small>
  <div class="quickQuestions">${answers.map(([label], i) => `<button type="button" data-question="${i}" aria-pressed="${i === selected}">${label}</button>`).join("")}</div>
@@ -324,6 +328,8 @@ export function sharedDay(root, share, request, esc) {
  ${r.items.map((x) => `<div class="shareStop ${x === next ? "next" : ""}"><time>${esc(x.time)}</time><div><b>${esc(x.title)}${x.done ? " · 已完成" : x === next ? " · 下一站" : ""}</b>${activeReport(r, x, Date.now()) ? `<p>队友报告 · ${esc(reportText(x.report))}</p>` : ""}${x.ride ? `<p>去下一站 · ${esc(x.ride)}</p>` : ""}</div></div>`).join("")}
  <p><small>每 30 秒自动更新 · 有效至 ${new Date(r.expires).toLocaleString()}</small></p>
  </section>`;
+    const retry = root.querySelector("[data-reload]");
+    if (retry) retry.onclick = () => void update();
     const form = root.querySelector("#groupQuestion");
     if (focused) form.elements.question.focus({ preventScroll: true });
     form.onsubmit = (e) => {
@@ -382,16 +388,34 @@ export function sharedDay(root, share, request, esc) {
     loading = true;
     try {
       const r = await request("brief", { share });
+      lastSync = Date.now();
       if (
+        stale ||
         JSON.stringify(latest) !== JSON.stringify(r) ||
         (selected === 5 && !root.contains(document.activeElement))
       ) {
+        stale = false;
         latest = r;
         render();
         clearTimeout(expires);
         expires = setTimeout(render, Math.max(0, r.expires - Date.now() + 100));
       }
     } catch (e) {
+      if (
+        e instanceof TypeError ||
+        e.name === "TimeoutError" ||
+        e.name === "AbortError"
+      ) {
+        if (latest) {
+          stale = true;
+          render();
+        } else {
+          root.innerHTML =
+            '<p role="status">连接中断，暂时无法读取路书。 <button type="button" data-reload>重新连接</button></p>';
+          root.querySelector("[data-reload]").onclick = () => void update();
+        }
+        return;
+      }
       latest = null;
       clearTimeout(expires);
       root.textContent = e.message;
@@ -400,6 +424,7 @@ export function sharedDay(root, share, request, esc) {
     }
   };
   root.className = "sectionPage";
+  window.addEventListener("online", update);
   void update();
   setInterval(() => {
     if (!document.hidden) void update();

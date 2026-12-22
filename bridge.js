@@ -19,6 +19,7 @@ import { onDay, reportText } from "./public/field.js";
 import { plan, names, clock, dayList } from "./public/legs.js";
 import { randomBytes, createHash } from "node:crypto";
 import {
+  stopParty,
   meetFor,
   tripClock,
   rolls,
@@ -143,10 +144,24 @@ export function makeBridge(db, read, save, monitor, guides) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS chat_receipts (event TEXT PRIMARY KEY,expire INTEGER NOT NULL);CREATE INDEX IF NOT EXISTS chat_expiry ON chat_receipts(expire)",
   );
+  // A chat may return only the current single-day link explicitly shared by
+  // its captain. No new publication or extension of the expiry from chat.
+  const hasBriefs = !!db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='briefs'")
+    .get();
+  if (
+    hasBriefs &&
+    !db
+      .prepare("PRAGMA table_info(briefs)")
+      .all()
+      .some((x) => x.name === "rooms")
+  )
+    db.exec("ALTER TABLE briefs ADD COLUMN rooms TEXT NOT NULL DEFAULT '[]'");
   const api = {
     enabled,
     personal: personal.manage,
     slips: enabled && !!origin,
+    publicOrigin: enabled ? origin : "",
     revoke,
     slip(token, action) {
       const pass = tickets.get(token);
@@ -199,6 +214,10 @@ export function makeBridge(db, read, save, monitor, guides) {
         db.prepare("DELETE FROM links WHERE code=? AND id=?").run(t.code, id)
           .changes
       ) {
+        if (hasBriefs)
+          db.prepare(
+            "DELETE FROM briefs WHERE code=? AND EXISTS(SELECT 1 FROM json_each(briefs.rooms) WHERE value=?)",
+          ).run(t.code, id);
         revoke(id);
         personal.forget(id);
         monitor?.unlink(id);
@@ -228,6 +247,13 @@ export function makeBridge(db, read, save, monitor, guides) {
         return `请队长在「聊天连接」输入会话码 ${pin}，10 分钟内有效。`;
       }
       if (link.kind !== kind) throw Error("会话不匹配");
+      if (/^(?:会话|会话编号|连接编号)[？?]?$/.test(q))
+        return (
+          kind +
+          " · 会话编号 " +
+          link.id.slice(-8).toUpperCase() +
+          "。队长可在分享当天时核对编号。"
+        );
       const answer = monitor?.incoming(link, q, p.canSubscribe === true);
       if (answer) return answer;
       if (q === "晒单") {
@@ -401,6 +427,59 @@ export function makeBridge(db, read, save, monitor, guides) {
             .slice(0, 1400) ||
           "还没有已记录的酒店或机票总价。公开参考价与优惠券不计入。"
         );
+      }
+      if (
+        /^(?:(?:今天|明天|第\d+天)?(?:路书|行程链接|只读行程))(?:\s+\d+)?[?？]?$/.test(
+          q,
+        )
+      ) {
+        if (!origin || !hasBriefs)
+          return "请让队长配置旅行网页地址，并在「分享当天」中勾选这个会话。";
+        const local = tripClock(t),
+          d = q.startsWith("明天")
+            ? local.index + 1
+            : q.startsWith("今天")
+              ? local.index
+              : q.match(/\d+/)
+                ? +q.match(/\d+/)[0] - 1
+                : local.active
+                  ? local.index
+                  : 0;
+        if (d < 0 || d >= days(t))
+          return "不在行程日期内，请用 /trip 路书 1 指定天数。";
+        const brief = db
+          .prepare(
+            "SELECT token FROM briefs WHERE code=? AND d=? AND expires>? AND EXISTS(SELECT 1 FROM json_each(briefs.rooms) WHERE value=?)",
+          )
+          .get(t.code, d, Date.now(), link.id);
+        return brief
+          ? day(t, d) +
+              " · 同行只读路书，含集合点和当天进度。请勿转发给无关人员。\n" +
+              origin +
+              "/#day=" +
+              brief.token
+          : "本会话暂无这一天的有效路书，请队长在「分享当天」里勾选该会话再创建链接。";
+      }
+      if (
+        /^(?:到站情况|谁还没到站|下一站到齐了吗|还有人没到吗|到站进度)[?？]?$/.test(
+          q,
+        )
+      ) {
+        const r = stopParty(t);
+        return r
+          ? "第 " +
+              r.number +
+              " 站 · " +
+              r.stop.title +
+              "\n已到站 " +
+              r.arrived +
+              " 人，在路上 " +
+              Object.values(r.people).filter((v) => v.state === "在路上")
+                .length +
+              " 人，" +
+              r.waiting +
+              " 人希望等一下。仅统计近两小时主动报到的队友。\n认领私聊后发 /trip 到站 或 /trip 等我。"
+          : "今天没有待报到的地点。";
       }
       const timing = timingReply(t, q);
       if (timing) return timing;
@@ -858,7 +937,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
   const receive = api.message;

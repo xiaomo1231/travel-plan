@@ -114,6 +114,13 @@ export function readDianping(type) {
   for (const row of visible(
     ".room-item,.room-card,.room-type,[class*=roomItem],[class*=roomCard],[class*=room-item]",
   )) {
+    if (
+      row.closest(
+        'aside,[class*="recommend" i],[class*="similar" i],[class*="nearby" i]',
+      ) ||
+      row.querySelector("button:disabled,[aria-disabled=true]")
+    )
+      continue;
     const copy = row.innerText.trim();
     if (
       copy.length > 650 ||
@@ -129,9 +136,13 @@ export function readDianping(type) {
         );
     if (!name || name.length > 55 || !/预订|预定|订房|每晚|\/晚/.test(copy))
       continue;
-    const amounts = visible('[class*="price" i]', row)
+    const amounts = visible(
+      '[class*="price" i],[data-testid*="price" i],[data-e2e*="price" i]',
+      row,
+    )
       .filter(
         (el) =>
+          !getComputedStyle(el).textDecorationLine.includes("line-through") &&
           !el.closest(
             'del,s,strike,[class*="original" i],[class*="old-price" i]',
           ),
@@ -144,7 +155,9 @@ export function readDianping(type) {
       .filter(
         (v) =>
           v.length < 50 &&
-          /早餐|含早|取消|可退|不可退|每晚|入住|离店/.test(v) &&
+          /早餐|含早|双早|单早|无早|取消|退订|可退|不可退|每晚|入住|离店|到店付|前台付|酒店现付|会员|券后|新客|首单|领券|补差/.test(
+            v,
+          ) &&
           !/[¥￥]/.test(v),
       )
       .join(" · ");

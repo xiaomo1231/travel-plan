@@ -3,6 +3,8 @@ import { pendingIdeas, lockedStop } from "./public/outing.js";
 import { dayList } from "./public/legs.js";
 import { tripAction, makeIdea, routeStamp } from "./trip-actions.js";
 import {
+  stopParty,
+  updateParty,
   meetFor,
   tripClock,
   rolls,
@@ -312,7 +314,7 @@ export function memberChats(db, save) {
       return "当前私聊没有待确认的操作了。";
     }
     const ack = q.match(
-      /^确认(投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
+      /^确认(到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
     );
     if (q.startsWith("确认")) {
       const v = pending.get(link.id);
@@ -327,6 +329,17 @@ export function memberChats(db, save) {
       )
         return "确认码不匹配、已使用或已过期，请重新发起。";
       pending.delete(link.id);
+      if (v.type === "到站") {
+        try {
+          updateParty(t, person, v.details);
+        } catch (err) {
+          return err.message;
+        }
+        save(t);
+        return v.details.state === "撤回"
+          ? "已撤回本人的到站状态。"
+          : "已向小队报告「" + v.details.state + "」，没有替大家打卡。";
+      }
       if (v.details.key) return commitField(t, person, v);
       if (v.type === "垫付") {
         if (v.details.currency !== t.currency)
@@ -359,6 +372,33 @@ export function memberChats(db, save) {
         : "已选择方案 " +
             (v.details.pick + 1) +
             "，可以发 /trip 我的投票 核对。";
+    }
+    if (/^(到站|在路上|等我|撤回到站)(?:\s|$)/.test(q)) {
+      const r = stopParty(t);
+      if (!r) return "旅行当天有未完成的安排时才可报到。";
+      const cmd = q.match(/^(到站|在路上|等我|撤回到站)(?:\s*(\d+))?$/);
+      if (!cmd || (cmd[2] && +cmd[2] !== r.number))
+        return "请核对今日站点。当前第 " + r.number + " 站是" + r.stop.title;
+      const state =
+        cmd[1] === "到站" ? "已到站" : cmd[1] === "撤回到站" ? "撤回" : cmd[1];
+      return confirmable(
+        link,
+        person,
+        "到站",
+        { stopKey: r.key, state, previous: r.people[person]?.at || 0 },
+        "第 " +
+          r.number +
+          " 站 " +
+          r.stop.time +
+          " " +
+          r.stop.title +
+          " · " +
+          state +
+          "。到站状态对小队实名可见，最多保留两小时，不分享定位。" +
+          (r.meeting
+            ? "首站和集合点相同，会同步更新集合记录，撤回也会清除本日集合报到。"
+            : ""),
+      );
     }
     if (/^(报告现场|建议换站|匿名换站|赞同换站|撤回赞同)/.test(q))
       return fieldRequest(t, link, person, q);
@@ -443,7 +483,7 @@ export function memberChats(db, save) {
   }
   function incoming(t, link, q) {
     const decision =
-      /^(?:我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
+      /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
         q,
       );
 

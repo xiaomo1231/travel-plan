@@ -26,6 +26,8 @@ export function compareQuotes(t, now = Date.now()) {
       w.date + (w.hotel ? " 至 " + w.end : ""),
       w.adults + " 成人",
       currency,
+      ...(w.match ? [w.match] : []),
+      ...(w.terms || []),
     ].join(" · ");
     const key = JSON.stringify([
       w.hotel,
@@ -34,6 +36,8 @@ export function compareQuotes(t, now = Date.now()) {
       w.hotel ? w.end : null,
       w.adults,
       currency,
+      (w.match || "").replace(/\s/g, "").toUpperCase(),
+      w.terms || [],
     ]);
     if (!groups.has(key))
       groups.set(key, { label, hotel: w.hotel, currency, quotes: [] });
@@ -58,7 +62,7 @@ export function quotePanel(t, esc, stamp) {
   return (
     '<details class="dispatchHelp"><summary>近期可对照的总价 · ' +
     groups.length +
-    " 组</summary><small>按查询名称或航线、日期、人数和币种归组。请另核对具体房型、行李额、退改和税费。已过期、优惠券和待核实报价不参与。</small>" +
+    " 组</summary><small>按名称或航线、日期、人数、币种、指定房型或航班及所选房价条件归组。请另核对具体房型、行李额、退改和税费。已过期、优惠券和待核实报价不参与。</small>" +
     groups
       .map(
         (g) =>

@@ -1,3 +1,4 @@
+import { stopParty } from "./field.js";
 import { liveTracks } from "./pulse.js";
 import { recallChoices } from "./companion.js";
 import { arrivalFields, setupArrival } from "./arrival-ui.js";
@@ -71,8 +72,15 @@ function toast(s) {
 async function request(action, data = {}, image = false) {
   let r = await fetch("/api", {
     method: "POST",
-    ...(["get", "done", "pack", "bill", "syncProgress"].includes(action) &&
-    typeof AbortSignal.timeout === "function"
+    ...([
+      "get",
+      "dayAccess",
+      "brief",
+      "done",
+      "pack",
+      "bill",
+      "syncProgress",
+    ].includes(action) && typeof AbortSignal.timeout === "function"
       ? {
           signal: AbortSignal.timeout(
             action === "get" && session?.me && ls["trip" + session.code]
@@ -91,7 +99,7 @@ async function request(action, data = {}, image = false) {
       action,
     }),
   });
-  if (action === "get" && [502, 503, 504].includes(r.status))
+  if (["get", "brief"].includes(action) && [502, 503, 504].includes(r.status))
     throw new TypeError("暂时连不上部署机");
   if (image && r.ok) return r.blob();
   let x = await r.json();
@@ -1103,16 +1111,38 @@ async function act(a, id) {
           ) +
           "<small>可先删去不方便分享的内容。行程图只包含上方文字和生成时间。</small>" +
           cap(
-            choice(
-              "shareReports",
-              "群分享页显示一小时内的现场状态和排队分钟，隐藏姓名与备注",
-            ) +
+            (!offline
+              ? '<p data-access role="status">正在核对当前链接…</p>'
+              : "") +
+              (t.chatBooks && t.links?.length
+                ? `<details class="bookAccess"><summary>允许在指定聊天里索取路书</summary><small>会话中的人可用 /trip 路书 索取本次创建的链接。不会主动发送消息。可先在对应聊天里发 /trip 会话编号 核对。</small>${join(t.links, (v) => '<label class="choice"><input type="checkbox" name="bookChat" value="' + esc(v.id) + '">' + esc(v.label) + " · " + esc(v.kind) + " " + esc(v.id.slice(-8).toUpperCase()) + "</label>")}</details>`
+                : "") +
+              choice(
+                "shareReports",
+                "群分享页显示一小时内的现场状态和排队分钟，隐藏姓名与备注",
+              ) +
               row(
                 btn("makeBrief", "创建群分享链接", "link") +
                   btn("revokeBrief", "撤销本日链接", "unlink"),
               ),
           ),
       );
+      const summary = dialog.querySelector("[data-access]");
+      if (summary)
+        void request("dayAccess", { d })
+          .then((s) => {
+            summary.textContent = s.active
+              ? "当前链接有效至 " +
+                new Date(s.expires).toLocaleString() +
+                (s.reports ? "，含现场报告" : "，不含现场报告") +
+                (s.rooms.length
+                  ? "。可索取的会话有 " + s.rooms.join("、")
+                  : "。未授权聊天索取。")
+              : "当天暂无有效链接。";
+          })
+          .catch(() => {
+            summary.textContent = "暂时无法核对当前链接。";
+          });
       return;
     }
     case "poster": {
@@ -1144,27 +1174,34 @@ async function act(a, id) {
     }
     case "makeBrief": {
       const reports = !!dialog.querySelector("[name=shareReports]")?.checked;
+      const chats = [...dialog.querySelectorAll("[name=bookChat]:checked")].map(
+        (el) => el.value,
+      );
       if (
         !confirm(
           "持链接者在 24 小时内可看所选日期的地点、时间、集合、交通、天气、行李建议与进度" +
             (reports ? "，包括现场状态和排队时间" : "") +
+            (chats.length ? "，允许 " + chats.length + " 个会话索取路书" : "") +
             "。旧链接将失效。继续？",
         )
       )
         return;
-      const r = await request("shareDay", { d, reports });
+      const r = await request("shareDay", { d, reports, chats });
       modal(
         "发到群里的只读行程",
         field(
           "link",
           "仅发给可信同行，24 小时有效",
-          location.origin + "/#day=" + r.token,
+          (r.origin || location.origin) + "/#day=" + r.token,
           "text",
           "readonly",
         ) +
           btn("copy", "复制链接", "copy", "primary") +
           (navigator.share
             ? btn("systemShare", "系统分享", "share-2", "soft")
+            : "") +
+          (chats.length
+            ? "<p>已授权的会话可发 /trip 路书 " + (d + 1) + " 索取此链接。</p>"
             : "") +
           "<p>对方需要能访问你的服务器。不要把 localhost 地址发给异地朋友。重新创建或撤销后，旧链接无法继续更新。</p>",
       );
@@ -1287,7 +1324,11 @@ async function act(a, id) {
       if (!showMap && $("article")) $("article").scrollTop = mapReturn;
       return;
     case "unlinkChat":
-      if (confirm("解除后，该会话将停止查询和提醒。确认解除？")) {
+      if (
+        confirm(
+          "解除后，该会话将停止查询和提醒。授权过该会话的路书链接也会对所有持有人失效。确认解除？",
+        )
+      ) {
         await mutate(a, { id });
         await act("chat");
       }
@@ -2253,6 +2294,18 @@ async function mutate(a, p) {
       const stop = t.items.find((x) => x.id === p.id);
       if (!stop) throw Error("地点已更改，请刷新");
       p.value ??= !stop.done;
+      const party = t.rendezvous && stopParty(t);
+      delete p.waitAck;
+      if (p.value && party?.stop.id === stop.id && party.waiting) {
+        if (
+          !confirm(
+            party.waiting +
+              " 位队友请大家等一等。已经和他们确认，可以为全队打卡并前往下一站了吗？",
+          )
+        )
+          return false;
+        p.waitAck = party.ack;
+      }
       if (p.wasTitle == null)
         Object.assign(p, {
           wasTitle: stop.title,
@@ -2362,6 +2415,8 @@ async function mutate(a, p) {
       decide: p.accept ? "已换站，请核对新路程" : "已保留原安排",
       sendListings: "链接已送交队长，尚未开启监控",
       startPlan: "已在后台规划，完成后会提醒你",
+      stopStatus:
+        p.state === "撤回" ? "已撤回个人状态" : "已告诉小队，行程进度不变",
       syncProgress: "进度已同步",
       sharePlan: "小队现在可以投票了",
       batchRead: "已开始读取，完成后会提醒你",

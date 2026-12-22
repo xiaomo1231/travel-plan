@@ -671,6 +671,34 @@ a {
     max-width: 60vw;
   }
 }
+.driverCard {
+  margin: 1.5rem 0;
+  padding: 1.5rem 0;
+  border-block: 1px solid currentColor;
+  overflow-wrap: anywhere;
+}
+.driverCard h3 {
+  font-size: clamp(2rem, 10vw, 3rem);
+  line-height: 1.25;
+  margin: 1rem 0;
+  text-wrap: balance;
+}
+.driverCard p {
+  margin: 0;
+  font-size: 1.15rem;
+}
+.driverCard div {
+  margin-top: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.briefRetry {
+  padding: 0.75rem 0;
+  border-block: 1px solid;
+}
+.briefRetry button {
+  text-decoration: underline;
+  min-height: 44px;
+}
 .hereSearch {
   margin: 16px 0;
   padding: 0 0 14px;
@@ -1612,4 +1640,67 @@ dialog textarea[name="text"][rows="7"] {
   .albumActions button {
     font-size: 14px;
   }
+}
+.partyStrip,
+.partyPerson {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 46px;
+  width: 100%;
+  text-align: left;
+  font-size: 14px;
+}
+.partyStrip {
+  background: none;
+  padding: 6px 0;
+  color: var(--jade);
+}
+.partyStrip svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+.partyStrip strong,
+.partyPerson small {
+  margin-left: auto;
+}
+.partyStrip.waiting,
+.partyPerson .warn {
+  color: #a5321a;
+}
+.partyChoices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+.partyChoices button {
+  padding: 10px 2px;
+  min-height: 50px;
+  font-size: 15px;
+}
+.partyPerson {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.partyPerson b {
+  overflow-wrap: anywhere;
+}
+.partyPerson small,
+.partyPerson span {
+  white-space: nowrap;
+}
+.partyPerson + small {
+  display: block;
+  margin-top: 16px;
+}
+.bookAccess {
+  margin: 15px 0;
+  color: var(--jade);
+}
+.bookAccess summary,
+.bookAccess label {
+  padding: 10px 0;
+  min-height: 44px;
 }

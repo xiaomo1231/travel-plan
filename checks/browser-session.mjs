@@ -41,7 +41,7 @@ chromium.launchPersistentContext = async (dir, options) => {
   });
   return context;
 };
-const { readDocument, guideFrom } = await import("../reader.js");
+const { readDocument, guideFrom, activePlayer } = await import("../reader.js");
 const gallery = await chromium.launch({
   channel: process.env.TRAVEL_BROWSER,
   headless: true,
@@ -127,6 +127,63 @@ try {
   assert.equal(segment.captions, "04:25 鹅岭公园");
   console.log("模拟章节通过 · 时间和标题分离、屏蔽评论推荐和隐藏字幕");
   const { offersFrom } = await import("../reader.js");
+  await media.setContent(
+    '<video style="position:absolute;top:3000px;width:800px"></video><video id="active" width=320 height=200></video><div data-e2e="video-poi">交通茶馆</div><div class="comment"><div data-e2e="poi-name">虚假推荐</div></div>',
+  );
+  await media.evaluate(() => {
+    const track = document.createElement("track");
+    track.kind = "subtitles";
+    track.src = URL.createObjectURL(
+      new Blob(["WEBVTT\n\n00:00:02.000 --> 00:00:05.000\n交通茶馆看老街\n"], {
+        type: "text/vtt",
+      }),
+    );
+    document.getElementById("active").append(track);
+  });
+  const player = await media.evaluateHandle(activePlayer);
+  assert.equal(await player.evaluate((x) => x.video.id), "active");
+  const transcript = await media.evaluate(readDocument, { player });
+  assert.match(transcript.captions, /2s 交通茶馆看老街/);
+  assert.equal(
+    await player.evaluate((x) => x.video.textTracks[0].mode),
+    "disabled",
+  );
+  assert.match(guideFrom(transcript).text, /📍交通茶馆/);
+  assert.doesNotMatch(guideFrom(transcript).text, /虚假推荐/);
+  await player.dispose();
+  const ota = await gallery.newPage();
+  await ota.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `
+    <h1>山城酒店</h1>
+    <input type="date" value="2031-05-03"><input type="date" value="2031-05-05"><p>1间房，2成人</p>
+    <div class="room-card"><div class="room-name">山景双床房</div>
+    <div data-testid="rate-plan">无早餐<div>含税总价 <b class="price">¥668</b></div><button>预订</button></div>
+    <div data-testid="rate-plan">双早<div><s>¥899</s><b class="price">¥752</b></div><button>立即预订</button></div>
+    <div data-testid="rate-plan">钟点房<b class="price">¥68</b><button>预订</button></div>
+    <div data-testid="rate-plan">含早<b class="price">¥220</b><button disabled>预订</button></div>
+    <div data-testid="rate-plan" style="visibility:hidden">含早<b class="price">¥99</b><button>预订</button></div>
+    </div>`,
+    }),
+  );
+  await ota.goto("https://hotel.meituan.com/hotel/1234");
+  const otaDoc = await ota.evaluate(readDocument, "price");
+  const offers = offersFrom("", "price", otaDoc.cards);
+  assert.deepEqual(
+    offers.map((x) => x.price),
+    [668, 752],
+  );
+  assert.equal(offers[0].label, "含税总价");
+  assert.equal(offers[1].name, "山景双床房");
+  await ota.setContent(
+    '<div data-testid="goods-card">酒店团购 到手价 ¥288 <button>抢购</button></div><div data-testid="goods-card">酒店团购 到手价 ¥10 <button disabled>抢购</button></div>',
+  );
+  assert.equal((await ota.evaluate(readDocument, "deal")).cards.length, 1);
+  await ota.close();
+  console.log(
+    "平台接入样例通过 · 活动播放器、字幕轨恢复、作品地点、多档房价与可用商品卡",
+  );
   const hotel = await gallery.newPage();
   await hotel.route("**/*", (r) =>
     r.fulfill({

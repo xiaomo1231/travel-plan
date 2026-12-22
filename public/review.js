@@ -123,8 +123,68 @@ function runway(t, d, route) {
 }
 // Only explicit labels from a saved place note. A bare video timestamp or
 // transport schedule is never evidence for an admission window.
+// Search results are leads, not a live schedule. Only use a same-day sentence
+// that names this place and has a clear time/closure, never a clock from a video.
+export function datedHours(
+  t,
+  stop,
+  catalog = t.reviewCatalog ?? t.round?.report?.catalog,
+) {
+  if (!catalog?.length || !["用餐", "游玩"].includes(stop.category)) return [];
+  const date = day(t, stop.d);
+  const unique = new Set(),
+    found = [];
+  for (const hit of mentions(catalog, stop.title)) {
+    if (hit.ad || hit.cues || !hit.text) continue;
+    for (const excerpt of String(hit.text).split(/[。！？\n；]/)) {
+      const s = excerpt.trim();
+      if (
+        s.length > 160 ||
+        !s.includes(stop.title) ||
+        /可能|原定|曾经|取消|并未|恢复|其他|分店|部分|除夕|春节|节假日|法定|调整前|不再|结束暂停|解除|并不|并非|例外|以往|不闭馆|预计|另行|除外|截至|截止至/.test(
+          s,
+        )
+      )
+        continue;
+      const dates = [...s.matchAll(/(20\d\d)[年./-](\d\d?)[月./-](\d\d?)日?/g)];
+      if (dates.length !== 1) continue;
+      const [whole, y, m, d] = dates[0];
+      if (y + "-" + m.padStart(2, "0") + "-" + d.padStart(2, "0") !== date)
+        continue;
+      const rest = s.replace(whole, "").trim();
+      if (/(?:\d{1,2}月\d{1,2}日)|(?:至|到|[-~—])\s*\d{1,2}[-/.]\d/.test(rest))
+        continue;
+      const match = rest.match(
+        /(?:临时闭馆|暂停开放|全天闭馆|全天闭园|暂停营业|暂停接待|闭馆一天|闭园一天)|(?:营业|开放|开馆)(?:时间|时段)?\s*[:：]?\s*(?:[01]?\d|2[0-3])[:：]\d\d\s*[-–—~～至到]\s*(?:(?:[01]?\d|2[0-3])[:：]\d\d|24:00)|(?:最晚|停止|截止)入(?:园|馆|场)\s*[:：]?\s*(?:[01]?\d|2[0-3])[:：]\d\d/,
+      );
+      if (!match || unique.has(match[0]) || /[:：][6-9]\d/.test(match[0]))
+        continue;
+      const start = rest.indexOf(stop.title),
+        end = rest.indexOf(match[0]);
+      if (
+        start < 0 ||
+        end < start ||
+        !/^(?:[\s,，：:、（()）\-·]|当天|公告|通知|当日|周[一二三四五六日天]|将|于|全馆|正常)*$/.test(
+          rest.slice(start + stop.title.length, end),
+        )
+      )
+        continue;
+      if (
+        /(?:暂停|闭馆|闭园)/.test(match[0]) &&
+        /上午|下午|晚间|部分|区域|展厅|时段|\d[:：时点]/.test(rest)
+      )
+        continue;
+      const spans = rest.match(/\d{1,2}[:：]\d\d\s*[-–—~～至到]/g) || [];
+      if (spans.length > 1) continue;
+      unique.add(match[0]);
+      found.push({ note: match[0], ref: hit.id });
+    }
+  }
+  return found.slice(0, 4);
+}
 function venueLimits(t, stop, venue) {
-  if (!venue?.entries?.length) return [];
+  const entries = [...(venue?.entries || []), ...datedHours(t, stop)];
+  if (!entries.length) return [];
   const weekday = "日一二三四五六"[new Date(day(t, stop.d)).getUTCDay()];
   const limits = [];
   const label = "(?:[01]?\\d|2[0-3])[:：][0-5]\\d";
@@ -140,7 +200,14 @@ function venueLimits(t, stop, venue) {
       ")\\s*停止入(?:馆|园|场)",
   );
   const tod = (s) => mins(s.replace("：", ":"));
-  for (const { note } of venue.entries) {
+  for (const { note, ref } of entries) {
+    if (ref && /暂停|闭馆|闭园/.test(note)) {
+      limits.push({
+        text: "同日有" + note + "线索（资料 " + ref + "）",
+        allowed: [],
+      });
+      continue;
+    }
     for (const p of String(note || "").split(/[。\n；;·]/)) {
       if (/取消闭馆|不闭馆|不休息|暂停执行/.test(p)) continue;
       if (
@@ -157,7 +224,10 @@ function venueLimits(t, stop, venue) {
       const m = p.match(cutoff);
       if (m)
         limits.push({
-          text: "已到或超过入场截止时间 " + (m[1] || m[2]),
+          text:
+            (ref ? "当日资料 " + ref + " 提示，" : "") +
+            "已到或超过入场截止时间 " +
+            (m[1] || m[2]),
           allowed: [[0, tod(m[1] || m[2]) - 1]],
         });
       const hours = p.match(
@@ -179,6 +249,7 @@ function venueLimits(t, stop, venue) {
       );
       limits.push({
         text:
+          (ref ? "当日资料 " + ref + " 提示，" : "") +
           "计划停留超出营业时段 " +
           slots
             .map(([a, b]) => clock(a) + "–" + (b === 1440 ? "24:00" : clock(b)))
@@ -225,7 +296,6 @@ export function visitChecks(
     !bookings.some((r) => !r.stopTitle);
   for (const [i, s] of v.items.entries()) {
     const venue = venues.get(norm(s.title));
-    if (!venue) continue;
     const limits = venueLimits(t, s, venue);
     const messages = venueWarnings(t, s, venue, limits);
     warnings.push(...messages);

@@ -156,6 +156,13 @@ export function pageWatch(t, p) {
   if (!w.match) throw Error("请输入房型、航班或商品特征词");
   w.currency = currency;
   w.page = kind;
+  if (w.hotel) {
+    w.terms = [
+      p.breakfast ? "含早" : "",
+      p.freeCancel ? "免费取消" : "",
+      p.payAtHotel ? "到店付" : "",
+    ].filter(Boolean);
+  }
   w.platform = target.source;
   const u = new URL(target.safe);
   if (target.source === "携程") checkCtrip(w, u);
@@ -254,6 +261,7 @@ export function queuePages(t, p) {
       w.end,
       w.adults,
       w.match.toLowerCase().replace(/\s/g, ""),
+      w.terms || [],
       w.from,
       w.to,
     ]);
@@ -353,6 +361,9 @@ export function projectedRate(w, o) {
     o.unstructured ||
     !Number.isFinite(o.price) ||
     o.price <= 0 ||
+    /会员专享|新客|首单|券后|领券|补差|仅会员|限会员|仅限学生|学生专享/.test(
+      o.snippet,
+    ) ||
     o.label === "优惠或原价"
   )
     return null;
@@ -391,6 +402,36 @@ export function leadFor(w) {
   if (w.lead?.stamp !== stamp)
     w.lead = { price: total.amount, label: total.label, stamp, at: w.checked };
 }
+// Match only the terms on this exact rate. A hotel amenity, nearby rate or
+// room name mentioning breakfast is not a promise attached to this offer.
+function matchesRate(w, o) {
+  if (!w.hotel || !w.terms?.length) return true;
+  if (!o.hotel || !o.name) return false;
+  const s = (o.detail || "").replace(/\s/g, "");
+  return w.terms.every((key) => {
+    if (key === "含早")
+      return (
+        !/无早|不含|未含|另付|另购|自费|加购|不提供|0份早|可选|需加|无餐|早餐另/.test(
+          s,
+        ) &&
+        /(?:含(?:双|单|两份?|[1-9一二]份?)?早|[1-9一二两]份早餐|双早|单早)/.test(
+          s,
+        )
+      );
+    if (key === "免费取消")
+      return (
+        !/不可|不支持|无法|非免费|不能|不含|付费取消|取消收费|已过|有偿/.test(
+          s,
+        ) && /(免费取消|免费退订)/.test(s)
+      );
+    if (key === "到店付")
+      return (
+        !/不支持|不可|无法|不能|不含|仅限预付|不允许/.test(s) &&
+        /(到店付|酒店现付|前台付)/.test(s)
+      );
+    return false;
+  });
+}
 export function filterPage(w, data) {
   if (data.reason) throw Error(data.reason);
   const compact = (x) =>
@@ -398,6 +439,7 @@ export function filterPage(w, data) {
       .toLowerCase()
       .replace(/\s+/g, "");
   const found = [];
+  let rejectedTerms = false;
   if (data.productLink && ["美团", "大众点评"].includes(w.platform)) {
     const u = new URL(data.productLink);
     const dates = {
@@ -521,6 +563,10 @@ export function filterPage(w, data) {
       )
         continue;
     }
+    if (!matchesRate(w, o)) {
+      rejectedTerms = true;
+      continue;
+    }
     const missing = [];
     if (w.hotel && !name.includes(compact(w.query))) missing.push("酒店全名");
     if (!w.hotel) {
@@ -541,6 +587,12 @@ export function filterPage(w, data) {
     )
       missing.push("人数");
     if (w.hotel && !rooms) missing.push("房间数");
+    if (
+      /会员专享|新客|首单|券后|领券|补差|仅会员|限会员|仅限学生|学生专享/.test(
+        o.snippet,
+      )
+    )
+      missing.push("优惠资格");
     if (o.unstructured || o.label !== "含税总价" || o.reference)
       missing.push("含税总价");
     found.push({
@@ -552,6 +604,10 @@ export function filterPage(w, data) {
         : "条件相符，仍需确认可订",
     });
   }
+  if (!found.length && rejectedTerms)
+    throw Error(
+      "页面未明确满足" + w.terms.join("、") + "，请展开对应房价条款后复查",
+    );
   if (!found.length)
     throw Error("未见币种、日期、人数与关键词相符的报价，保留上次记录");
   return found

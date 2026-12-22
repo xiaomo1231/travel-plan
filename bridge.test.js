@@ -17,6 +17,7 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
       PORT: port,
       HOST: "127.0.0.1",
       HOST_KEY: "",
+      TRIP_PUBLIC_URL: "https://trip.example.org",
       DATA_DIR: mkdtempSync(join(tmpdir(), "trip-")),
     },
   });
@@ -215,6 +216,45 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     const claim = await call("chatConnect", { ...demo, pin });
     assert.ok(!claim.error, claim.error);
   }
+  const books = await call("get", demo);
+  const roomId = books.links.find((x) => x.kind === "微信私聊").id;
+  const scope = { ...demo, d: 0, rev: books.rev, chats: [roomId] };
+  assert.ok((await call("shareDay", { ...scope, chats: ["fake"] })).error);
+  const book = await call("shareDay", scope);
+  assert.ok(book.token, book.error);
+  const tag = roomId.slice(-8).toUpperCase();
+  assert.ok((await chat("会话编号", weixin)).includes(tag));
+  const permissions = await call("dayAccess", { ...demo, d: 0 });
+  assert.ok(permissions.rooms[0].includes(tag));
+  assert.ok(!JSON.stringify(permissions).includes(book.token));
+  assert.ok(
+    (await chat("路书 1", weixin)).includes(
+      "https://trip.example.org/#day=" + book.token,
+    ),
+  );
+  for (const other of [qq, qqPerson])
+    assert.doesNotMatch(await chat("路书 1", other), /#day=/);
+  assert.ok((await call("brief", { share: book.token })).items.length);
+  await call("unshare", scope);
+  assert.doesNotMatch(await chat("路书 1", weixin), /#day=/);
+  assert.ok((await call("brief", { share: book.token })).error);
+  const waiting = await chat("等我", weixin);
+  assert.match(waiting, /确认到站/);
+  const confirmWait = waiting.match(/\/trip (确认到站 \w+)/)[1];
+  assert.match(await chat(confirmWait, qqPerson), /过期/);
+  assert.match(await chat(confirmWait, weixin), /没有替大家打卡/);
+  assert.match(await chat("到站情况"), /1 人希望等一下/);
+  const group = await call("get", demo);
+  assert.match(
+    (await call("done", { ...demo, rev: group.rev, id: group.items[0].id }))
+      .error,
+    /等一等/,
+  );
+  const undoStatus = (await chat("撤回到站", weixin)).match(
+    /\/trip (确认到站 \w+)/,
+  )[1];
+  assert.match(await chat(undoStatus, weixin), /已撤回/);
+  assert.match(await chat("到站情况"), /0 人希望等一下/);
   assert.match(await chat("今日站点"), /2 · 13:00 解放碑步行街/);
   const report = (await chat("报告现场 2 排队 35", weixin)).match(
     /\/trip (确认现场 \w+)/,

@@ -14,7 +14,13 @@ import { randomUUID } from "node:crypto";
 import ipaddr from "ipaddr.js";
 import { chromium } from "playwright-core";
 import { profile, platforms, platformFor } from "./profiles.js";
-import { readDocument, readClip, offersFrom, guideFrom } from "./reader.js";
+import {
+  activePlayer,
+  readDocument,
+  readClip,
+  offersFrom,
+  guideFrom,
+} from "./reader.js";
 
 export function isListing(link) {
   const u = new URL(link);
@@ -451,6 +457,7 @@ export async function browse(code, p, scheduled = false) {
   if (sessions.get(code)?.kind === "login") throw Error("请先确认或取消登录");
   if (active.has(code) || active.size >= 3)
     throw Error("上一页还在读取中，请稍后再试");
+  let player;
   const kind = p.kind;
   active.add(code);
   try {
@@ -713,7 +720,26 @@ export async function browse(code, p, scheduled = false) {
       const type = dianpingPage(new URL(target.url));
       if (type === "short")
         return fail("点评分享链接尚未到达详情页，请在平台打开后再读");
-      const data = await page.evaluate(readDianping, type).catch(() => null);
+      let data = await page.evaluate(readDianping, type).catch(() => null);
+      for (
+        let n = 0;
+        n < 3 &&
+        kind === "price" &&
+        !p.retry &&
+        data &&
+        !data.reason &&
+        !data.rooms?.length;
+        n++
+      ) {
+        await page.waitForTimeout(1200);
+        if (page.url() !== target.url)
+          return fail(
+            /login|passport|captcha|verify/i.test(page.url())
+              ? "平台要求登录或验证"
+              : "点评页面正在跳转，请核对门店和日期",
+          );
+        data = await page.evaluate(readDianping, type).catch(() => null);
+      }
       if (
         !data ||
         new URL(page.url()).origin + new URL(page.url()).pathname !==
@@ -781,7 +807,14 @@ export async function browse(code, p, scheduled = false) {
             : "页面发生跳转，请确认正在查看的作品再重读",
         );
     }
-    let data = await page.evaluate(readDocument, kind).catch(() => null);
+    player =
+      kind === "guide"
+        ? await page.evaluateHandle(activePlayer).catch(() => null)
+        : null;
+    if (kind === "guide" && !player) return fail("页面还在加载，请稍后再读");
+    let data = await page
+      .evaluate(readDocument, player ? { player } : kind)
+      .catch(() => null);
     if (
       !p.retry &&
       ((["美团", "携程"].includes(target.source) && kind === "price") ||
@@ -843,7 +876,7 @@ export async function browse(code, p, scheduled = false) {
             data.duration - 15,
           ]) {
             const clip = await page
-              .evaluate(readClip, { start, seconds: 15 })
+              .evaluate(readClip, { start, seconds: 15, player })
               .catch(() => null);
             if (page.url() !== target.url)
               return fail("播放期间页面已切换，请重新打开原作品");
@@ -853,6 +886,7 @@ export async function browse(code, p, scheduled = false) {
         } else
           out.clip = await page
             .evaluate(readClip, {
+              player,
               start: p.spread ? 0 : +p.start,
               seconds: p.spread ? 45 : +p.seconds,
             })
@@ -894,6 +928,7 @@ export async function browse(code, p, scheduled = false) {
       );
     return success({ ...out, offers });
   } finally {
+    await player?.dispose().catch(() => {});
     if (!visible) await closeReader(code);
     active.delete(code);
   }

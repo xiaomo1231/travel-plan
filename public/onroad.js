@@ -8,9 +8,11 @@ import { stayStrip } from "./stay-ui.js";
 import { activeStay } from "./stay.js";
 import { day, days } from "./core.js";
 import { clock, dist, names, mins, plan } from "./legs.js";
+import { routeCity } from "./nights.js";
 import { coords } from "./map.js";
 import { bagResult } from "./bags.js";
 import {
+  stopParty,
   onDay,
   reportText,
   tripClock,
@@ -158,6 +160,7 @@ export function onRoad({
     const unsent = kit
       .queue(t)
       .filter((item) => item.action === "bill" && item.p.spentOn === date);
+    const party = today && next && t.members.length > 1 ? stopParty(t) : null;
     const bill = unsent.length ? unsent.length + " 笔待同步 · 已入账" : "全队";
 
     return `<div class="roadDate">
@@ -180,6 +183,7 @@ export function onRoad({
     </div>`
         : `<div class="roadFinish"><strong>${closed ? "今天走完了" : "今天还没排地点"}</strong>${closed ? row(btn("photo", "留张照片", "camera", "soft") + btn("tab", "核对账本", "wallet", "link", 3)) : row(btn("tab", "去路线工坊", "layers", "soft", 1) + cap(btn("edit", "添加安排", "plus", "link")))}</div>`
     }
+    ${party ? `<button class="partyStrip ${party.waiting ? "waiting" : ""}" data-a="stopParty" data-id="${next.id}">${icon("users")}<span>${party.meeting ? "首站集合 · " : ""}${party.arrived} / ${t.members.length} 到站${party.waiting ? " · " + party.waiting + " 人要等" : ""}</span><strong>${get().offline ? "上次状态" : party.people[t.me]?.state || "报个到"}</strong>${icon("chevron-right")}</button>` : ""}
     ${stayStrip(t, d, btn)}
     ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚出发会影响哪几站" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}${shift && !get().offline ? btn("catchUp", "补登进度", "list-checks", "link") : ""}</div>` : ""}
     ${alert ? btn("pulse", alert.title + " · " + alert.result.detail, "radio", "fieldAlert", alert.id) : ""}
@@ -190,7 +194,7 @@ export function onRoad({
     ${delay.count ? btn("gather", delay.summary, "users", "fieldAlert", d) : ""}
     ${join(prep, ({ r, v }) => btn("booking", "明天的" + r.kind + " · 今晚 " + clock(v.leave ?? v.due).slice(-5) + (v.leave != null ? " 前出发" : " 前到场"), "moon", "fieldAlert", r.id))}
     ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
-    <div class="roadList">${line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
+    <div class="roadList">${party?.meeting ? "" : line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
     ${t.amap && !get().offline ? line("poiSearch", "search", "查找附近", "餐厅、咖啡、行李寄存", "高德", next?.id || "") : ""}
     ${watched.length ? line("pulse", "radio", "出行动态", signals.length + " 项有效 · " + watched.length + " 项关注", "查看") : ""}
     ${line("near", "locate-fixed", "我离哪站最近", "只在手机上按直线距离排序", "定位一次")}
@@ -370,7 +374,8 @@ export function onRoad({
     );
   }
   function mapLinks(t, title, loc, mode, stopId) {
-    const label = t.city + " " + title;
+    const city = routeCity(t, t.items.find((x) => x.id === stopId)?.d);
+    const label = [city, title].filter(Boolean).join(" ");
     const google = new URLSearchParams({
       api: "1",
       destination: loc ? loc.join(",") : label,
@@ -395,17 +400,24 @@ export function onRoad({
       loc &&
       stopId &&
       !get().offline &&
-      (t.amap || t.osrm) &&
+      (t.amap || t.osrm || t.googleRoutes) &&
       isSecureContext &&
       navigator.geolocation
         ? `<div class="hereSearch"><h3>从我的位置出发</h3>
-      ${grid(field("city", "当前城市", t.city, "text", "maxlength=80") + field("people", "同行人数", t.size, "number", "required min=1 max=" + t.size))}
-      <small>点下方按钮会将一次定位和目的地交给旅行服务器及${t.amap ? "高德" : "已配置的 OSRM"}计算路线，可能消耗配额。旅行服务不保存本次定位，不通知队友。</small>
-      ${btn("fromHere", "定位并联网算路", "locate-fixed", "soft", stopId)}<div id="hereResult" aria-live="polite"></div></div>`
+      ${grid(field("city", "当前城市", city, "text", "maxlength=80") + field("people", "同行人数", t.size, "number", "required min=1 max=" + t.size))}
+      <small>查询时会把一次定位和目的地交给旅行服务器及所选路线服务，可能消耗配额。旅行服务不保存本次定位，不通知队友。</small>
+      ${t.amap || t.osrm ? btn("fromHere", (t.amap ? "高德" : "OSRM") + " · 定位算路", "locate-fixed", "soft", stopId) : ""}
+      ${t.googleRoutes ? btn("googleHere", "Google Maps · 定位查公交", "tram-front", "link", stopId) : ""}
+      <div id="hereResult" aria-live="polite"></div></div>`
         : ""
     }
     <label>地点<input id="destination" readonly value="${esc(label)}"></label>` +
-        btn("copyPlace", "复制地点", "copy", "link") +
+        row(
+          btn("copyPlace", "复制地点", "copy", "link") +
+            (stopId
+              ? btn("driverCard", "给司机看", "car", "link", stopId)
+              : ""),
+        ) +
         `<small>打开后在地图应用里选择出发点。地图应用会收到目标地点，可能需要联网。</small>`,
     );
   }
@@ -619,6 +631,51 @@ export function onRoad({
         ),
     );
   }
+  let partyView;
+  function showParty(t, id) {
+    const current = stopParty(t);
+    if (!current || (id && current.stop.id !== id))
+      throw Error("下一站已更新，请刷新后重新打开");
+    const { stop, people, number } = current;
+    const mine = people[t.me];
+    partyView = {
+      code: t.code,
+      me: t.me,
+      stopKey: current.key,
+      previous: mine?.at || 0,
+    };
+    modal(
+      "第 " + number + " 站 · " + esc(stop.title),
+      `<p>报到只更新自己。全队准备离开时，再点「全队打卡」。</p>
+${current.meeting ? row(btn("gather", "集合详情与预计到达时间", "users", "link", stop.d)) : ""}
+    ${get().offline ? '<p class="warn">离线副本，暂时无法通知队友。</p>' : '<div class="partyChoices">' + ["在路上", "已到站", "等我"].map((state, i) => btn("tellParty", ["我在路上", "我到了", "等等我"][i], "", mine?.state === state ? "primary" : "simple", i)).join("") + "</div>"}
+    ${join(
+      [...t.members].sort(
+        (a, b) =>
+          Number(people[b.id]?.state === "等我") -
+          Number(people[a.id]?.state === "等我"),
+      ),
+      (m) => {
+        const s = people[m.id];
+        const ago = s && Math.max(0, Math.floor((Date.now() - s.at) / 60000));
+        return (
+          '<div class="partyPerson"><b>' +
+          esc(m.name) +
+          (m.id === t.me ? "（我）" : "") +
+          "</b><small>" +
+          (s ? (ago ? ago + " 分钟前" : "刚刚") : "") +
+          '</small><span class="' +
+          (s?.state === "等我" ? "warn" : "") +
+          '">' +
+          (s?.state || "未报到") +
+          "</span></div>"
+        );
+      },
+    )}
+    <small>全队可见，不共享定位。到站状态保留至下一站，最长两小时。${current.meeting ? "此处也会更新集合报到，撤回时一并清除当日集合记录。" : ""}</small>
+    ${row(btn("refreshParty", "刷新状态", "refresh-cw", "link", stop.id) + (mine && !get().offline ? btn("tellParty", "撤回我的状态", "", "link", 3) : ""))}`,
+    );
+  }
   async function run(a, id) {
     const { t, d, offline } = get();
     if (!t) return false;
@@ -678,6 +735,25 @@ export function onRoad({
           "catchUp",
           "更新全队打卡",
         );
+        break;
+      }
+      case "stopParty":
+        showParty(t, id);
+        break;
+      case "refreshParty": {
+        if (!(await refresh(true))) throw Error("刷新失败，请检查网络");
+        showParty(get().t, id);
+        break;
+      }
+      case "tellParty": {
+        if (offline || partyView?.code !== t.code || partyView.me !== t.me)
+          throw Error("请联网后重新打开到站状态");
+        const state = ["在路上", "已到站", "等我", "撤回"][+id];
+        await mutate("stopStatus", {
+          state,
+          stopKey: partyView.stopKey,
+          previous: partyView.previous,
+        });
         break;
       }
       case "teamDone": {
@@ -846,16 +922,34 @@ export function onRoad({
         await mutate(a, { id });
         pocket(get().t, d);
         break;
+      case "driverCard": {
+        const stop = t.items.find((x) => x.id === id);
+        if (!stop) throw Error("地点有更新，请重新打开");
+        const loc = coords(stop, t),
+          city = routeCity(t, stop.d);
+        modal(
+          "目的地",
+          `<article class="driverCard"><p>请送我到这里</p><small lang="en">Please take me to</small><h3>${esc(stop.title)}</h3><p>${esc(city || "")}</p>
+        ${loc ? '<div dir="ltr">WGS84 · ' + loc.map((n) => Number(n).toFixed(5)).join(", ") + "</div>" : ""}</article><small>请和司机确认分店及入口。此卡只显示目的地。</small>` +
+            btn("map", "返回导航", "navigation", "soft", stop.id),
+        );
+        break;
+      }
+      case "googleHere":
       case "fromHere": {
         const output = dialog.querySelector("#hereResult");
-        const button = dialog.querySelector("[data-a=fromHere]");
+        const google = a === "googleHere";
+        const button = dialog.querySelector("[data-a=" + a + "]");
         if (button.disabled) break;
         const form = button.form;
         if (!form.reportValidity()) break;
         const city = form.elements.city.value,
           people = +form.elements.people.value;
         output.textContent = "正在定位…";
-        button.disabled = true;
+        const choices = dialog.querySelectorAll(
+          "[data-a=fromHere],[data-a=googleHere]",
+        );
+        choices.forEach((b) => (b.disabled = true));
         try {
           let point;
           try {
@@ -882,15 +976,26 @@ export function onRoad({
             break;
           if (point.accuracy > 500)
             throw Error("定位误差超过 500 米，请到开阔处重试或手选起点。");
-          output.textContent = "正在查询步行、驾车和可用公交…";
+          output.textContent = google
+            ? "正在查询公交班次…"
+            : "正在查询步行、驾车和可用公交…";
+          const stop = t.items.find((x) => x.id === id);
           const r = await request("fromHere", {
             id,
             consent: true,
+            ...(google
+              ? {
+                  provider: "google",
+                  destinationKey: JSON.stringify(coords(stop, t)),
+                  title: stop.title,
+                }
+              : {}),
             city,
             people,
             start: [point.latitude, point.longitude].map((x) => +x.toFixed(5)),
           });
-          if (!output.isConnected || !dialog.open) break;
+          if (!output.isConnected || !dialog.open || get().t.code !== t.code)
+            break;
           output.innerHTML =
             `<small>${r.local} 出发 · ${esc(r.zone)} · ${people} 人 · 定位精度约 ${dist(point.accuracy)}</small>` +
             join(
@@ -899,13 +1004,13 @@ export function onRoad({
                 c,
               ) => `<details class="routeResult"><summary>${names[c.mode]} ${c.minutes} 分钟 · 约 ${esc(c.arrival)} 到</summary>
           <p>${c.mode === "taxi" ? c.count + " 辆车，含候车预留 · " : ""}${c.total == null ? "价格待查" : c.total ? "合计约 " + esc(c.currency) + " " + c.total : "免费"}${c.meters ? " · " + dist(c.meters) : ""}</p>
-          <ol>${join(c.steps || [], (s) => `<li>${esc(s)}</li>`)}</ol><small>${esc(c.source)}</small></details>`,
+          <ol>${join(c.steps || [], (s) => `<li>${esc(s)}</li>`)}</ol><small>${esc(c.source)}</small> ${(c.agencies || []).map((x) => (x.uri ? `<a href="${esc(x.uri)}" target="_blank" rel="noreferrer">${esc(x.name)}</a>` : esc(x.name))).join(" · ")}</details>`,
             ) +
             `<small>${esc(r.errors.join(" · "))} 预计时间请结合现场交通复核。</small>`;
         } catch (e) {
           output.textContent = e.message;
         } finally {
-          button.disabled = false;
+          choices.forEach((b) => (b.disabled = false));
         }
         break;
       }

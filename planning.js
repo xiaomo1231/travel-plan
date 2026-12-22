@@ -7,6 +7,7 @@ import { basis, openRound, results } from "./rounds.js";
 import {
   audit,
   visitChecks,
+  datedHours,
   evidence,
   sourceInfo,
   preflight,
@@ -473,6 +474,191 @@ function whole(j, p) {
         ),
       }
     : p;
+}
+
+// Keep complete days, never splice a single leg across plans. A locally
+// improved day can still repeat a restaurant or miss a multi-day obligation,
+// so re-run the full audit before proposing a mix.
+export function blendedPlan(t, base, other, catalog = [], scope) {
+  if (days(t) < 2) return;
+  t = { ...t, reviewCatalog: catalog };
+  const left = audit(t, base.items),
+    right = audit(t, other.items);
+  const take = [],
+    notes = [],
+    items = [];
+  const lessMoney = t.rhythm?.priority === "尽量少花钱";
+  const profile = (list, z) => {
+    const locked = list.filter(
+      (x) => x.bag || ["集合", "交通", "住宿"].includes(x.category),
+    );
+    const cost = list
+      .filter((x) => x.category !== "住宿")
+      .reduce((n, x) => n + (Number(x.cost) || 0), 0);
+    const reach = list.map((x) => support(catalog, x).platforms);
+    const cover = reach.filter((n) => n > 0).length;
+    const corroborated = reach.filter((n) => n > 1).length;
+    const walk = z.routes
+      .filter((l) => l.mode === "步行")
+      .reduce((n, l) => n + (l.minutes || 0), 0);
+    const gap =
+      list.filter((x) => x.category !== "住宿" && !(x.cost > 0)).length +
+      z.routes.filter((l) => l.total == null).length;
+    return {
+      locked: JSON.stringify(
+        locked.map((x) => [x.title, x.category, x.time, x.loc, x.stay, x.bag]),
+      ),
+      cost,
+      cover,
+      corroborated,
+      walk,
+      gap,
+    };
+  };
+  for (const z of left.daily) {
+    const d = z.d,
+      alt = right.daily[d];
+    const a = base.items.filter((x) => x.d === d),
+      b = other.items.filter((x) => x.d === d);
+    const keep = () => items.push(...a);
+    if (
+      (scope && (d < scope.from || d > scope.to)) ||
+      !b.length ||
+      t.items.some((x) => x.d === d && x.done) ||
+      t.groups?.some((g) => g.d === d) ||
+      !routeCity(t, d)
+    ) {
+      keep();
+      continue;
+    }
+    const x = profile(a, z),
+      y = profile(b, alt);
+    const lost = ["游玩", "用餐"].some(
+      (kind) =>
+        a.filter((i) => i.category === kind).length >
+        b.filter((i) => i.category === kind).length,
+    );
+    const changedBooking = (t.reservations || []).some(
+      (r) =>
+        !r.done &&
+        r.d === d &&
+        (!r.stopTitle || !b.some((i) => i.title === r.stopTitle)),
+    );
+    if (
+      lost ||
+      changedBooking ||
+      x.locked !== y.locked ||
+      y.cover < x.cover ||
+      y.corroborated < x.corroborated ||
+      (t.rhythm?.priority === "少走路" && y.walk > x.walk) ||
+      (t.criteria?.must || "")
+        .split(/[,，、\n]/)
+        .map((name) => name.trim())
+        .some(
+          (name) =>
+            name &&
+            a.some((i) => i.title.includes(name)) &&
+            !b.some((i) => i.title.includes(name)),
+        ) ||
+      b.some(
+        (i) =>
+          ["用餐", "游玩"].includes(i.category) &&
+          base.items.some(
+            (j) =>
+              j.d !== d && i.title === j.title && i.category === j.category,
+          ),
+      ) ||
+      y.gap > x.gap ||
+      alt.unknown > z.unknown ||
+      alt.warnings.some((w) => !z.warnings.includes(w))
+    ) {
+      keep();
+      continue;
+    }
+    const fewer = z.warnings.length - alt.warnings.length;
+    const saved = z.minutes - alt.minutes;
+    if ((lessMoney && y.cost > x.cost) || (!z.unknown && saved < 0)) {
+      keep();
+      continue;
+    }
+    const reason =
+      fewer > 0
+        ? "少 " + fewer + " 条需核对的提醒"
+        : alt.unknown < z.unknown
+          ? "少 " + (z.unknown - alt.unknown) + " 段待查交通"
+          : !z.unknown && saved >= 5
+            ? "通勤少 " + saved + " 分钟"
+            : lessMoney && y.cost < x.cost && !x.gap
+              ? "已列景点和餐食人均少 " +
+                (x.cost - y.cost).toFixed(2) +
+                " " +
+                t.currency
+              : "";
+    if (!reason) {
+      keep();
+      continue;
+    }
+    items.push(...b);
+    take.push(d);
+    notes.push("第 " + (d + 1) + " 天" + reason);
+  }
+  if (!take.length) return;
+  const key = (p) =>
+    JSON.stringify(
+      [...p]
+        .sort((x, y) => x.d - y.d || x.time.localeCompare(y.time))
+        .map((x) => [x.d, x.time, x.title, x.stay, x.cost, x.category]),
+    );
+  if ([base, other].some((p) => key(p.items) === key(items))) return;
+  const seen = new Set();
+  for (const i of items.filter((i) => ["游玩", "用餐"].includes(i.category))) {
+    if (seen.has(i.title)) return;
+    seen.add(i.title);
+  }
+  const mixed = audit(t, items);
+  if (
+    mixed.issues.some((v) => !left.issues.includes(v)) ||
+    mixed.daily.some((v, i) =>
+      v.warnings.some((w) => !left.daily[i].warnings.includes(w)),
+    ) ||
+    mixed.unknown > left.unknown ||
+    mixed.priceGaps > left.priceGaps ||
+    mixed.spending.unpricedStops > left.spending.unpricedStops ||
+    (lessMoney && mixed.cost > left.cost) ||
+    (!mixed.unknown && mixed.minutes > left.minutes)
+  )
+    return;
+  const top = left.count - mixed.count,
+    delta = left.minutes - mixed.minutes;
+  if (
+    top <= 0 &&
+    mixed.unknown >= left.unknown &&
+    (mixed.unknown || delta < 5) &&
+    !(lessMoney && mixed.cost < left.cost)
+  )
+    return;
+  const cost = Math.round((mixed.cost - left.cost) * 100) / 100;
+  return {
+    name: "逐日优选",
+    items,
+    summary:
+      "以「" +
+      base.name +
+      "」为底稿，换用「" +
+      other.name +
+      "」中的安排。" +
+      notes.join("，") +
+      "。" +
+      (cost
+        ? "已列人均费用" +
+          (cost > 0 ? "增加 " : "减少 ") +
+          Math.abs(cost) +
+          " " +
+          t.currency +
+          "。"
+        : "") +
+      "请再确认跨日接驳、住宿和预约。",
+  };
 }
 
 export function planningQueue({
@@ -1038,6 +1224,7 @@ export function planningQueue({
       if (!j.orderIdeas) {
         await compareOrders(j, t, original.items.filter(selected), step, fresh);
       }
+      publicTrip.reviewCatalog = j.catalog;
       const before = audit(
         {
           ...publicTrip,
@@ -1070,6 +1257,7 @@ export function planningQueue({
               return {
                 d: x.d,
                 title: x.title,
+                datedHours: datedHours(publicTrip, x, j.catalog),
                 coverage: r.reason,
                 sameName: r.related.map((v) => v.id),
                 unmatched: r.rejected,
@@ -1209,6 +1397,23 @@ export function planningQueue({
             ? "复核稿排在前面，初稿保留供逐日挑选。"
             : "复核稿有新增约束风险、提醒或待查路段，优先展示初稿。",
         );
+        const mixed = blendedPlan(
+          {
+            ...publicTrip,
+            checkLinks: j.hotelLinks || {},
+            legs: { ...t.legs, ...j.legs },
+          },
+          j.plans[0],
+          j.plans[1],
+          j.catalog,
+          j.scope,
+        );
+        if (mixed) {
+          j.plans.unshift(mixed);
+          j.notes.push(
+            "已另排一套逐日优选，保留两份原稿。拼合只使用已有路程和资料。",
+          );
+        }
         for (const z of after.daily) {
           const old = before.daily[z.d];
           const change = z.minutes - old.minutes;

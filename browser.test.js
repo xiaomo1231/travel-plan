@@ -1,3 +1,4 @@
+import { compareQuotes } from "./public/quotes.js";
 import { listedStops } from "./public/imports.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -82,6 +83,51 @@ const hotel = {
   anchor: "p1",
   checkedPrice: true,
 };
+test("多档房价 · 早餐、免费取消与到店付需同一档明确支持，限制资格和不同房型分开比较", () => {
+  const t = trip(),
+    w = pageWatch(t, {
+      ...hotel,
+      breakfast: true,
+      freeCancel: true,
+      payAtHotel: true,
+      observe: true,
+    });
+  const rate = (detail, price = 600) =>
+    offersFrom("", "price", [
+      {
+        hotel: hotel.query,
+        name: hotel.match,
+        amount: "¥" + price,
+        taxTotal: true,
+        stay: "2027-03-01 至 2027-03-04 1间房 2成人",
+        detail,
+      },
+    ])[0];
+  const good = rate("双早 · 入住前一日可免费取消 · 到店付");
+  const rejected = [
+    rate("无早餐 · 免费取消 · 到店付", 340),
+    rate("含早餐 · 不可免费取消 · 前台付", 500),
+    rate("双早 · 免费取消 · 在线付", 400),
+  ];
+  assert.throws(() => filterPage(w, { offers: rejected }), /未明确满足/);
+  const result = filterPage(w, { offers: [...rejected, good] });
+  assert.equal(result.length, 1);
+  assert.equal(result[0].eligible, true);
+  const member = filterPage(w, {
+    offers: [rate("新客 · 含早 · 免费取消 · 到店付")],
+  })[0];
+  assert.equal(member.eligible, false);
+  assert.equal(member.projection, null);
+  const now = Date.now(),
+    h = { ...w, history: [{ price: 600, at: now, name: w.query }] };
+  t.watches = [
+    h,
+    { ...h, platform: "美团" },
+    { ...h, terms: [] },
+    { ...h, match: "大床房" },
+  ];
+  assert.equal(compareQuotes(t, now).length, 3);
+});
 test("网页更新不得把每晚、券面或起价直接写入总价", () => {
   const t = trip();
   assert.throws(() => pageWatch(t, { ...hotel, checkedPrice: false }));

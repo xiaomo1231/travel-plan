@@ -11,6 +11,7 @@ import {
 import { activeStay } from "./public/stay.js";
 import { quoteState, movement, lodgingInputs } from "./public/quotes.js";
 import {
+  stopParty,
   meetFor,
   rolls,
   dueList,
@@ -136,6 +137,25 @@ function collect(t, now, job, batch) {
         24 * hour,
         JSON.stringify(gaps.map((x) => [x.date, x.covered])),
       );
+  }
+  const group = t.rendezvous && stopParty(t, now);
+  if (group?.waiting) {
+    const note =
+      group.waiting +
+      " 位队友请大家等一等，已有 " +
+      group.arrived +
+      " 人到站。";
+    put(
+      "wait:" + group.stop.id,
+      "journey",
+      "下一站 · " + group.stop.title,
+      note,
+      "stopParty",
+      group.stop.id,
+      2 * hour,
+      group.ack,
+      "下一站 · " + group.stop.title + "。" + note,
+    );
   }
   const arrivals = t.start && t.members && t.items ? arrivalPlan(t) : null;
   if (arrivals?.late && here.date <= t.start)

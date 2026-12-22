@@ -8,7 +8,13 @@ import {
 } from "./public/review.js";
 import { billKey } from "./public/nights.js";
 import { day, days, settle } from "./public/core.js";
-import { meetFor, types } from "./public/field.js";
+import {
+  meetFor,
+  types,
+  checkParty,
+  updateParty,
+  stopParty,
+} from "./public/field.js";
 import { mins } from "./public/legs.js";
 import { expense } from "./public/expenses.js";
 import { rooms } from "./public/rooms.js";
@@ -176,6 +182,9 @@ export function tripAction(
       x.updated = now;
       break;
     }
+    case "stopStatus":
+      updateParty(t, me, p, now);
+      break;
     case "catchUp": {
       const d = dateIndex();
       check(
@@ -186,6 +195,7 @@ export function tripAction(
         (x) => x.d === d && !x.done && p.ids.includes(x.id),
       );
       check(stops.length === p.ids.length, "小队进度有变，请核对后再补登");
+      for (const x of stops) checkParty(t, x.id);
       for (const x of stops) {
         x.done = true;
         x.doneAt = now;
@@ -308,6 +318,23 @@ export function tripAction(
         key: meet.key,
         d,
       };
+      const party = stopParty(t, now);
+      if (party?.meeting && party.stop.d === d) {
+        if (p.state === "准备中") delete party.people[me];
+        else
+          party.people[me] = {
+            state:
+              p.state === "已到达"
+                ? "已到站"
+                : p.state === "已出发"
+                  ? "在路上"
+                  : party.people[me]?.state === "等我"
+                    ? "等我"
+                    : "在路上",
+            at: now,
+          };
+        t.rendezvous = { key: party.key, people: party.people };
+      }
       (t.roll ??= {})[me] = result;
       ((t.rollDays ??= {})[d] ??= {})[me] = result;
       break;

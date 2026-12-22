@@ -248,6 +248,44 @@ try {
     assert.ok(!data.error, data.error);
     return data;
   };
+  await page.context().grantPermissions(["geolocation"], { origin: url });
+  await page
+    .context()
+    .setGeolocation({ latitude: 29.53896, longitude: 106.51922, accuracy: 15 });
+  await click("map");
+  await click("driverCard");
+  await page.locator(".driverCard").waitFor();
+  await fits();
+  await page.locator("dialog [data-a=map]").click();
+  await click("googleHere");
+  await page
+    .locator("#hereResult .routeResult summary")
+    .filter({ hasText: "37 分钟" })
+    .waitFor();
+  assert.ok(!JSON.stringify(await app("get")).includes("29.53896"));
+  await fits();
+  await close();
+  await click("stopParty");
+  await fits();
+  await click("tellParty", 2);
+  await page.locator(".partyStrip.waiting").waitFor();
+  let warned = "";
+  page.once("dialog", async (dialog) => {
+    warned = dialog.message();
+    await dialog.dismiss();
+  });
+  await click("teamDone");
+  assert.match(warned, /等一等/);
+  assert.equal(!!(await app("get")).items[0].done, false);
+  await click("stopParty");
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({
+      animations: "disabled",
+      path: join(dir, "party.png"),
+    });
+  await click("tellParty", 3);
+  await page.locator(".partyStrip.waiting").waitFor({ state: "detached" });
   await click("tab", 2);
   await click("profile");
   const teamBefore = await app("get");
@@ -653,6 +691,16 @@ try {
       .locator('[aria-pressed="true"]')
       .filter({ hasText: "晚 15 分钟" })
       .waitFor({ timeout: 2000 });
+    await friend.route(
+      "**/api",
+      (r) => r.fulfill({ status: 503, body: "unavailable" }),
+      { times: 1 },
+    );
+    await friend.evaluate(() => window.dispatchEvent(new Event("online")));
+    await friend.locator("[data-reload]").waitFor();
+    assert.ok(await friend.locator(".shareStop").count());
+    await friend.click("[data-reload]");
+    await friend.locator("[data-reload]").waitFor({ state: "detached" });
     await friend.fill("#groupQuestion input", "要排队吗");
     await friend.click("#groupQuestion button");
     await friend
