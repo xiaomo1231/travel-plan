@@ -538,3 +538,32 @@ test("镜像复制清单与构建上下文覆盖主服务的直接、间接模�
   assert.equal(allowed.has("!.env"), false);
   assert.equal(allowed.has("!data/**"), false);
 });
+test("深度规划收到搜索限流会停止发请求，继续用已有依据复核", async (ctx) => {
+  const db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  const t = team(),
+    done = Promise.withResolvers();
+  let attempts = 0;
+  const queue = planningQueue({
+    db,
+    read: () => t,
+    notify() {
+      if (queue.status(t).state !== "running") done.resolve();
+    },
+    async search() {
+      attempts++;
+      throw Object.assign(new Error("token=secret"), { status: 429 });
+    },
+    async ask(_, p) {
+      assert.equal(p.work.searchUnavailable, true);
+      return [{ name: "山城", items: [spot] }];
+    },
+  });
+  queue.start(t, { depth: "深度", research: true, followup: 9 });
+  await done.promise;
+  const j = queue.status(t, true);
+  assert.equal(j.state, "ready", j.message);
+  assert.equal(attempts, 1);
+  assert.match(j.notes.join(), /限流/);
+  assert.doesNotMatch(JSON.stringify(j), /token=secret/);
+});

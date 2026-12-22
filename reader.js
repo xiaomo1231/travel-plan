@@ -89,6 +89,53 @@ export async function readDocument(kind) {
       .join(" · ");
   };
   // Mobile OTA lists render their booking button and price as siblings.
+  // Only use a single visible search summary. Never infer the year, party
+  // or airport from the watch URL, passenger details or calendar.
+  const flightHeader = () => {
+    const rows = new Set();
+    for (const el of document.querySelectorAll(
+      '[data-testid="flight-search-summary"],.flight-search-summary,.flight-search-info,.search-condition,.search-form-summary',
+    )) {
+      if (!articleNode(el) || !el.checkVisibility?.({ opacityProperty: true }))
+        continue;
+      const s = el.innerText.trim();
+      if (!s) continue;
+      if (
+        s.length > 190 ||
+        !/单程/.test(s) ||
+        /往返|多程|儿童|婴儿|乘机人|订单|手机|身份证|1[3-9]\d{9}/.test(s)
+      )
+        return "";
+      const airports = s.match(/\b[A-Z]{3}\b/g) || [],
+        route = s.match(/\b([A-Z]{3})\s*(?:→|->|-|至|到)\s*([A-Z]{3})\b/),
+        days = s.match(/20\d\d[年./-]\d\d?[月./-]\d\d?日?/g) || [],
+        adults = s.match(/\d+\s*(?:位|名|个)?\s*成人/g) || [];
+      if (
+        !route ||
+        airports.length !== 2 ||
+        days.length !== 1 ||
+        adults.length !== 1
+      )
+        return "";
+      rows.add(["单程", route[1], "→", route[2], days[0], adults[0]].join(" "));
+    }
+    return rows.size === 1 ? [...rows][0] : "";
+  };
+  const header =
+    kind === "price" &&
+    /flight|airticket|jipiao/i.test(location.hostname + location.pathname)
+      ? flightHeader()
+      : "";
+  const flightDetail = (info) => {
+    if (
+      !header ||
+      /20\d\d[年./-]|单程|往返|多程|儿童|婴儿|\b[A-Z]{3}\s*(?:→|->|-|至|到)\s*[A-Z]{3}\b/.test(
+        info,
+      )
+    )
+      return info;
+    return header + " · " + info;
+  };
   // Only accept one live price inside a single identifiable flight.
   if (
     kind === "price" &&
@@ -144,7 +191,7 @@ export async function readDocument(kind) {
         taxTotal: totalIn(s, [...fares][0]),
         name: [...flights][0],
         amount: [...fares][0],
-        detail: s.slice(0, 300),
+        detail: flightDetail(s.slice(0, 300)),
       });
       if (cards.length === 60) break;
     }
@@ -201,7 +248,7 @@ export async function readDocument(kind) {
         airfare: true,
         name,
         amount,
-        detail,
+        detail: flightDetail(detail),
         taxTotal: totalIn(info, amount),
       });
       if (cards.length >= 60) break;

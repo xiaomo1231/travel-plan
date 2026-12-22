@@ -765,6 +765,7 @@ a {
   accent-color: var(--jade);
 }
 .walkSheet .direction {
+  color: #21292a;
   font-size: clamp(21px, 5.3vw, 27px);
   line-height: 1.52;
   font-weight: 680;
@@ -1461,4 +1462,154 @@ dialog form label[hidden],
 }
 #swapRoute > small {
   display: block;
+}
+.walkSheet {
+  touch-action: pan-y pinch-zoom;
+}
+.walkExtras {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--line);
+}
+.walkExtras button[aria-pressed="true"] {
+  color: var(--jade);
+  font-weight: 700;
+}
+.walkExtras + .walkMove {
+  margin-top: 5px;
+}
+@media (max-width: 640px) {
+  dialog:has(.walkSheet) {
+    max-height: 96dvh;
+  }
+  .walkSheet .direction {
+    font-size: clamp(24px, 6.8vw, 32px);
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+  .walkSheet .nextTurn {
+    border-left: 3px solid var(--jade);
+    padding-left: 12px;
+  }
+  .walkMove {
+    position: sticky;
+    bottom: 0;
+    background: #fffefa;
+    padding-block: 8px max(8px, env(safe-area-inset-bottom));
+    z-index: 2;
+  }
+  .walkMove .simple {
+    min-height: 54px;
+  }
+}
+.albumActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 6px 0;
+}
+.albumActions:empty {
+  display: none;
+}
+.albumActions button {
+  padding-inline: 0;
+  min-height: 44px;
+}
+.recapCover {
+  padding: 22px clamp(18px, 4vw, 38px) 20px;
+  margin-block: 12px 4px;
+  background: #faf3df;
+  border-block: 1px solid #e0d6b9;
+}
+.recapCover small {
+  color: #a63820;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+}
+.recapCover p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    500 18px/1.9 "Songti SC",
+    "Noto Serif SC",
+    serif;
+  margin: 12px 0 0;
+  color: #33312d;
+}
+.recapChoices {
+  max-height: 40dvh;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+  margin-bottom: 10px;
+}
+.recapChoices label {
+  min-height: 44px;
+}
+dialog textarea[name="text"][rows="7"] {
+  min-height: 190px;
+  line-height: 1.65;
+}
+.albumStats {
+  color: var(--muted);
+  font-size: 14px;
+  margin-block: 14px;
+}
+.albumDates {
+  display: flex;
+  gap: 18px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  margin-bottom: 10px;
+}
+.albumDates button {
+  padding: 0 2px;
+  flex-shrink: 0;
+  min-height: 44px;
+  color: var(--muted);
+  border-radius: 0;
+}
+.albumDates button[aria-pressed="true"] {
+  color: var(--jade);
+  box-shadow: inset 0 -2px var(--jade);
+}
+.photoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(145px, 100%), 1fr));
+  gap: 8px;
+}
+.photoGrid button {
+  background: #f1ede4;
+  aspect-ratio: 1;
+  padding: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.photoGrid img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.photoFull {
+  width: 100%;
+  max-height: 58dvh;
+  object-fit: contain;
+}
+#gallery {
+  scroll-margin-top: 80px;
+}
+@media (max-width: 620px) {
+  .photoGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .albumActions {
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .albumActions button {
+    font-size: 14px;
+  }
 }

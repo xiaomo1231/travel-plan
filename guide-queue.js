@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { sourceLink } from "./browser.js";
+import { platformFor } from "./profiles.js";
+import { gate, statusText } from "./availability.js";
 import { listedStops } from "./public/imports.js";
 
 function credit(s) {
@@ -152,6 +154,8 @@ export function guideProgress(t, receipt, queue) {
         reading: "正在读取",
         failed: "需队长处理",
         waiting: "已排队",
+        deferred: "稍后自动重试",
+        verification: "等待队长验证",
       }[entry?.state] || "等待队长确认读取",
     );
   }
@@ -231,7 +235,16 @@ export function searchNotes() {
   }
   return { remember, use };
 }
-export function guideQueue({ db, browse, read, extract, listen, notify }) {
+export function guideQueue({
+  db,
+  browse,
+  read,
+  extract,
+  listen,
+  notify,
+  clock = Date.now,
+  enabled = true,
+}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS guide_queue(code TEXT NOT NULL,id TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);CREATE INDEX IF NOT EXISTS guide_queue_code ON guide_queue(code)",
   );
@@ -245,8 +258,11 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
       if (!url) continue;
       const key = accessKey(code, row.id),
         expires = Date.now() + 30 * 60000;
-      access.set(key, { url, expires });
-      setTimeout(() => access.delete(key), 30 * 60000).unref();
+      const entryData = { url, expires };
+      access.set(key, entryData);
+      setTimeout(() => {
+        if (access.get(key) === entryData) access.delete(key);
+      }, 30 * 60000).unref();
     }
   }
   function sharedURL(code, row) {
@@ -286,14 +302,26 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
       "SELECT code,data FROM guide_queue WHERE json_extract(data,'$.state') IN ('waiting','reading')",
     )
     .all()) {
+    const saved = JSON.parse(data);
+    if (saved.recover && !saved.metered && saved.attempts < 3) {
+      write(code, {
+        ...saved,
+        state: "deferred",
+        next: clock() + 60000,
+        stage: "",
+        reason: "部署机重启，等待重新读取",
+      });
+      continue;
+    }
     write(code, {
-      ...JSON.parse(data),
+      ...saved,
       state: "failed",
       reason: "部署机重启，未自动重读或调用模型。",
     });
   }
   function remove(code, id) {
     if (!get(code, id)) throw Error("条目已经移除");
+    forget(code, id);
     db.prepare("DELETE FROM guide_queue WHERE code=? AND id=?").run(code, id);
   }
   function summary(code) {
@@ -335,26 +363,80 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
         source,
         link,
         original: link,
-        created: Date.now(),
+        recover: !!p.recover,
+        settings: t.guideRevision || "",
+        attempts: 0,
+        created: clock(),
         model: p.useAI ? t.model : "",
         pictures: !!(p.useAI && p.pictures),
         audio: !!p.audio && source !== "大众点评",
       };
-      write(code, row);
       const inbox = p.useShared && t.guideInbox?.find((r) => r.url === link);
       const original = inbox && url === link && sharedURL(code, inbox);
-      return { row, url: original || resolveNote(url) };
+      const resolved = original || resolveNote(url);
+      if (row.recover && noteAccess({ source, link, url: resolved })) {
+        row.temporary = true;
+        remember(
+          code,
+          [{ id: row.id, url: link }],
+          [{ source, link, url: resolved }],
+        );
+      }
+      return { row, url: resolved };
     });
+    for (const { row } of rows) write(code, row);
+    dispatch(t, rows);
+  }
+  function dispatch(t, rows) {
+    const code = t.code;
     running.add(code);
-    setImmediate(async () => {
+    setImmediate(
+      () =>
+        void processBatch().catch(() =>
+          console.warn("批量读取中断，请检查数据目录和剩余空间"),
+        ),
+    );
+    async function processBatch() {
       try {
         const halted = new Map();
         for (const { row, url } of rows) {
-          if (!get(code, row.id)) continue;
+          const current = get(code, row.id);
+          if (
+            !current ||
+            current.state !== row.state ||
+            current.created !== row.created
+          )
+            continue;
+          delete row.reason;
+          delete row.next;
+          delete row.stage;
           row.state = "reading";
           write(code, row);
           try {
-            if (halted.has(row.source)) throw Error(halted.get(row.source));
+            const source = row.source;
+            const prior = halted.get(source) || hold(code, source);
+            if (prior) {
+              postpone(row, prior);
+              write(code, row);
+              continue;
+            }
+            if (row.temporary && !sharedURL(code, row)) {
+              row.state = "failed";
+              row.reason = "访问参数已过期，请重新粘贴完整分享链接。";
+              write(code, row);
+              continue;
+            }
+            if (
+              (row.audio || row.model) &&
+              (read(code)?.guideRevision || "") !== row.settings
+            ) {
+              row.state = "failed";
+              row.reason = "模型或转写设置已变，请确认后重新读取。";
+              write(code, row);
+              continue;
+            }
+            row.attempts++;
+            write(code, row);
             const retrieve = () =>
               browse(
                 code,
@@ -368,7 +450,19 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
                 true,
               );
             if (!get(code, row.id)) continue;
-            let v = await retrieve();
+            let v;
+            try {
+              v = await retrieve();
+            } catch (e) {
+              if (
+                !/TimeoutError|AbortError/.test(e.name) &&
+                !/net::|ECONN|页面连接未完成|Target page.*closed/i.test(
+                  e.message,
+                )
+              )
+                throw e;
+              v = { issue: "network" };
+            }
             for (let attempt = 0; v.busy && attempt < 4; attempt++) {
               if (!get(code, row.id)) break;
               row.stage = "等待专用浏览器 · 第 " + (attempt + 1) + " 次";
@@ -381,15 +475,12 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
             }
             delete row.stage;
             if (!get(code, row.id)) continue;
-            if (v.busy) throw Error("专用浏览器忙，请关闭登录或查价窗口后重读");
-            if (v.issue)
-              halted.set(
-                row.source,
-                "平台连接或访问受限，本条已跳过，请稍后再读",
-              );
-            if (v.loginRequired) {
-              halted.set(row.source, "该平台前一条要求验证，本条已跳过");
-              if (!v.reason) throw Error("该平台需登录或验证，请处理后重试");
+            if (v.busy || v.issue || v.loginRequired) {
+              const problem = record(code, row, v);
+              if (!v.busy) halted.set(source, problem);
+              postpone(row, problem);
+              write(code, row);
+              continue;
             }
             if (v.reason) throw Error(v.reason);
             row.link = credit(v.credit || row.link);
@@ -404,6 +495,12 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
             row.scope = v.scope || "页面资料";
             row.personal = !!v.personal;
             row.at = v.at || Date.now();
+            if (row.model || row.audio) {
+              if ((read(code)?.guideRevision || "") !== row.settings)
+                throw Error("服务设置已改变");
+              row.metered = true;
+              write(code, row);
+            }
             const notices = [];
             const heard = [];
             if (row.audio) {
@@ -507,13 +604,179 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
               ? clean(e.message).slice(0, 130)
               : "未读取到作品，可用单条模式核对链接或登录状态。";
           }
-          if (get(code, row.id)) write(code, row);
+          if (get(code, row.id)) {
+            write(code, row);
+            forget(code, row.id);
+          }
         }
       } finally {
         running.delete(code);
-        notify(read(code));
+        const fresh = read(code);
+        if (fresh) notify?.(fresh);
       }
-    });
+    }
   }
-  return { get, begin, summary, stamp, remove, remember, sharedURL, forget };
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS guide_holds(code TEXT,source TEXT,until INTEGER,issue TEXT,PRIMARY KEY(code,source))",
+  );
+  function cooldown(code, source, now = clock()) {
+    return db
+      .prepare(
+        "SELECT until,issue FROM guide_holds WHERE code=? AND source=? AND until>?",
+      )
+      .get(code, platformFor(source)?.name || source, now);
+  }
+  function hold(code, source) {
+    const now = clock(),
+      local = cooldown(code, source, now),
+      trip = read(code) || {};
+    const shared = [source, ...(source === "抖音" ? ["抖音直播"] : [])]
+      .map((platform) => gate(trip, { platform }, now))
+      .filter(Boolean)
+      .sort((a, b) => b.until - a.until)[0];
+    const v = !shared || local?.until > shared.until ? local : shared;
+    if (v)
+      return {
+        next: v.until,
+        reason:
+          statusText(v) +
+          (v.issue === "access" ? "，请核对授权后重试" : "，本平台稍后再读"),
+        retryable: v.issue !== "access",
+      };
+  }
+  function record(code, row, v) {
+    if (v.loginRequired)
+      return { verify: true, reason: "需要本人登录或安全验证" };
+    if (v.busy)
+      return {
+        next: clock() + 120000,
+        retryable: true,
+        reason: "专用浏览器忙，请关闭登录或查价窗口",
+      };
+    const issue = ["limit", "access", "outage", "network"].includes(v.issue)
+      ? v.issue
+      : "network";
+    const base =
+      issue === "limit" ? 1800000 : issue === "access" ? 3600000 : 300000;
+    const retry = Number(v.retryAfterMs ?? v.retry);
+    const next =
+      clock() +
+      Math.min(
+        7 * 86400000,
+        Math.max(
+          base * 2 ** Math.min(2, row.attempts - 1),
+          Number.isFinite(retry) ? retry : 0,
+        ),
+      );
+    db.prepare(
+      "INSERT INTO guide_holds VALUES(?,?,?,?) ON CONFLICT(code,source) DO UPDATE SET until=max(until,excluded.until),issue=excluded.issue",
+    ).run(code, row.source, next, issue);
+    return {
+      next,
+      reason: statusText({ issue }),
+      retryable: issue !== "access",
+    };
+  }
+  function postpone(row, problem) {
+    row.state = "failed";
+    row.reason = problem.reason;
+    if (
+      !row.recover ||
+      row.metered ||
+      row.attempts >= 3 ||
+      clock() - row.created > 24 * 3600000
+    )
+      return;
+    if (problem.verify) {
+      row.state = "verification";
+      return;
+    }
+    if (!problem.retryable || problem.next > row.created + 24 * 3600000) return;
+    row.state = "deferred";
+    row.next = problem.next;
+  }
+  function release(code, platform) {
+    if (!enabled) return;
+    for (const entry of db
+      .prepare("SELECT source FROM guide_holds WHERE code=? AND issue='access'")
+      .all(code))
+      if (platformFor(entry.source)?.id === platform)
+        db.prepare(
+          "DELETE FROM guide_holds WHERE code=? AND source=? AND issue='access'",
+        ).run(code, entry.source);
+    for (const row of list(code)) {
+      if (
+        row.state !== "verification" ||
+        platformFor(row.source)?.id !== platform
+      )
+        continue;
+      row.state = "deferred";
+      row.reason = "已确认登录，等待浏览器空闲";
+      row.next = clock();
+      write(code, row);
+    }
+  }
+  function pause(code, id) {
+    const row = get(code, id);
+    if (!row || !["deferred", "verification"].includes(row.state))
+      throw Error("任务状态已改变，请刷新");
+    row.state = "failed";
+    row.reason = "已停止自动重试";
+    delete row.next;
+    forget(code, id);
+    write(code, row);
+  }
+  function tick() {
+    if (!enabled || !browse || !read) return;
+    for (const { code } of db
+      .prepare(
+        "SELECT DISTINCT code FROM guide_queue WHERE json_extract(data,'$.state') IN ('deferred','verification')",
+      )
+      .all()) {
+      if (running.has(code) || running.size >= 2) continue;
+      const t = read(code);
+      if (!t) continue;
+      const rows = [];
+      for (const row of list(code).reverse()) {
+        if (!["deferred", "verification"].includes(row.state)) continue;
+        if (
+          clock() - row.created > 24 * 3600000 ||
+          (row.temporary && !sharedURL(code, row))
+        ) {
+          row.state = "failed";
+          row.reason = row.temporary
+            ? "访问参数已过期，请重新提交完整链接"
+            : "超过一天，请确认是否仍需读取";
+          delete row.next;
+          write(code, row);
+          forget(code, row.id);
+          continue;
+        }
+        if (row.state !== "deferred" || row.next > clock()) continue;
+        const blocked = hold(code, row.source);
+        if (blocked) {
+          postpone(row, blocked);
+          write(code, row);
+          continue;
+        }
+        rows.push({ row, url: sharedURL(code, row) || row.original });
+        if (rows.length === 6) break;
+      }
+      if (rows.length) dispatch(t, rows);
+    }
+  }
+  return {
+    get,
+    begin,
+    summary,
+    stamp,
+    remove,
+    remember,
+    sharedURL,
+    forget,
+    tick,
+    cooldown,
+    release,
+    pause,
+  };
 }

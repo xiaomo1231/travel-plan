@@ -74,6 +74,43 @@ export function makeWatch(p, deal = false) {
     throw Error("请核对日期、人数和提醒价格");
   return w;
 }
+function checkCtrip(w, u) {
+  const expected = {
+    adult: w.adults,
+    adults: w.adults,
+    ...(w.hotel
+      ? {
+          checkin: w.date,
+          checkindate: w.date,
+          checkout: w.end,
+          checkoutdate: w.end,
+          rooms: 1,
+          room: 1,
+        }
+      : { depdate: w.date }),
+  };
+  for (const [k, value] of u.searchParams) {
+    const key = k.toLowerCase();
+    if (Object.hasOwn(expected, key) && value !== String(expected[key]))
+      throw Error(
+        "携程链接的页面查询条件已变化，日期、人数或房间数不一致，请重新查价",
+      );
+    if (
+      !w.hotel &&
+      ["from", "to"].includes(key) &&
+      /^[a-z]{3}$/i.test(value) &&
+      !covers(value, w[key])
+    )
+      throw Error("页面航线与链接不一致，请重新查价");
+  }
+  const route = u.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
+  if (
+    !w.hotel &&
+    route &&
+    (!covers(route[1], w.from) || !covers(route[2], w.to))
+  )
+    throw Error("页面航线与链接不一致，请重新查价");
+}
 export function pageWatch(t, p) {
   const currency = p.currency || "CNY";
   if (p.reference) {
@@ -121,24 +158,7 @@ export function pageWatch(t, p) {
   w.page = kind;
   w.platform = target.source;
   const u = new URL(target.safe);
-  if (target.source === "携程") {
-    const check = (key, value) => {
-      if (u.searchParams.has(key) && u.searchParams.get(key) !== String(value))
-        throw Error("携程链接的日期、人数或房间数不一致，请按实际条件重新查询");
-    };
-    check("adult", w.adults);
-    check("adults", w.adults);
-    if (w.hotel) {
-      check("rooms", 1);
-      check("checkin", w.date);
-      check("checkout", w.end);
-    } else {
-      check("depdate", w.date);
-      const route = u.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
-      if (route && (!covers(route[1], w.from) || !covers(route[2], w.to)))
-        throw Error("航线与链接不一致，请核对查询使用的城市三字码");
-    }
-  }
+  if (target.source === "携程") checkCtrip(w, u);
   if (p.observe === true) {
     if (
       kind !== "price" ||
@@ -402,34 +422,8 @@ export function filterPage(w, data) {
         throw Error("页面房间数已变，请重新查价");
     }
   }
-  if (data.productLink && w.platform === "携程") {
-    const u = new URL(data.productLink);
-    const pairs = [
-      ["adult", w.adults],
-      ["adults", w.adults],
-      ...(w.hotel
-        ? [
-            ["checkin", w.date],
-            ["checkout", w.end],
-            ["rooms", 1],
-          ]
-        : [["depdate", w.date]]),
-    ];
-    const route = u.pathname.match(/oneway-([a-z]{3})-([a-z]{3})/i);
-    if (
-      !w.hotel &&
-      route &&
-      (!covers(route[1], w.from) || !covers(route[2], w.to))
-    )
-      throw Error("页面航线已变更，请重新查价");
-    if (
-      pairs.some(
-        ([k, v]) =>
-          u.searchParams.has(k) && u.searchParams.get(k) !== String(v),
-      )
-    )
-      throw Error("页面查询条件已变化，请重新查价");
-  }
+  if (data.productLink && w.platform === "携程")
+    checkCtrip(w, new URL(data.productLink));
   for (const o of data.offers) {
     if ((o.currency || "CNY") !== (w.currency || "CNY")) continue;
     if (w.reference) {
@@ -740,7 +734,13 @@ function batchKey(w, link) {
     !!w.reference,
   ]);
 }
-export function attachPrices(db, read, save, readPage = browse) {
+export function attachPrices(db, read, save, readPage = browse, cooldown) {
+  const providerGate = (trip, w, now = Date.now()) => {
+    const saved = gate(trip, w, now);
+    if (!w.page || !cooldown) return saved;
+    const shared = cooldown(trip.code, w.platform, now);
+    return !saved || shared?.until > saved.until ? shared : saved;
+  };
   const pending = new Set();
   const waiting = new Map();
   const waiter = (code, id) => code + ":" + id;
@@ -760,7 +760,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       save(t);
       return;
     }
-    const block = gate(t, w);
+    const block = providerGate(t, w);
     if (manual && block?.issue === "limit")
       throw Error("平台限流中，请在提醒页查看下次复查时间");
     if (
@@ -817,7 +817,13 @@ export function attachPrices(db, read, save, readPage = browse) {
               data: { offers, title, personal, productLink },
             });
           }
-          if (data.issue) problem = { issue: data.issue, retry: data.retry };
+          if (data.issue)
+            problem = {
+              issue: data.issue,
+              retry:
+                data.retryAfterMs ??
+                (typeof data.retry === "number" ? data.retry : 0),
+            };
           responded = !problem;
           loginRequired = !!data.loginRequired;
           personal = !!data.personal;
@@ -884,7 +890,10 @@ export function attachPrices(db, read, save, readPage = browse) {
       const interval = error
         ? Math.min(base, 900000 * 2 ** Math.min(6, now.failures - 1))
         : base;
-      now.next = Math.max(now.checked + interval, gate(fresh, now)?.until || 0);
+      now.next = Math.max(
+        now.checked + interval,
+        providerGate(fresh, now)?.until || 0,
+      );
       now.error = error;
       if (w.page) {
         now.loginRequired = loginRequired;
@@ -926,6 +935,7 @@ export function attachPrices(db, read, save, readPage = browse) {
   function nextTime(code, w) {
     return Math.max(w.next || 0, waiting.get(waiter(code, w.id))?.until || 0);
   }
+  run.hold = providerGate;
   run.status = (code) => {
     const trip = read(code),
       watches = trip?.watches || [],
@@ -933,7 +943,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       date = trip ? tripClock(trip, now).date : "";
     const blocked = (w) => challenged(trip, w, date);
     const expected = (w) =>
-      Math.max(gate(trip, w, now)?.until || 0, nextTime(code, w));
+      Math.max(providerGate(trip, w, now)?.until || 0, nextTime(code, w));
     const list = watches.filter((w) => w.active);
     const next = list
       .filter((w) => !blocked(w) && expected(w) > now)
@@ -942,7 +952,8 @@ export function attachPrices(db, read, save, readPage = browse) {
       ...heartbeat,
       busy: list.filter((w) => pending.has(code + ":" + w.id)).length,
       blocked: list.filter(blocked).length,
-      cooling: list.filter((w) => !blocked(w) && gate(trip, w, now)).length,
+      cooling: list.filter((w) => !blocked(w) && providerGate(trip, w, now))
+        .length,
       due: list.filter(
         (w) =>
           !blocked(w) && expected(w) <= now && !pending.has(waiter(code, w.id)),
@@ -952,7 +963,7 @@ export function attachPrices(db, read, save, readPage = browse) {
       sources: [...new Set(list.map((w) => w.platform || "SerpApi"))].map(
         (name) => {
           const rows = list.filter((w) => source(w) === name);
-          const hold = gate(trip, rows[0], now);
+          const hold = providerGate(trip, rows[0], now);
           return {
             name,
             total: rows.length,
@@ -991,7 +1002,7 @@ export function attachPrices(db, read, save, readPage = browse) {
                 w.active &&
                 (date > w.date ||
                   (!challenged(trip, w, date) &&
-                    !gate(trip, w) &&
+                    !providerGate(trip, w) &&
                     nextTime(code, w) <= Date.now())),
             )
             .sort((a, b) => (a.next || 0) - (b.next || 0));

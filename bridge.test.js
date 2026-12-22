@@ -151,7 +151,9 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     0,
   );
   assert.match(await chat("报告现场 2 排队 20"), /私聊/);
-  assert.match(await chat("记账 12.05 晚饭"), /尚未入账/);
+  const channelMessage = { ...qq, messageId: "fixture-message-one" };
+  assert.match(await chat("记账 12.05 晚饭", channelMessage), /尚未入账/);
+  assert.match(await chat("记账 12.05 晚饭", channelMessage), /未重复提交/);
   assert.match(await chat("记账 12.05 晚饭"), /相同草稿/);
   let trip = await call("get", id);
   assert.equal(trip.bills.length, 0);
@@ -168,6 +170,8 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   });
   assert.equal(bill.bills[0].cents, 1205);
   assert.equal(bill.drafts.length, 0);
+  assert.match(await chat("记账 12.05 晚饭", channelMessage), /未重复提交/);
+  assert.match(await chat("还剩几站？"), /还剩/);
   await call("unlinkChat", { ...id, rev: bill.rev, id: linked.links[0].id });
   assert.doesNotMatch(await chat("集合"), /北广场/);
   const demo = await call("create", { demo: true });

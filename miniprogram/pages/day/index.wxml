@@ -1,0 +1,32 @@
+<view class="day">
+  <view class="warn" wx:if="{{error}}" role="alert">{{error}}</view>
+  <block wx:if="{{!trip}}">
+    <view class="tag">出逃计划　/　同行</view>
+    <view class="title">今天去哪儿？</view>
+    <view>粘贴队长分享的单日行程。只读查看，链接仅保留在当前页面。</view>
+    <textarea placeholder="在这里粘贴只读链接" maxlength="300" value="{{entry}}" bindinput="change" disabled="{{loading}}"/>
+    <button type="primary" bindtap="open" loading="{{loading}}" disabled="{{loading}}">打开今天的行程</button>
+  </block>
+  <block wx:else>
+    <view class="tag">{{trip.date}}　/　{{trip.done}} 站已走过</view>
+    <view class="title">{{trip.title}}</view>
+    <view class="focus">
+      <view wx:if="{{trip.next}}">下一站　{{trip.next.time}}　{{trip.next.title}}</view>
+      <view wx:else>{{trip.items.length?'这一天走完啦':'当天还没有安排'}}</view>
+      <view class="sub">集合　{{trip.meet}}</view>
+      <view wx:if="{{trip.meal}}" class="sub">下一顿　{{trip.meal}}</view>
+    </view>
+    <view wx:if="{{trip.bags}}">{{trip.bags}}</view>
+    <view wx:if="{{trip.rain && !stale}}">{{trip.rain}}</view>
+    <view wx:for="{{trip.items}}" wx:key="key" class="stop {{item.current?'next':''}}">
+      <view class="time">{{item.time}}</view>
+      <view class="place">{{item.title}} {{item.done?'　已打卡':''}}
+        <view class="warn" wx:if="{{!stale && item.report}}">{{item.report}}</view>
+        <view class="sub" wx:if="{{item.ride}}">{{item.ride}}</view>
+      </view>
+    </view>
+    <view class="sub">小队行程只读 · 下拉刷新</view>
+    <button bindtap="reload" loading="{{loading}}">更新进度</button>
+    <button bindtap="exit">关闭行程并清除链接</button>
+  </block>
+</view>

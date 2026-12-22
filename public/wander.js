@@ -402,7 +402,110 @@ export function wander({
         ${join(r.deadlines, (v) => `<p class="${r.missed.includes(v) ? "warn" : ""}">${esc(v.title)} · ${clock(v.due)} 前到</p>`)}</div></div>`,
       )}`;
   }
-  let walk;
+  let walk,
+    keep = false,
+    screen,
+    version = 0;
+  const walkVisible = () => dialog.open && !!dialog.querySelector(".walkSheet");
+  function lockLabel() {
+    const button = dialog.querySelector('[data-a="keepScreen"]');
+    if (!button) return;
+    button.textContent = keep
+      ? screen
+        ? "已常亮 · 关闭"
+        : "正在请求常亮"
+      : "保持亮屏";
+    button.setAttribute("aria-pressed", String(keep));
+  }
+  function release() {
+    ++version;
+    const old = screen;
+    screen = null;
+    old?.release().catch(() => {});
+  }
+  function stopKeeping() {
+    keep = false;
+    release();
+    lockLabel();
+  }
+  async function stayOn() {
+    if (!keep || !walkVisible() || document.hidden || screen) return;
+    const started = ++version;
+    lockLabel();
+    try {
+      const active = await navigator.wakeLock.request("screen");
+      if (started !== version || document.hidden || !walkVisible() || !keep) {
+        await active.release();
+        return;
+      }
+      screen = active;
+      active.addEventListener(
+        "release",
+        () => {
+          if (screen !== active) return;
+          screen = null;
+          if (!document.hidden) keep = false;
+          lockLabel();
+        },
+        { once: true },
+      );
+      lockLabel();
+    } catch {
+      if (started !== version) return;
+      stopKeeping();
+      const note = dialog.querySelector(".walkHint");
+      if (note) note.textContent = "系统没有允许常亮，仍可手动翻步。";
+    }
+  }
+  dialog.addEventListener("close", () => {
+    if (!walkVisible()) stopKeeping();
+  });
+  new MutationObserver(() => {
+    if (keep && !walkVisible()) stopKeeping();
+  }).observe(dialog, { childList: true });
+  document.addEventListener("visibilitychange", () => {
+    if (keep) {
+      if (document.hidden) release();
+      else void stayOn();
+    }
+  });
+  window.addEventListener("pagehide", stopKeeping);
+  function touchSteps(node, n, last) {
+    let origin;
+    node.addEventListener(
+      "touchstart",
+      (e) => {
+        origin =
+          e.touches.length === 1 && !e.target.closest("button,a")
+            ? e.touches[0]
+            : null;
+      },
+      { passive: true },
+    );
+    node.addEventListener("touchcancel", () => {
+      origin = null;
+    });
+    node.addEventListener(
+      "touchend",
+      (e) => {
+        if (!origin || !e.changedTouches.length) return;
+        const dx = e.changedTouches[0].clientX - origin.clientX,
+          dy = e.changedTouches[0].clientY - origin.clientY;
+        origin = null;
+        if (
+          Math.abs(dx) < 65 ||
+          Math.abs(dx) < 2 * Math.abs(dy) ||
+          (dx < 0 && last) ||
+          (dx > 0 && !n)
+        )
+          return;
+        node
+          .querySelector(dx < 0 ? "[data-a=walkNext]" : "[data-a=walkPrev]")
+          ?.click();
+      },
+      { passive: true },
+    );
+  }
   function follow(t, d, action) {
     const { inbound, ride, fromHotel, next } = onDay(t, d),
       leg = ride || fromHotel;
@@ -420,7 +523,8 @@ export function wander({
       } catch {}
     } else {
       if (walk?.hash !== hash) throw Error("路线已换，请从下一站重新打开");
-      n = walk.n + (action === "walkNext" ? 1 : -1);
+      n =
+        action === "walkStart" ? 0 : walk.n + (action === "walkNext" ? 1 : -1);
     }
     n = Math.max(0, Math.min(leg.steps.length - 1, n));
     walk = { hash, n };
@@ -433,18 +537,31 @@ export function wander({
       `<div class="walkSheet">
       <small>${esc(inbound?.a.title || "住处")} 出发 · ${names[leg.mode]}约 ${leg.minutes} 分钟</small>
       <div class="line"><b>第 ${n + 1} / ${leg.steps.length} 步</b><progress value="${n + 1}" max="${leg.steps.length}"></progress></div>
-      <p class="direction">${esc(leg.steps[n])}</p>
+      <p class="direction" aria-live="polite" tabindex="-1">${esc(leg.steps[n])}</p>
       ${!last ? `<p class="nextTurn">接下来　${esc(leg.steps[n + 1])}</p>` : ""}
+      <div class="walkExtras">${navigator.wakeLock ? btn("keepScreen", "保持亮屏", "", "link") : ""}${n > 1 ? btn("walkStart", "回到第一步", "rotate-ccw", "link") : ""}</div>
       <div class="walkMove">${n ? btn("walkPrev", "上一步", "chevron-left", "simple") : ""}
       ${last ? btn("stop", "到站指引", "map-pin", "primary", next.id) : btn("walkNext", "下一步", "chevron-right", "primary")}</div>
       ${row(btn("map", "打开地图", "navigation", "soft", next.id) + (inbound ? btn("leg", "全部交通", "route", "link", inbound.a.id) : ""))}
-      <small>${esc(leg.source || "已保存路线")}。手动翻步，不跟踪位置。进度只记在本机，不会替全队打卡。</small>
+      <small class="walkHint">${get().offline ? "离线 · " : ""}${esc(leg.source || "已保存路线")}。左右滑动或点按翻步，不跟踪位置。进度只记在本机，不会替全队打卡。</small>
     </div>`,
     );
+    lockLabel();
+    touchSteps(dialog.querySelector(".walkSheet"), n, last);
+    if (action !== "followSteps")
+      dialog.querySelector(".direction").focus({ preventScroll: true });
   }
   async function run(a, id) {
+    if (a === "keepScreen") {
+      if (keep) stopKeeping();
+      else if (walkVisible()) {
+        keep = true;
+        await stayOn();
+      }
+      return true;
+    }
     const { t, d, offline } = get();
-    if (["followSteps", "walkNext", "walkPrev"].includes(a)) {
+    if (["followSteps", "walkStart", "walkNext", "walkPrev"].includes(a)) {
       follow(t, d, a);
       return true;
     }

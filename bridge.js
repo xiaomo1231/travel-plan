@@ -17,7 +17,7 @@ import {
 } from "./public/outing.js";
 import { onDay, reportText } from "./public/field.js";
 import { plan, names, clock, dayList } from "./public/legs.js";
-import { randomBytes } from "node:crypto";
+import { randomBytes, createHash } from "node:crypto";
 import {
   meetFor,
   tripClock,
@@ -140,7 +140,10 @@ export function makeBridge(db, read, save, monitor, guides) {
   );
   const key = process.env.TRIP_GATEWAY_KEY;
   const enabled = Boolean(key && key.length >= 24);
-  return {
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS chat_receipts (event TEXT PRIMARY KEY,expire INTEGER NOT NULL);CREATE INDEX IF NOT EXISTS chat_expiry ON chat_receipts(expire)",
+  );
+  const api = {
     enabled,
     personal: personal.manage,
     slips: enabled && !!origin,
@@ -468,6 +471,103 @@ export function makeBridge(db, read, save, monitor, guides) {
             : trackReply(t, Date.now(), day(t, number));
         return trackReply(t);
       }
+      if (
+        /^(下一顿|早餐|午餐|晚餐|夜宵|雨天方案|剩余行程)(?: (?:明天|\d+))?$/.test(
+          q,
+        )
+      ) {
+        if (number < 0 || number >= days(t)) return "请核对行程天数";
+        if (q.startsWith("雨天方案")) {
+          const suggestions = (t.variants || []).filter((v) => v.d === number);
+          return [
+            day(t, number) + " · 保留原行程",
+            timely(t, Date.now(), day(t, number))
+              ? weatherSummary(t, number)
+              : "没有近期天气预报，请核对现场天气。",
+            suggestions.length
+              ? "以下是小队备选，出发前请核对是否适合避雨。"
+              : "还没保存备选，可在旅行页的改安排里提出换站。",
+            ...suggestions
+              .slice(0, 3)
+              .map(
+                (v, i) =>
+                  i +
+                  1 +
+                  " · " +
+                  v.items.map((x) => x.time + " " + x.title).join(" → "),
+              ),
+          ]
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 1100);
+        }
+        const route = plan(t, number),
+          left = route.items.filter((x) => !x.done);
+        if (q.startsWith("剩余行程"))
+          return (
+            day(t, number) +
+            " · 还剩 " +
+            left.length +
+            " 站\n" +
+            left
+              .map((x) => x.time + " " + x.title)
+              .join(" → ")
+              .slice(0, 1100)
+          );
+        const period = q.split(" ")[0],
+          ranges = {
+            早餐: [0, 11],
+            午餐: [11, 15],
+            晚餐: [17, 21],
+            夜宵: [21, 24],
+            下一顿: [0, 24],
+          };
+        const [a, b] = ranges[period];
+        const target = left.find(
+          (x) =>
+            x.category === "用餐" &&
+            +x.time.split(":")[0] >= a &&
+            +x.time.split(":")[0] < b,
+        );
+        if (!target)
+          return (
+            day(t, number) +
+            " · " +
+            (period === "下一顿"
+              ? "剩余行程没有标为用餐的地点。"
+              : a + " 至 " + b + " 点没有待去的用餐地点。")
+          );
+        const leg = route.legs.find((l) => l.b.id === target.id),
+          c = leg?.choice;
+        const report = t.conditions?.find(
+          (r) =>
+            r.d === number &&
+            r.id === target.id &&
+            r.title === target.title &&
+            r.until > Date.now(),
+        );
+        return [
+          day(t, number) + " " + target.time + " · " + target.title,
+          report && reportText(report),
+          leg &&
+            (c
+              ? "从" +
+                leg.a.title +
+                "出发，" +
+                names[c.mode] +
+                "约 " +
+                c.minutes +
+                " 分钟，计划 " +
+                clock(c.latest) +
+                " 前动身。"
+              : "从" + leg.a.title + "过去的交通还需核对。"),
+          left[0] !== target
+            ? "之前还有 " + left.indexOf(target) + " 站未打卡。"
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      }
       if (/^(住宿|回住处|回酒店|酒店通勤)/.test(q)) {
         if (!Number.isInteger(number) || number < 0 || number >= days(t))
           return "请核对行程天数";
@@ -758,7 +858,41 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
+  const receive = api.message;
+  api.message = (auth, p) => {
+    if (!enabled || auth !== "Bearer " + key) throw Error("未获授权");
+    if (!p.event || p.op) return receive(auth, p);
+    if (
+      typeof p.event !== "string" ||
+      !/^[a-f0-9]{64}$/.test(p.event) ||
+      typeof p.room !== "string" ||
+      !/^[a-f0-9]{64}$/.test(p.room)
+    )
+      throw Error("消息编号格式不正确");
+    const link = db.prepare("SELECT kind FROM links WHERE room=?").get(p.room);
+    if (!link || link.kind !== p.kind) return receive(auth, p);
+    const event = createHash("sha256")
+      .update(p.room + p.event)
+      .digest("hex");
+    const now = Date.now();
+    db.exec("SAVEPOINT chat_command");
+    try {
+      db.prepare("DELETE FROM chat_receipts WHERE expire<=?").run(now);
+      const inserted = db
+        .prepare("INSERT OR IGNORE INTO chat_receipts VALUES(?,?)")
+        .run(event, now + 86400000).changes;
+      const result = inserted
+        ? receive(auth, p)
+        : "此消息已处理，未重复提交。请核对网页记录，若需要确认码请重新发起。";
+      db.exec("RELEASE chat_command");
+      return result;
+    } catch (e) {
+      db.exec("ROLLBACK TO chat_command; RELEASE chat_command");
+      throw e;
+    }
+  };
+  return api;
 }

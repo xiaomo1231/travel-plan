@@ -2,6 +2,7 @@
 !package.json
 !package-lock.json
 !server.js
+!maintenance.mjs
 !availability.js
 !pulse.js
 !transfer.js

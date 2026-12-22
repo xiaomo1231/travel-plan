@@ -87,6 +87,22 @@ docker compose cp trip:/app/data "backups/data-$(date +%Y%m%d-%H%M%S)"
 docker compose start trip
 ```
 
+### 在线快照与恢复演练
+
+原生部署可以在服务运行时使用 Node.js 24 的 SQLite 备份功能。先给本次快照和恢复演练各取一个未使用的目录名。
+
+```sh
+npm run snapshot -- backups/before-upgrade
+npm run verify:snapshot -- backups/before-upgrade
+npm run restore:snapshot -- backups/before-upgrade backups/restore-check
+```
+
+`snapshot` 默认读取 `.env` 中的 `DATA_DIR` 或项目的 `data`，也可在快照名后传入源目录。工具检查 SQLite，复制数据库记录引用的相册和地点配图，写出文件清单和 SHA-256 校验值。校验值用于排查损坏。备份包含认证信息和服务密钥，请加密保存、限制访问，保留一份离机副本。`.env`、浏览器和聊天登录资料、手机未同步的草稿需要另外管理。恢复前核对访问权限，旧快照可能仍有后来撤销的邀请、分享和订阅。
+
+`restore:snapshot` 先校验，再复制至新目录并复核，不覆盖原目录，也不启动服务。演练时不要让两个实例同时接入真实通知、查价和计费服务。正式恢复时先停服务，另存当前数据，原生部署可把 `DATA_DIR` 指向已验证的新目录再重启。若中途失败，保留源目录，换一个新的目标目录再试。
+
+使用本版构建的 Docker 镜像时，可在容器中执行 `docker compose exec trip node maintenance.mjs snapshot data/backups/before-upgrade`，再用 `docker compose cp trip:/app/data/backups/before-upgrade ./backups/` 复制到已建好的本地备份目录。确认本机目录结构后再校验。定期将历史快照从卷中归档到安全位置，预留足够空间。上面的停服复制方式仍可用。
+
 ### 不装 Docker
 
 安装 Node.js 24+，在仓库目录运行 `zsh mac.command`。会生成 .env，保留终端窗口。数据目录为 data/，停服后整个复制备份。原生和容器各自存储数据，切换时不会自动迁移。
@@ -114,6 +130,13 @@ tailscale serve status
 [持续监控与 Mac mini 自启动](docs/monitoring.md) 涵盖价格跟踪、天气和出发提醒、验证恢复、免打扰与会话权限。网页铃铛按成员分别记录已读。聊天推送和一次性晒单默认关闭。新功能仍待首版统一联测。
 
 ## 旅行中用手机
+
+「在路上」点开已有分步路线，可左右滑动、点按翻步，进度保存在当前设备。支持屏幕常亮的浏览器会显示开关，切到后台、关闭或离开指引时释放。离线打卡与行李勾选可在联网后打开「本机待同步」一起确认。小队打卡会对全队生效，清单勾选只更新本人。账单、撤销、地点或时间变更的草稿需要单独核对。
+
+「更多 → 同行相册与回忆」可按天看照片、打开大图或回放。「整理与下载」中可导出 HTML 手记、整趟或分天 ZIP，照片是已上传的压缩副本。单个 ZIP 限 128 MB，内存较小的手机建议分天保存。队长可手写后记或选择 1 至 60 处已打卡的游玩、用餐等地点生成初稿。模型只收到勾选的地点名与第几天，请避免选择私人地点。预览、修改、发布后小队才可见。撤下后记不会收回已导出的手记。
+
+仓库另附[微信小程序只读端](miniprogram/README.md)，用于打开队长分享的单日链接。网页仍负责规划和协作。
+
 
 [手机操作指南](docs/field-guide.md) 包括在路上视图、按日集合、从当前位置算路、票务随身夹、补登进度与分组记账。原有电脑端地图和完整日程均保留。手机端当前改动尚待真机验收。
 

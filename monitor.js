@@ -187,6 +187,19 @@ function collect(t, now, job, batch) {
         w.error + Boolean(w.blocked),
       );
     }
+  const blockedGuides = batch.filter((x) => x.state === "verification");
+  if (blockedGuides.length)
+    put(
+      "guideVerify",
+      "private",
+      "攻略等待登录或验证",
+      [...new Set(blockedGuides.map((x) => x.source))].join("、") +
+        " · 完成本人验证并授权后台后继续",
+      "accounts",
+      "",
+      24 * hour,
+      blockedGuides.map((x) => x.id).join(),
+    );
   const completed = batch.filter((x) => ["ready", "failed"].includes(x.state));
   if (completed.length)
     put(
@@ -1122,7 +1135,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     if (p.op === "ack") {
       const accepted = run(
         "UPDATE pushq SET status=? WHERE link=? AND claim=? AND status='claimed'",
-        p.ok === true ? "sent" : "failed",
+        p.ok === true ? "sent" : p.ok === null ? "unknown" : "failed",
         link.id,
         String(p.claim || ""),
       ).changes;

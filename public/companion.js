@@ -1,3 +1,5 @@
+import { albumTools } from "./album.js";
+import { progressChecks } from "./field.js";
 import { forecastFor, timely } from "./weather.js";
 import { day, days, settle, billParts, balances, leave } from "./core.js";
 import { expense } from "./expenses.js";
@@ -118,7 +120,7 @@ export function companion({
   act,
   hydrate,
 }) {
-  let dining, pool, preview;
+  let dining, pool, preview, previewBatch;
   const key = (t) => "escape-outbox-" + t.code + "-" + t.me;
   const queue = (t) => JSON.parse(localStorage.getItem(key(t)) || "[]");
   const remove = (t, id) =>
@@ -529,6 +531,16 @@ export function companion({
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
+  const album = albumTools({
+    get,
+    esc,
+    btn,
+    area,
+    modal,
+    request,
+    mutate,
+    download,
+  });
   function story(t, index = null) {
     const selected = allDates(t)
       .map((date, d) => ({ date, d }))
@@ -555,16 +567,90 @@ export function companion({
       })
       .join("");
   }
-  function memory(t) {
+  let gallery;
+  function photoList(t) {
+    if (gallery?.code !== t.code)
+      gallery = { code: t.code, day: "all", page: 0 };
+    return t.photos.filter(
+      (x) => gallery.day === "all" || String(x.d ?? -1) === gallery.day,
+    );
+  }
+  function galleryView(t) {
+    const photos = photoList(t),
+      per = 12;
+    const pages = Math.ceil(photos.length / per);
+    gallery.page = Math.max(0, Math.min(pages - 1, gallery.page));
+    const i = gallery.page;
+    const dates = [...new Set(t.photos.map((x) => x.d ?? -1))].sort(
+      (a, b) => a - b,
+    );
     return (
-      row(
-        btn("memory", "写个片刻", "edit", "soft") +
-          btn("replay", "旅行回放", "images", "soft", 0) +
-          btn("journal", "导出旅行手记", "download", "link") +
-          (recallChoices(t).length
-            ? btn("recallChoices", "下次还想去", "heart", "link")
-            : ""),
+      (dates.length > 1
+        ? '<div class="albumDates">' +
+          ["all", ...dates]
+            .map(
+              (d) =>
+                '<button data-a="photoDate" data-id="' +
+                d +
+                '" aria-pressed="' +
+                (gallery.day === String(d)) +
+                '">' +
+                (d === "all"
+                  ? "全部"
+                  : d === -1
+                    ? "其他"
+                    : "第 " + (d + 1) + " 天") +
+                "</button>",
+            )
+            .join("") +
+          "</div>"
+        : "") +
+      '<div class="photoGrid">' +
+      join(
+        photos.slice(i * per, (i + 1) * per),
+        (x) =>
+          `<button type="button" data-a="enlargePhoto" data-id="${x.id}" aria-label="查看${esc(x.title || "照片")}"><img data-id="${x.id}" alt="${esc(x.title || "小队照片")}"></button>`,
       ) +
+      "</div>" +
+      (pages > 1
+        ? row(
+            (i
+              ? btn("photoPage", "上一页", "chevron-left", "simple", i - 1)
+              : "") +
+              "<span>" +
+              (i + 1) +
+              " / " +
+              pages +
+              "</span>" +
+              (i + 1 < pages
+                ? btn("photoPage", "下一页", "chevron-right", "simple", i + 1)
+                : ""),
+          )
+        : "")
+    );
+  }
+  function memory(t) {
+    const n = t.items.filter((x) => x.done).length;
+    return (
+      '<div class="albumActions">' +
+      btn("memory", "写个片刻", "pen-line", "link") +
+      btn("replay", "回放", "images", "link", 0) +
+      btn("albumMenu", "整理与下载", "download", "link") +
+      "</div>" +
+      album.cover(t) +
+      '<p class="albumStats">已走过 ' +
+      n +
+      " 站　·　" +
+      t.photos.length +
+      " 张照片　·　" +
+      (t.memories?.length || 0) +
+      " 个片刻</p>" +
+      '<section id="gallery">' +
+      galleryView(t) +
+      "</section>" +
+      (recallChoices(t).length
+        ? btn("recallChoices", "下次还想去", "heart", "link")
+        : "") +
       join(
         (t.memories || []).slice(0, 5),
         (x) =>
@@ -572,13 +658,34 @@ export function companion({
       )
     );
   }
+  function batch(t) {
+    return queue(t)
+      .filter((r) => {
+        try {
+          progressChecks(t, t.me, [r]);
+          return true;
+        } catch {
+          return false;
+        }
+      })
+      .slice(0, 80);
+  }
   function openQueue(t) {
+    const eligible = get().offline ? [] : batch(t);
     modal(
       "本机待同步",
       (get().offline
         ? btn("retrySync", "重新连接", "refresh-cw", "soft")
         : "") +
-        "<p>联网后逐条确认。队友可能已记过相同消费，请先核对。移除仅删除本机草稿。</p>" +
+        (eligible.length
+          ? btn(
+              "reviewProgress",
+              "一起核对 " + eligible.length + " 项进度",
+              "list-checks",
+              "primary",
+            )
+          : "") +
+        "<p>打卡和清单勾选可以一起同步。消费、撤销和变动过的安排请逐条核对。移除只删除本机草稿。</p>" +
         join(
           queue(t),
           (x) =>
@@ -983,6 +1090,64 @@ export function companion({
   }
 
   const actions = {
+    ...album.actions,
+    photoDate(t, d, id) {
+      gallery = { code: t.code, day: id, page: 0 };
+      actions.photoPage(t, d, 0);
+    },
+    photoPage(t, d, id) {
+      const node = document.querySelector("#gallery");
+      if (!node || gallery?.code !== t.code) return;
+      gallery.page = Number(id);
+      node.innerHTML = galleryView(t);
+      hydrate();
+      node
+        .querySelector("[aria-pressed=true]")
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (node.getBoundingClientRect().top < 0)
+        node.scrollIntoView({ block: "start" });
+    },
+    enlargePhoto(t, d, id) {
+      const rows = photoList(t),
+        i = rows.findIndex((x) => x.id === id);
+      const x = rows[i];
+      if (!x) throw Error("照片已变化，请重新打开");
+      modal(
+        i + 1 + " / " + rows.length,
+        '<img class="photoFull" data-id="' +
+          x.id +
+          '" alt="' +
+          esc(x.title || "小队照片") +
+          '"><p>' +
+          name(x.by) +
+          (x.d == null ? "" : " · 第 " + (x.d + 1) + " 天") +
+          "</p><p>" +
+          esc(x.title) +
+          "</p>" +
+          row(
+            (i
+              ? btn(
+                  "enlargePhoto",
+                  "上一张",
+                  "chevron-left",
+                  "simple",
+                  rows[i - 1].id,
+                )
+              : "") +
+              btn("photoSave", "保存照片", "download", "soft", x.id) +
+              (i + 1 < rows.length
+                ? btn(
+                    "enlargePhoto",
+                    "下一张",
+                    "chevron-right",
+                    "simple",
+                    rows[i + 1].id,
+                  )
+                : ""),
+          ),
+      );
+      hydrate();
+    },
     pinpoint,
     shift,
     alternatives,
@@ -1012,6 +1177,66 @@ export function companion({
       render();
       if (queue(t).length) openQueue(t);
       else document.querySelector("dialog").close();
+    },
+    reviewProgress(t) {
+      const rows = batch(t),
+        checks = progressChecks(t, t.me, rows);
+      previewBatch = { code: t.code, me: t.me, rows };
+      modal(
+        "确认这些进度",
+        "<p>地点打卡对全队生效。清单只勾选你自己的物品。</p>" +
+          join(
+            checks,
+            ({ x, stop, already }) =>
+              '<div class="entry"><small>' +
+              (stop
+                ? "全队打卡 · 第 " + (x.d + 1) + " 天 " + x.time
+                : "个人清单") +
+              (already ? " · 已同步，仅清理草稿" : "") +
+              "</small><b>" +
+              esc(x.title) +
+              "</b></div>",
+          ) +
+          btn(
+            "syncBatch",
+            "确认同步 " + rows.length + " 项",
+            "check",
+            "primary",
+          ),
+      );
+    },
+    async syncBatch(t) {
+      if (
+        get().busy ||
+        get().offline ||
+        previewBatch?.code !== t.code ||
+        previewBatch.me !== t.me
+      )
+        throw Error("请联网后重新核对");
+      const { rows } = previewBatch;
+      progressChecks(t, t.me, rows);
+      const unchanged = (x, y) =>
+        x.key === y.key &&
+        x.at === y.at &&
+        JSON.stringify(x.p) === JSON.stringify(y.p);
+      if (rows.some((x) => !queue(t).some((y) => unchanged(x, y))))
+        throw Error("本机草稿有变化，请重新核对");
+      if (
+        !(await mutate("syncProgress", {
+          rows: rows.map(({ action, p }) => ({ action, p })),
+        }))
+      )
+        return;
+      localStorage.setItem(
+        key(t),
+        JSON.stringify(
+          queue(t).filter((y) => !rows.some((x) => unchanged(x, y))),
+        ),
+      );
+      previewBatch = null;
+      render();
+      if (queue(t).length) openQueue(get().t);
+      else toast("进度已同步");
     },
     async postHeld(t, d, id) {
       const x = queue(t).find((x) => x.key === id);
@@ -1085,6 +1310,7 @@ export function companion({
     pack(t, d, id) {
       return mutate("pack", {
         id,
+        wasTitle: t.tasks.find((x) => x.id === id).title,
         value: !t.tasks.find((x) => x.id === id).checked?.includes(t.me),
       });
     },
@@ -1225,7 +1451,8 @@ export function companion({
       const i = Number(id);
       modal(
         "旅行回放",
-        story(t, i) +
+        (i === 0 ? album.cover(t) : "") +
+          story(t, i) +
           row(
             (i > 0 ? btn("replay", "上一天", "", "soft", i - 1) : "") +
               (i + 1 < days(t)
@@ -1239,7 +1466,7 @@ export function companion({
       download(await request("image", { id }, true), "出逃计划-" + id + ".jpg");
     },
     async journal(t) {
-      let html = story(t);
+      let html = album.cover(t) + story(t);
       const extra = t.photos.filter((x) => x.d == null);
       if (extra.length)
         html +=
@@ -1254,7 +1481,7 @@ export function companion({
         t.photos.length &&
         confirm("包含全队分享的压缩照片？仅保存在这台设备，取消则导出文字版。");
       const blocks = [
-        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>出逃计划 · 手记</title><style>body{max-width:740px;margin:auto;padding:6%;background:#fffefa;color:#273536;font:17px/1.8 system-ui}section{padding:2rem 0;border-bottom:1px dashed #ddc}small{color:#b43a21}figure{margin:20px 0;break-inside:avoid}img{width:100%;border-radius:18px}p{white-space:pre-wrap}</style><h1>' +
+        '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>出逃计划 · 手记</title><style>body{max-width:740px;margin:auto;padding:6%;background:#fffefa;color:#273536;font:17px/1.8 system-ui}section.recapCover{padding:1rem 1.5rem;background:#f3edda;border-left:4px solid #ba3c24}section{padding:2rem 0;border-bottom:1px dashed #ddc}small{color:#b43a21}figure{margin:20px 0;break-inside:avoid}img{width:100%;border-radius:18px}p{white-space:pre-wrap}</style><h1>' +
           esc(t.title) +
           "</h1><p>" +
           esc(t.start) +
@@ -1311,6 +1538,10 @@ export function companion({
     },
     async submit(a, p) {
       const { t, d } = get();
+      if (a === "draftRecap") {
+        await album.draft(t, p);
+        return true;
+      }
       if (a === "retime") {
         retime(t, d, p);
         return true;

@@ -62,6 +62,41 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
   assert.ok((await call("get", second)).captain);
   assert.ok((await call("redeem", { ticket })).error);
   let m = await call("join", { code: c.code, name: "member" });
+  assert.ok((await call("draftRecap", { ...m, picks: [] })).error);
+  assert.ok(
+    (await call("publishRecap", { ...m, edition: "", text: "仅队长可写" }))
+      .error,
+  );
+  const published = await call("publishRecap", {
+    ...c,
+    edition: "",
+    text: "第一篇",
+  });
+  assert.ok(published.recap.id);
+  assert.ok(
+    (await call("publishRecap", { ...second, edition: "", text: "旧窗口" }))
+      .error,
+  );
+  assert.equal((await call("get", m)).recap.text, "第一篇");
+  assert.ok(
+    (
+      await call("publishRecap", {
+        ...m,
+        edition: published.recap.id,
+        clear: true,
+      })
+    ).error,
+  );
+  assert.equal(
+    (
+      await call("publishRecap", {
+        ...c,
+        edition: published.recap.id,
+        clear: true,
+      })
+    ).recap,
+    undefined,
+  );
   let t = await call("get", m);
   assert.equal(t.captain, false);
   assert.equal(t.browser, false);

@@ -492,6 +492,7 @@ export async function browse(code, p, scheduled = false) {
     if (!p.retry && session.problem)
       return {
         ...session.problem,
+        retryAfterMs: session.problem.retry,
         source: session.source,
         platformId: platformFor(session.source)?.id,
         personal: !!session.account,
@@ -536,12 +537,18 @@ export async function browse(code, p, scheduled = false) {
       kind,
     };
     const fail = (reason) => {
-      const loginRequired = /登录或验证|登录或安全验证/.test(reason);
+      const loginRequired =
+        /登录或验证|登录或安全验证|重新登录|需要.*验证/.test(reason);
       if (loginRequired && session.account) {
         session.awaitingVerification = true;
         session.account.change({ blocked: Date.now() });
       }
-      return { ...out, reason, loginRequired };
+      const issue = loginRequired
+        ? null
+        : /还在加载|页面正在跳转|连接未完成/.test(reason)
+          ? "network"
+          : null;
+      return { ...out, reason, loginRequired, ...(issue ? { issue } : {}) };
     };
     function success(result) {
       if (session.account)

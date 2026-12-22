@@ -1,0 +1,7 @@
+{
+  "description":"出逃计划 · 只读行程",
+  "compileType":"miniprogram",
+  "appid":"touristappid",
+  "projectname":"escape-day",
+  "setting":{"es6":true,"urlCheck":true}
+}

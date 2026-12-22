@@ -169,6 +169,12 @@ export function workshop({
     const chat = (t.guideInbox || []).filter(
       (x) => !batch.some((y) => y.original === x.url || y.link === x.url),
     );
+    const retryMessage = (x) =>
+      x.state === "deferred"
+        ? x.reason + " · " + stamp(x.next) + " 后自动重试"
+        : x.state === "verification"
+          ? "等你验证并授权后台读取"
+          : x.reason;
     const failed = batch.filter((x) => x.state === "failed");
     return `${row((t.captain ? btn("findGuidePages", "找攻略", "search", "soft") + btn("video", "链接与视频", "clapperboard") : "") + btn("shareLinks", t.captain ? "存链接" : "给队长发链接", "inbox", t.captain ? "" : "soft") + btn("myGuideProgress", "投递进度", "", "link") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
    ${
@@ -178,7 +184,7 @@ export function workshop({
        : ""
    }
    ${failed.length && t.browser ? btn("retryBatch", "重试未成功的 " + Math.min(failed.length, 6) + " 条", "refresh-cw", "link") : ""}
-   ${batch.length ? `<div class="workHeading"><h3>待处理的攻略</h3><small>仅队长可见</small></div>${join(batch, (x) => `<div class="sourceRow"><div><b>${esc(x.source)} · ${esc(x.title || x.link)}</b><p>${x.state === "ready" ? x.count + " 个地点 · " + esc(x.scope) : x.state === "waiting" ? "排队中" : x.state === "reading" ? esc(x.stage || "正在读取") : esc(x.reason)}</p></div>${btn("guideReview", x.state === "ready" ? "核对" : "查看", "chevron-right", "link", x.id)}</div>`)}` : ""}
+   ${batch.length ? `<div class="workHeading"><h3>待处理的攻略</h3><small>仅队长可见</small></div>${join(batch, (x) => `<div class="sourceRow"><div><b>${esc(x.source)} · ${esc(x.title || x.link)}</b><p>${x.state === "ready" ? x.count + " 个地点 · " + esc(x.scope) : x.state === "waiting" ? "排队中" : x.state === "reading" ? esc(x.stage || "正在读取") : esc(retryMessage(x))}</p></div>${btn("guideReview", x.state === "ready" ? "核对" : "查看", "chevron-right", "link", x.id)}</div>`)}` : ""}
    <div class="workHeading"><h3>收藏地点</h3><small>${spots.length} 个</small></div>
    ${
      spots.length
@@ -684,6 +690,8 @@ export function workshop({
               ? choice("audio", "抽听视频开头、中间和结尾的讲解") +
                 "<small>可播放的视频每段约 15 秒，短视频最多 45 秒。将可读取的 WebM 片段交给配置的转写服务，每条最多 3 次，可能产生费用。只保存转写文字。</small>"
               : "") +
+            choice("recover", "网络恢复或我确认登录后自动继续", true) +
+            "<small>每条最多尝试读取 3 次，最长等待 24 小时。已开始的模型和转写调用不会自动重发。临时链接过期后需重新提交。</small>" +
             "<p>结果放在队长草稿。失败后可用原链接重试，登录或验证需本人完成。若分享参数已过期，请重新粘贴完整链接。</p>",
           "batchRead",
           "开始读取",
@@ -719,7 +727,9 @@ export function workshop({
            : ""
        }
        ${area("text", "分享给小队的内容", x.text, "required maxlength=5000")}${area("spots", "每行一个地点，格式为 名称｜玩法", x.spots.join("\n"), "maxlength=6000")}`
-              : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? (t.browser ? btn("retryOne", "重新读取", "refresh-cw", "soft", x.id) : "") + btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
+              : ["deferred", "verification"].includes(x.state)
+                ? `<p>${esc(x.reason)} · 已尝试 ${x.attempts} 次</p>${x.next ? "<p>" + stamp(x.next) + " 后自动重试</p>" : btn("accounts", "处理登录与后台授权", "key-round", "soft")}${btn("pauseGuide", "停止自动重试", "pause", "link", id)}`
+                : `<p>${esc(x.reason || "还在处理中")}</p>${x.reason ? (t.browser ? btn("retryOne", "重新读取", "refresh-cw", "soft", x.id) : "") + btn("singleGuide", "改为单条读取", "external-link", "soft", x.id) : ""}`) +
             btn("dropGuide", "移除草稿", "", "link", id),
           x.state === "ready" ? "shareGuide" : "",
           "保存到小队攻略",
@@ -732,6 +742,9 @@ export function workshop({
         dialog.querySelector("[name=link]").value = x.link;
         return true;
       }
+      case "pauseGuide":
+        await mutate(a, { id });
+        return true;
       case "dropGuide":
         if (confirm("从列表移除？已发出的读取或模型请求可能仍会完成。"))
           await mutate(a, { id });

@@ -664,6 +664,31 @@ export function normalizeQuestion(value) {
   const when = q.match(/^(明天|今天|第\s*(\d+)\s*天)/);
   const tail = when?.[1] === "明天" ? " 明天" : when?.[2] ? " " + when[2] : "";
   const body = q.slice(when?.[0].length || 0).trim();
+  const meal = body.match(
+    /^(?:我们)?(早饭|早餐|午饭|中饭|午餐|晚饭|晚餐|夜宵|下一顿|下顿|接下来|中午|晚上)?(?:吃什么|吃啥|吃什么好|去哪[里儿]?吃|在哪[里儿]?吃|吃饭去哪[里儿]?|吃饭|吃啥好)?(?:呢|啊)?$/,
+  );
+  if (meal && body && !/^(?:呢|啊|中午|晚上|接下来)$/.test(body)) {
+    const slot = meal[1] || "";
+    return (
+      (/^早/.test(slot)
+        ? "早餐"
+        : /^(午|中)/.test(slot)
+          ? "午餐"
+          : /^晚/.test(slot)
+            ? "晚餐"
+            : slot === "夜宵"
+              ? "夜宵"
+              : "下一顿") + tail
+    );
+  }
+  if (
+    /^(?:突然)?下雨(?:了)?(?:去哪[里儿]?玩?|怎么办|怎么安排|换哪[里儿]?)$/.test(
+      body,
+    )
+  )
+    return "雨天方案" + tail;
+  if (/^(?:还剩几站|还有几个地方|还剩多少站|还要走几站|进度怎么样)$/.test(body))
+    return "剩余行程" + tail;
   if (
     /^(?:我们)?(?:住哪[里儿]?|住哪家酒店|住什么酒店|几点退房|怎么回酒店|几点入住)$/.test(
       body,

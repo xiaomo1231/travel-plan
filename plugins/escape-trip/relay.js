@@ -9,7 +9,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 
 const {
   TRIP_RELAY_DIR: dir,
@@ -58,7 +58,26 @@ function valid(r) {
     /^[a-z0-9_.-]{1,160}@im\.wechat$/i.test(r.from)
   );
 }
-export async function command(chat, ctx) {
+// Only retry a write when this provider supplied a stable message identifier.
+// Conversation IDs and message contents never leave this plugin as identifiers.
+export function deliveryEvent(chat, ctx, q) {
+  const id = ctx.messageId ?? ctx.message?.id;
+  if (!(
+    (typeof id === "string" && id.trim() && id.length <= 512) ||
+    Number.isSafeInteger(id)
+  ))
+    return;
+  if (
+    !/^(?:记账|攻略\s|送查价|确认|我垫付|我?到了|出发|迟到|投票|撤票|报告现场|建议换站|匿名换站|赞同换站|撤回赞同|解除认领|取消操作)/.test(
+      q,
+    )
+  )
+    return;
+  return createHash("sha256")
+    .update(JSON.stringify([chat.room, String(id)]))
+    .digest("hex");
+}
+export async function command(chat, ctx, send = call) {
   const q = (ctx.args || "").trim();
   const target = {
     channel: ctx.channelId || ctx.channel,
@@ -87,7 +106,15 @@ export async function command(chat, ctx) {
       await rm(tmp, { force: true });
     }
   }
-  const text = await call({ ...chat, q });
+  const event = deliveryEvent(chat, ctx, q);
+  const request = { ...chat, q, event };
+  let text;
+  try {
+    text = await send(request);
+  } catch (e) {
+    if (!event || !["TimeoutError", "AbortError"].includes(e.name)) throw e;
+    text = await send(request);
+  }
   if (file && q === "退订") await rm(file, { force: true });
   return text;
 }
@@ -128,17 +155,29 @@ async function deliver(r, text) {
     timeout: 30000,
     maxBuffer: 512000,
   });
-  const out = JSON.parse(stdout);
-  return (
-    !!out &&
-    !out.error &&
-    !out.payload?.error &&
-    out.ok !== false &&
-    out.payload?.ok !== false &&
-    out.payload?.success !== false &&
-    out.success !== false &&
-    !out.dryRun
+  return deliveryStatus(JSON.parse(stdout));
+}
+export function deliveryStatus(out) {
+  const rows = [out, out?.payload, out?.result, out?.payload?.result].filter(
+    Boolean,
   );
+  if (
+    rows.some(
+      (r) => r.error || r.ok === false || r.success === false || r.dryRun,
+    )
+  )
+    return false;
+  if (
+    rows.some(
+      (r) =>
+        r.ok === true ||
+        r.success === true ||
+        (typeof r.messageId === "string" && r.messageId.trim()) ||
+        Number.isSafeInteger(r.messageId),
+    )
+  )
+    return true;
+  return null;
 }
 export function service(api, resolveChat) {
   if (!channel || !process.env.TRIP_GATEWAY_KEY || !dir) return;
@@ -176,7 +215,7 @@ export function service(api, resolveChat) {
             continue;
           }
           if (!item.claim || !item.text || !timer) continue;
-          const ok = await deliver(r, item.text).catch(() => false);
+          const ok = await deliver(r, item.text).catch(() => null);
           await call({ ...chat, op: "ack", claim: item.claim, ok });
         } catch {
           api.logger?.warn?.("暂时无法处理一条旅行订阅");

@@ -2,8 +2,9 @@ const hour = 3600000;
 export function quoteState(w, now = Date.now()) {
   const q = w.history?.[0];
   if (w.reference || w.coupon) return "仅作参考";
-  if (w.loginRequired || w.error) return "复查中断";
+  if (w.loginRequired) return "复查中断";
   if (w.candidates?.length || w.pendingReview) return "待人工核实";
+  if (w.error) return "复查中断";
   if (!q || !Number.isFinite(q.price) || q.price <= 0) return "尚无总价";
   if (
     !(w.hours > 0) ||

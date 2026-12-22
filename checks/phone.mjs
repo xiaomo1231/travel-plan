@@ -151,6 +151,12 @@ globalThis.fetch = async (url, opts) => {
   const context = JSON.parse(
     JSON.parse(opts.body).messages[1].content.split("\n")[0],
   );
+  if (Array.isArray(context)) {
+    assert.deepEqual(Object.keys(context[0]).sort(), ["day", "title"]);
+    return Response.json({
+      choices: [{ message: { content: "我们在山城走了两站。" } }],
+    });
+  }
   modelRequests.push(context.work);
   const plans = [
     {
@@ -702,6 +708,103 @@ try {
   await click("slipBook");
   await page.locator("dialog [data-a=keepSlip]").waitFor();
   assert.match(await title(), /本机票夹/);
+  await close();
+  if (await page.locator('[data-a="day"][data-id="0"]:visible').count())
+    await click("day", 0);
+  await page.evaluate(() => {
+    window.fixtureLocks = 0;
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: {
+        request: async () => {
+          window.fixtureLocks++;
+          const target = new EventTarget();
+          target.release = async () => {
+            window.fixtureLocks--;
+            target.dispatchEvent(new Event("release"));
+          };
+          return target;
+        },
+      },
+    });
+  });
+  await click("teamDone");
+  await click("followSteps");
+  await click("keepScreen");
+  await page.locator("[data-a=keepScreen][aria-pressed=true]").waitFor();
+  await page.locator(".walkSheet .direction").evaluate((node) => {
+    const event = (type, x) => {
+      const e = new Event(type, { bubbles: true });
+      e.touches = e.changedTouches = [{ clientX: x, clientY: 100 }];
+      node.dispatchEvent(e);
+    };
+    event("touchstart", 240);
+    event("touchend", 60);
+  });
+  await page.locator(".walkSheet .line").getByText(/第 2 /).waitFor();
+  await fits();
+  assert.equal(await page.evaluate(() => window.fixtureLocks), 1);
+  await close();
+  await page.waitForFunction(() => window.fixtureLocks === 0);
+  await click("followSteps");
+  await page.locator(".walkSheet .line").getByText(/第 2 /).waitFor();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({
+      animations: "disabled",
+      path: join(dir, "walk.png"),
+    });
+  await close();
+  await click("teamDone");
+  await click("pending");
+  await page.context().setOffline(false);
+  await click("retrySync");
+  await click("reviewProgress");
+  await fits();
+  await click("syncBatch");
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  const synced = await app("get");
+  assert.ok(synced.items.filter((x) => x.done).length >= 2);
+  assert.equal(await page.locator('[data-a="pending"]').count(), 0);
+  await click("settings");
+  await click("tab", 5);
+  await click("albumMenu");
+  await click("writeRecap");
+  await page.locator("dialog .recapChoices input").first().check();
+  await submit();
+  await page.locator("dialog [name=edition]").waitFor({ state: "attached" });
+  assert.equal(
+    await page.inputValue("dialog textarea"),
+    "我们在山城走了两站。",
+  );
+  assert.ok(!(await app("get")).recap);
+  await submit();
+  await page.locator(".recapCover").waitFor();
+  await click("photo");
+  await page.setInputFiles('dialog input[type="file"]', {
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({
+      animations: "disabled",
+      path: join(dir, "album.png"),
+    });
+  await click("enlargePhoto");
+  await page.locator(".photoFull").evaluate((img) => img.decode());
+  await close();
+  await click("albumMenu");
+  await click("albumFiles");
+  await click("zipPhotos", "all");
+  const [file] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByText("保存 ZIP", { exact: true }).click(),
+  ]);
+  assert.match(file.suggestedFilename(), /全部照片\.zip$/);
+  await close();
   assert.deepEqual(errors, []);
   console.log("手机流程、离线缓存和模拟平台检查完成");
   if (process.env.PHONE_CAPTURE) console.log(join(dir, "journey.png"));

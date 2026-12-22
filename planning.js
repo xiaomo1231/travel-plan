@@ -785,7 +785,10 @@ export function planningQueue({
       let found = cached;
       if (cached.length) j.hits++;
       else {
-        if (j.lookups >= j.queries.length + (j.budget || j.limit || 0)) {
+        if (
+          j.searchBlocked ||
+          j.lookups >= j.queries.length + (j.budget || j.limit || 0)
+        ) {
           j.queriesDone[q] = true;
           j.errors++;
           j.completed++;
@@ -796,7 +799,24 @@ export function planningQueue({
         step();
         try {
           found = await search(t, q, signal);
-        } catch {
+          j.connectionErrors = 0;
+        } catch (e) {
+          signal.throwIfAborted();
+          const rejected = [401, 402, 403, 429].includes(e.status);
+          j.connectionErrors = (j.connectionErrors || 0) + 1;
+          if (rejected || j.connectionErrors >= 3) {
+            j.searchBlocked = true;
+            const reason =
+              e.status === 429
+                ? "搜索服务限流"
+                : rejected
+                  ? "搜索服务拒绝访问，请核对授权和额度"
+                  : "连续三次未能连接搜索服务";
+            j.notes.push(
+              reason +
+                "。本次规划停止发起新检索，继续使用已有资料。未核实的地点请在出发前确认。",
+            );
+          }
           found = [];
         }
       }
@@ -888,6 +908,7 @@ export function planningQueue({
               },
             ),
             feedback: j.feedback,
+            ...(j.searchBlocked ? { searchUnavailable: true } : {}),
             catalog: j.catalog,
             ...payload,
           },

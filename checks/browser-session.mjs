@@ -169,7 +169,7 @@ try {
     r.fulfill({
       contentType: "text/html; charset=utf-8",
       body: `
-    <p>机票满减券 ¥5</p><div class="price">¥250</div>
+    <div class="flight-search-summary">单程 PVG → CKG 2031年3月2日 2位成人</div><p>机票满减券 ¥5</p><div class="price">¥250</div>
     <div class="flight-box">示例航空<div>9C6107 空客320</div><div>23:00 浦东机场T2</div><div>02:05 +1天 江北机场T3</div>
     <div class="flight-operate"><s class="price">¥460</s><span class="price">¥300</span>起 经济舱 订票</div></div>
     <div class="flight-box">示例航空 9C6123 10:30 13:30 售罄 <div class="flight-operate"><span class="price">¥210</span>起 订票</div></div>
@@ -184,6 +184,17 @@ try {
     [300],
   );
   assert.equal(flights[0].flightNumber, "9C6107");
+  assert.match(flights[0].snippet, /单程 PVG → CKG 2031年3月2日 2位成人/);
+  await air.evaluate(() =>
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      '<div class="search-condition">单程 PVG → CKG 2031年3月3日 2位成人</div>',
+    ),
+  );
+  assert.doesNotMatch(
+    (await air.evaluate(readDocument, "price")).cards[0].detail,
+    /2031年/,
+  );
   await air.setContent(`<div data-e2e="flight-item"><p>MF1234 10:20 11:50</p><span class="flightFare">¥280</span></div>
     <div data-e2e="flight-item"><p>MF1235 共享 MF1245 10:20 11:50</p><span class="flightFare">¥200</span></div>`);
   const altAir = await air.evaluate(readDocument, "price");

@@ -1,4 +1,4 @@
-const cache = "escape-v20";
+const cache = "escape-v21";
 self.onactivate = (e) =>
   e.waitUntil(
     Promise.all([
@@ -21,12 +21,14 @@ self.onactivate = (e) =>
       caches.delete("escape-v17"),
       caches.delete("escape-v18"),
       caches.delete("escape-v19"),
+      caches.delete("escape-v20"),
       self.clients.claim(),
     ]),
   );
 const files = [
   "/",
   "/app.js",
+  "/album.js",
   "/weather.js",
   "/stay.js",
   "/nights.js",

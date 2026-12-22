@@ -1,0 +1,12 @@
+page{background:#fffefa;color:#21292a;font-size:32rpx;line-height:1.65}
+.day{padding:52rpx 36rpx calc(50rpx + env(safe-area-inset-bottom));overflow-wrap:anywhere}
+.tag,.warn,.next .time{color:#ae361d;font-weight:600}
+.title{font-size:56rpx;font-weight:700;margin:14rpx 0 28rpx}
+.focus,textarea{background:#f7efdd;margin:28rpx 0;padding:28rpx;border-radius:18rpx;box-sizing:border-box;width:100%}
+.focus{font-size:39rpx;font-weight:600}
+.stop{display:flex;align-items:baseline;border-bottom:1rpx solid #e3e0d6;padding:26rpx 0}
+.time{width:134rpx;color:#426b66}
+.place{flex:1;min-width:0;font-weight:600}
+.sub{font-size:28rpx;color:#54615f;margin:12rpx 0;font-weight:400}
+button{margin:22rpx 0}
+button[type=primary]{background:#b83c23}

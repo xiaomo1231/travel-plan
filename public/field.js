@@ -341,3 +341,35 @@ export function variantReview(t, d, items) {
   };
 }
 export const types = ["车票", "航班", "住宿", "门票", "餐厅", "行李", "其他"];
+
+// Only progress additions can be combined. Reversals and bills need their
+// original, individual review. Validate the complete selection before writing.
+export function progressChecks(t, me, rows) {
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 80)
+    throw Error("一次可同步 1 至 80 项进度");
+  const ids = new Set();
+  return rows.map((r) => {
+    if (
+      !r ||
+      !["done", "pack"].includes(r.action) ||
+      r.p?.value !== true ||
+      typeof r.p.id !== "string" ||
+      ids.has(r.action + r.p.id)
+    )
+      throw Error("请逐条检查待同步的内容");
+    const stop = r.action === "done",
+      p = r.p;
+    ids.add(r.action + p.id);
+    const x = (stop ? t.items : t.tasks).find((o) => o.id === p.id);
+    if (
+      !x ||
+      p.wasTitle !== x.title ||
+      (stop &&
+        (p.wasDay !== x.d ||
+          p.wasTime !== x.time ||
+          (!x.done && (x.doneAt || null) !== (p.wasDoneAt || null))))
+    )
+      throw Error("原地点、时间或清单已变动，请单独核对");
+    return { x, stop, already: stop ? !!x.done : !!x.checked?.includes(me) };
+  });
+}

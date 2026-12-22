@@ -71,7 +71,7 @@ function toast(s) {
 async function request(action, data = {}, image = false) {
   let r = await fetch("/api", {
     method: "POST",
-    ...(["get", "done", "pack", "bill"].includes(action) &&
+    ...(["get", "done", "pack", "bill", "syncProgress"].includes(action) &&
     typeof AbortSignal.timeout === "function"
       ? {
           signal: AbortSignal.timeout(
@@ -154,7 +154,14 @@ function cache(x) {
           loginRequired,
           notice,
           ...w
-        }) => w,
+        }) => ({
+          ...w,
+          pendingReview: !!(
+            w.pendingReview ||
+            candidates?.length ||
+            loginRequired
+          ),
+        }),
       ),
       privateNotes: [],
       drafts: [],
@@ -380,25 +387,33 @@ const artLabel = (x) => {
 };
 function hydrate() {
   lucide.createIcons();
-  document.querySelectorAll("img[data-id]:not([src])").forEach(async (img) => {
-    if (offline) {
-      img.alt = "离线";
-      return;
-    }
-    try {
-      let url = URL.createObjectURL(
-        await request(
-          img.classList.contains("custom") ? "art" : "image",
-          { id: img.dataset.id },
-          true,
-        ),
-      );
-      img.onload = img.onerror = () => URL.revokeObjectURL(url);
-      img.src = url;
-    } catch {
-      img.alt = "加载失败";
-    }
-  });
+  document
+    .querySelectorAll("img[data-id]:not([src]):not([data-loading])")
+    .forEach(async (img) => {
+      if (offline) {
+        img.alt = "离线";
+        return;
+      }
+      try {
+        img.dataset.loading = "1";
+        let url = URL.createObjectURL(
+          await request(
+            img.classList.contains("custom") ? "art" : "image",
+            { id: img.dataset.id },
+            true,
+          ),
+        );
+        if (!img.isConnected) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        img.onload = img.onerror = () => URL.revokeObjectURL(url);
+        img.src = url;
+      } catch {
+        delete img.dataset.loading;
+        img.alt = "加载失败";
+      }
+    });
 }
 function openDay(index, mode = roadMode) {
   if (!Number.isInteger(index) || index < 0 || index >= days(t))
@@ -708,12 +723,7 @@ function tasks() {
   )}`;
 }
 function album() {
-  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div>${kit.memory(t)}<p>已走过 ${t.items.filter((x) => x.done).length} 个地点 · ${t.photos.length} 张照片</p><p>${t.items
-    .filter((x) => x.done)
-    .map((x) => esc(x.title))
-    .join(
-      " → ",
-    )}</p><div class="grid">${join(t.photos, (x) => `<figure><img data-id="${x.id}" alt="${esc(x.title)}"><p>${name(x.by)} · ${esc(x.title)}</p>${btn("photoSave", "保存照片", "download", "link", x.id)}</figure>`)}</div>`;
+  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div>${kit.memory(t)}`;
 }
 function stopForm(x = {}) {
   return (
@@ -2352,6 +2362,7 @@ async function mutate(a, p) {
       decide: p.accept ? "已换站，请核对新路程" : "已保留原安排",
       sendListings: "链接已送交队长，尚未开启监控",
       startPlan: "已在后台规划，完成后会提醒你",
+      syncProgress: "进度已同步",
       sharePlan: "小队现在可以投票了",
       batchRead: "已开始读取，完成后会提醒你",
       publishPlan: "主线已更新，原版保存在历史中",
@@ -2415,6 +2426,7 @@ document.onsubmit = async (e) => {
     a = e.submitter.value,
     p = Object.fromEntries(fd);
   if (p.date) p.d = (Date.parse(p.date) - Date.parse(t.start)) / 86400000;
+  if (a === "draftRecap") p.moments = fd.getAll("moment");
   if (a === "stayBlock") p.people = fd.getAll("people");
   if (a === "bill") p.who = fd.getAll("who");
   if (a === "create")
