@@ -414,6 +414,7 @@ ${cap(row(btn("checkPrice", w.page ? "复查网页" : "查现价", "refresh-cw",
   const web = imports(
     {
       get,
+      act,
       btn,
       field,
       area,

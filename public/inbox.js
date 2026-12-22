@@ -1,3 +1,4 @@
+import { phoneUI } from "./phone.js";
 const stamp = (n) =>
   new Date(n).toLocaleString("zh-CN", {
     month: "numeric",
@@ -9,6 +10,7 @@ const labels = {
   team: "小队",
   weather: "天气",
   journey: "行程",
+  brief: "简报",
   price: "价格",
   private: "队长待办",
 };
@@ -26,8 +28,20 @@ export function inboxUI({
   request,
   act,
   dialog,
+  remember,
 }) {
   let state;
+  const phone = phoneUI({
+    get,
+    esc,
+    btn,
+    row,
+    modal,
+    choice,
+    dialog,
+    remember,
+    request,
+  });
   function bell(t) {
     const count = t.inbox?.count || 0;
     return `<button type="button" data-a="inbox" class="noteBell" aria-label="旅行提醒，${count} 条未读"><i data-lucide="bell"></i>${count ? "<b>" + (count > 99 ? "99+" : count) + "</b>" : ""}</button>`;
@@ -58,7 +72,7 @@ export function inboxUI({
       ${v.queue?.length ? `<details><summary>待处理的提醒 · ${v.queue.length}</summary>${v.queue.map((x) => `<p>${{ ready: "等待发送", claimed: "网关处理中", failed: "提交失败", unknown: "未收到回执" }[x.status]} · ${esc(x.send)}</p>${["failed", "unknown"].includes(x.status) ? btn("retryNote", "核对后重发", "refresh-cw", "soft", v.id + ":" + x.seq) : ""}`).join("")}</details>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>投票和个人垫付需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(
@@ -90,6 +104,7 @@ export function inboxUI({
         (box.count
           ? btn("seeAll", "全部已读 · " + box.count, "check", "soft")
           : btn("inbox", "刷新", "refresh-cw", "link")) +
+          btn("phoneSettings", "手机通知", "bell", "soft") +
           (t.captain
             ? btn("remind", "提醒设置", "settings", "link") +
               btn("chat", "聊天连接", "messages-square", "link")
@@ -105,6 +120,7 @@ export function inboxUI({
     );
   }
   async function run(a, id) {
+    if (await phone(a)) return true;
     if (a === "inbox" || a === "chat") {
       await open(a === "chat");
       return true;
@@ -181,6 +197,7 @@ export function inboxUI({
         "会话权限",
         `<input type="hidden" name="id" value="${esc(v.id)}"><p>${esc(v.label)} · ${v.kind}</p><h3>允许分享的提醒</h3>` +
           choice("journey", "出发、汇合与现场变化", on("journey")) +
+          choice("brief", "每日简报（含集合点、首站和退房时间）", on("brief")) +
           choice("price", "已核实或接口返回的目标价、降幅", on("price")) +
           choice("team", "候选投票与主线变更（不发个人意见）", on("team")) +
           choice("weather", "降雨与高温", on("weather")) +
@@ -220,7 +237,12 @@ export function inboxUI({
           ) +
           choice("heat", "预报最高气温达到 35°C 时提醒", cfg.heat) +
           `<small>提前时间填 0 可关闭出发和汇合提醒。出发时间按下一站和已排交通估算。天气提醒覆盖今天到后天的旅行日。${t.weather ? "正在跟踪 " + esc(t.weather.place) : "尚未开启城市天气跟踪。"}</small>
-       <h3>聊天免打扰</h3>` +
+       <h3>每日简报</h3><small>留空即关闭。汇总集合、第一站、退房和预约提醒。要送到手机或群聊，还需在对应订阅里勾选「每日简报」。</small>` +
+          grid(
+            field("morning", "当天安排", cfg.morning || "", "time") +
+              field("evening", "次日准备", cfg.evening || "", "time"),
+          ) +
+          "<small>按目的地当地时间生成，保留 3 小时，最晚到当晚午夜。请避开免打扰时段。</small><h3>手机与聊天免打扰</h3>" +
           grid(
             field(
               "quietStart",
@@ -279,6 +301,7 @@ export async function slip(ticket) {
    ${info.ai ? `<details><summary>从付款截图识别</summary><p>请先遮住账号等敏感内容。点击识别后，截图会发给队长配置的模型。旅行服务不保存原图。</p><input aria-label="付款截图" type="file" accept="image/*"><button type="button" class="soft">同意识别一次</button></details>` : ""}
    <label>金额 · <span></span><input required type="number" inputmode="decimal" name="amount" step="0.01" min="0.01" max="9999999.99"></label>
    <label>用途和付款人<input name="text" required maxlength="80" placeholder="晚餐，小林垫付"></label>
+   ${info.personal ? '<label class="choice"><input type="checkbox" name="myPayment">由本私聊认领的成员垫付，按目的地今天记账</label>' : ""}
    <small>有效至 ${stamp(info.exp)}，仅可提交一次。请勿转发链接。</small>
    <button type="submit" class="primary submit">送交队长</button><p role="alert"></p></form>`;
     const form = main.querySelector("form"),

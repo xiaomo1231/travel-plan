@@ -13,6 +13,8 @@
 !guide-queue.js
 !bridge.js
 !monitor.js
+!discovery.js
+!push.js
 !media.js
 !prices.js
 !routes.js

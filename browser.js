@@ -1,3 +1,9 @@
+import {
+  searchTarget,
+  searchPage,
+  candidates,
+  visibleLinks,
+} from "./discovery.js";
 import { dianpingPage, readDianping, dianpingGuide } from "./dianping.js";
 import { virtual, createDisplay, authorizeWindow } from "./display.js";
 import { createServer } from "node:http";
@@ -418,12 +424,19 @@ export async function browse(code, p, scheduled = false) {
   try {
     let session = sessions.get(code);
     if (!p.retry) {
-      const target = sourceLink(
-        kind === "rooms"
-          ? "https://live.douyin.com/category/3_10000_2_2751"
-          : p.link,
-        kind,
-      );
+      const target =
+        kind === "discover"
+          ? searchTarget(p)
+          : sourceLink(
+              kind === "rooms"
+                ? "https://live.douyin.com/category/3_10000_2_2751"
+                : p.link,
+              kind,
+            );
+      if (target.manual && !visible)
+        throw Error(
+          "这家平台需要在专用窗口选择城市和搜索条件。请开启浏览窗口，或改用联网找链接。",
+        );
       const site = platformFor(target.source);
       const account = site && profile(code, site.id);
       const policy = account?.status();
@@ -433,6 +446,8 @@ export async function browse(code, p, scheduled = false) {
       if (scheduled && use && policy.blocked)
         return { reason: "需要重新登录或验证", loginRequired: true };
       session = await open(code, target, kind, visible, use ? account : null);
+      if (kind === "discover")
+        session.search = { ...target, remember: p.keepNote === true };
     }
     if (
       !session ||
@@ -496,6 +511,57 @@ export async function browse(code, p, scheduled = false) {
         });
       session.awaitingVerification = false;
       return result;
+    }
+    if (kind === "discover") {
+      const meta = session.search;
+      const remember = meta.remember ? p.onNote : undefined;
+      Object.assign(out, { mode: meta.mode, query: meta.query });
+      const here = page.url();
+      const denied = () => fail("平台要求登录或验证");
+      if (
+        /login|passport|verify|captcha/i.test(new URL(here).pathname) ||
+        /^(passport|login|verify)\./i.test(new URL(here).hostname)
+      )
+        return denied();
+      const guide = meta.mode === "攻略";
+      const tip =
+        "请在窗口中搜索「" +
+        meta.query +
+        "」，打开" +
+        (guide ? "作品或门店" : "酒店") +
+        "详情或列表，再重新读取当前页。";
+      if (!searchPage(meta, here)) {
+        if (p.retry) {
+          const items = candidates(
+            [{ url: here, title: await page.title() }],
+            meta.mode,
+            meta.source,
+            sourceLink,
+            remember,
+          );
+          if (items.length && here === page.url())
+            return success({ ...out, items });
+        }
+        return fail(visible ? tip : "未到达搜索页，请用平台分享链接导入。");
+      }
+      if (meta.manual && !p.retry) return fail(tip);
+      const snapshot = await page.evaluate(visibleLinks);
+      if (page.url() !== here) return fail("页面已跳转，请确认当前页面再读。");
+      if (snapshot.needsLogin) return denied();
+      const items = candidates(
+        snapshot.rows,
+        meta.mode,
+        meta.source,
+        sourceLink,
+        remember,
+      );
+      if (!items.length)
+        return fail(
+          visible
+            ? tip
+            : "未找到可见的详情链接，可换关键词或直接粘贴平台分享链接。",
+        );
+      return success({ ...out, items });
     }
     let target;
     try {

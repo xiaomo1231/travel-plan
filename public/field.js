@@ -92,7 +92,7 @@ export function commitment(t, r, items = t.items) {
   };
 }
 // Relative to local midnight on the reservation date. A negative value is the previous evening.
-export function accessTime(t, r) {
+export function accessTime(t, r, person) {
   const target = commitment(t, r);
   const manual = Number.isInteger(r.approach) && r.approach > 0;
   const route = r.stop ? plan(t, r.d) : null;
@@ -100,7 +100,7 @@ export function accessTime(t, r) {
     route?.items.findIndex((s) => s.id === r.stop && s.title === r.stopTitle) ??
     -1;
   const leg = i > 0 ? route.legs[i - 1] : null;
-  const hotel = i === 0 ? activeStay(t, r.d)?.out : null;
+  const hotel = i === 0 ? activeStay(t, r.d, person)?.out : null;
   const ride = leg?.choice;
   const travel = manual ? r.approach : (ride?.minutes ?? hotel?.minutes);
   const extra = manual
@@ -154,10 +154,10 @@ export function accessTime(t, r) {
     manual,
   };
 }
-export function preparation(t, d) {
+export function preparation(t, d, person) {
   return dueList(t, d + 1)
     .filter((r) => !r.done)
-    .map((r) => ({ r, v: accessTime(t, r) }))
+    .map((r) => ({ r, v: accessTime(t, r, person) }))
     .filter(({ v }) => !v.arrived && (v.leave ?? v.due) < 0);
 }
 export function delaySummary(t, d) {

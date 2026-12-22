@@ -1,4 +1,13 @@
-export function accessControl({ db, read, save, join, marker, pairing, uid }) {
+export function accessControl({
+  db,
+  read,
+  save,
+  join,
+  marker,
+  pairing,
+  uid,
+  revokeNotifications,
+}) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS invitations(id TEXT PRIMARY KEY,code TEXT NOT NULL,expires INTEGER NOT NULL)",
   );
@@ -84,6 +93,7 @@ export function accessControl({ db, read, save, join, marker, pairing, uid }) {
       );
       if (!key) throw Error("这台设备已经断开，或列表需要刷新");
       delete t.auth[key];
+      revokeNotifications?.(key);
       if (t.devices) delete t.devices[key];
       for (const [id, v] of pairing)
         if (v.code === t.code && v.me === me) pairing.delete(id);

@@ -1,3 +1,4 @@
+import { tripCalendar } from "./calendar.js";
 import { wander } from "./wander.js";
 import { forecastFor, timely, weatherWindows } from "./weather.js";
 import { stayStrip } from "./stay-ui.js";
@@ -52,6 +53,16 @@ export function onRoad({
   refresh,
   kit,
 }) {
+  const calendars = tripCalendar({
+    get,
+    modal,
+    field,
+    select,
+    esc,
+    btn,
+    row,
+    dialog,
+  });
   const explore = wander({
     get,
     request,
@@ -80,7 +91,7 @@ export function onRoad({
      <button data-a="viewMode" data-id="road" aria-pressed="${road}">在路上</button>
      <button data-a="viewMode" data-id="plan" aria-pressed="${!road}">完整日程</button>
      <span class="fill"></span>${local.active && local.index !== d ? btn("day", "回今天", "", "link", local.index) : ""}
-     ${btn("pocket", "随身夹", "tickets", "simple")}
+     ${btn("toggleMap", "地图", "map", "simple mobileMap")}${btn("pocket", "随身夹", "tickets", "simple")}
    </div>`;
   }
   const timeLine = (x) => {
@@ -116,9 +127,9 @@ export function onRoad({
     const stale = f && !timely(t, Date.now(), date);
     const rain = f && !stale && f.rain >= (t.monitor?.rain ?? 50);
     const wet = rain && weatherWindows(t, d).affected;
-    const soon = booking && accessTime(t, booking);
+    const soon = booking && accessTime(t, booking, t.me);
     const delay = delaySummary(t, d);
-    const prep = preparation(t, d);
+    const prep = preparation(t, d, t.me);
     const remaining = route.items.filter((o) => !o.done && o !== next);
     const shift = x.gap != null && x.gap < -5;
     const variants = (t.variants || []).filter((v) => v.d === d);
@@ -137,7 +148,7 @@ export function onRoad({
 
     return `<div class="roadDate">
     ${d > 0 ? btn("day", "前一天", "chevron-left", "iconOnly", d - 1) : "<span></span>"}
-    <button data-a="roadDates">${today ? "今天 · " : ""}第 ${d + 1} 天　${dateLabel(date)}${icon("chevron-down")}</button>
+    <button data-a="roadDates">${today ? "今天 · " : ""}第 ${d + 1} 天 <span>${dateLabel(date)}</span>${icon("chevron-down")}</button>
     ${d + 1 < days(t) ? btn("day", "后一天", "chevron-right", "iconOnly", d + 1) : "<span></span>"}
    </div>
    <div class="roadBody">
@@ -156,8 +167,7 @@ export function onRoad({
         : `<div class="roadFinish"><strong>${closed ? "今天走完了" : "今天还没排地点"}</strong>${closed ? row(btn("photo", "留张照片", "camera", "soft") + btn("tab", "核对账本", "wallet", "link", 3)) : row(btn("tab", "去路线工坊", "layers", "soft", 1) + cap(btn("edit", "添加安排", "plus", "link")))}</div>`
     }
     ${stayStrip(t, d, btn)}
-    ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚了，看看还赶得上吗" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}</div>` : ""}
-    ${shift && !get().offline ? btn("catchUp", "已经去过了？补登进度", "list-checks", "link") : ""}
+    ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚出发会影响哪几站" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}${shift && !get().offline ? btn("catchUp", "补登进度", "list-checks", "link") : ""}</div>` : ""}
     ${wet?.length ? btn("roadWeather", wet[0].time + " " + wet[0].title + " · 时段降水概率最高 " + wet[0].peak + "%", "cloud-rain", "fieldAlert") : ""}
     ${x.reports.length ? btn("changePlan", x.reports[0].title + " · " + x.reports[0].state, "bell", "fieldAlert", x.reports[0].id) : ""}
     ${delay.count ? btn("gather", delay.summary, "users", "fieldAlert", d) : ""}
@@ -195,7 +205,7 @@ export function onRoad({
       dueList(t, d)
         .filter((r) => !r.done)
         .find((r) => {
-          const v = accessTime(t, r);
+          const v = accessTime(t, r, t.me);
           return !v.arrived && (v.leave ?? v.due) < mins(delay.latest);
         });
     const head = active
@@ -252,11 +262,11 @@ export function onRoad({
             r.place,
             r.done
               ? "已办"
-              : accessTime(t, r).hint || commitment(t, r).by + " 前到",
+              : accessTime(t, r, t.me).hint || commitment(t, r).by + " 前到",
             r.id,
           ),
         ) || "<p>当天还没有车票、住宿或其他预约。</p>") +
-        join(preparation(t, d), ({ r, v }) =>
+        join(preparation(t, d, t.me), ({ r, v }) =>
           line(
             "booking",
             "moon",
@@ -266,7 +276,11 @@ export function onRoad({
             r.id,
           ),
         ) +
-        cap(btn("addBooking", "添加预约", "plus", "soft")) +
+        row(
+          cap(btn("addBooking", "添加预约", "plus", "soft")) +
+            btn("tripCalendar", "日历提醒", "calendar-days", "link", d) +
+            btn("slipBook", "本机票夹", "scan-line", "link"),
+        ) +
         `<h3>本机便签</h3><p class="localMemo">${esc(note || "可以记下寄存柜位置、楼层或酒店入口。")}</p>` +
         row(
           btn("memo", "编辑便签", "pencil", "link") +
@@ -549,7 +563,7 @@ export function onRoad({
   function booking(t, id) {
     const r = t.reservations?.find((x) => x.id === id);
     if (!r) throw Error("预约有变化，请刷新后查看");
-    const v = accessTime(t, r);
+    const v = accessTime(t, r, t.me);
     modal(
       r.kind + " · " + r.date,
       `<h3>${r.time}　${esc(r.title)}</h3><p>${esc(r.place)} · ${r.done ? "已完成" : v.by + " 前到场"}</p>${v.risk ? `<p class="warn">${esc(v.risk)}</p>` : ""}${!r.done && !v.arrived ? (v.hint ? `<div class="delayNotice"><b>${v.hint}</b><p>${esc(v.from)} · 路程 ${v.travel} 分钟${v.extra ? "，另留 " + v.extra + " 分钟" : ""} · 提前 ${r.buffer} 分钟到场</p></div>` : "<p>还没有抵达路程，请另留出门时间。</p>") : ""}<p class="localMemo">${esc(r.detail)}</p>` +
@@ -575,6 +589,7 @@ export function onRoad({
   async function run(a, id) {
     const { t, d, offline } = get();
     if (!t) return false;
+    if (calendars.run(a, id)) return true;
     if (await explore.run(a, id)) return true;
     switch (a) {
       case "aiDay":
@@ -933,6 +948,10 @@ export function onRoad({
   }
   async function submit(a, p) {
     const { t, d } = get();
+    if (a === "previewCalendar") {
+      calendars.preview(p);
+      return true;
+    }
     if (await explore.submit(a, p)) return true;
     if (a === "requestReroute") {
       await suggestDay(t, d, p);

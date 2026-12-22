@@ -1,3 +1,4 @@
+import { slipBook } from "./slips.js";
 import { billKey, mine, period } from "./nights.js";
 import { priceStay } from "./stay.js";
 import { forecastFor, weatherPanel, exposures } from "./weather.js";
@@ -247,6 +248,7 @@ async function refresh(force = false) {
   }
 }
 import { draw, closeMap, coords, focusStop, overview } from "./map.js";
+let mapReturn = 0;
 let showMap = false,
   placing = "",
   onlineMap = false,
@@ -544,7 +546,7 @@ ${t.round && !t.round.closed ? btn("goPlans", "路线投票 · " + t.round.count
 ${join(t.ideas, (x) => `<div class="entry"><small>${name(x.by)} · ${x.status || "待决定"}</small><h3>${esc(x.old.title)} → ${esc(x.alt.title)}</h3><p>D${x.alt.d + 1} ${x.alt.time}　${esc(x.why)}　${esc(x.alt.note)}</p>${x.around?.summary ? `<div class="swapNote"><b>${esc(x.around.summary.label)}</b><small>${esc(new Date(x.around.at).toLocaleString("zh-CN"))} · 高德相邻路段估算，未含餐费。${Date.now() - x.around.at > 3600000 ? "采纳后需重查路线。" : ""}</small>${join(x.around.summary.after.segments, (l) => `<p>${esc(l.from)} → ${esc(l.to)}　${l.mode ? esc(l.mode) + " " + l.minutes + " 分钟" : "待查"}</p>`)}${join(x.around.summary.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}</div>` : ""}${row(btn("vote", String(x.votes.length), "thumbs-up", x.votes.includes(t.me) ? "soft" : "", x.id) + btn("comment", "评论", "message-square", "", x.id) + cap(x.status ? "" : btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}</div>`)}`;
 }
 function ledger() {
-  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
+  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${x.payer ? esc(t.members.find((m) => m.id === x.payer)?.name || "成员") + " 垫付 · " : ""}${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}${btn("slipBook", "本机票夹", "scan-line", "soft")}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
 }
 function tasks() {
   const groups = ["出发准备", "行李", "出门前"];
@@ -735,7 +737,25 @@ function dayImage(text) {
   );
   return canvas.toDataURL("image/png");
 }
+const slips = slipBook({
+  get: () => ({ t, offline }),
+  btn,
+  act,
+  row,
+  field,
+  modal,
+  dialog,
+  esc,
+  request,
+  estimate: road.estimate,
+  queue: kit.queue,
+});
 const notices = inboxUI({
+  remember(tag) {
+    if (!session || session.pushTag === tag) return;
+    session.pushTag = tag;
+    ls.trips = JSON.stringify(trips);
+  },
   get: () => t,
   esc,
   btn,
@@ -824,7 +844,13 @@ function incomingShare() {
     const finish = (s) => {
       clearTimeout(timer);
       pipe.port1.close();
-      resolve(shareLinks(s));
+      resolve(
+        s instanceof Blob
+          ? s
+          : id === "fileError"
+            ? "fileError"
+            : shareLinks(s),
+      );
     };
     const timer = setTimeout(() => finish(""), 3000);
     pipe.port1.onmessage = (e) => finish(e.data);
@@ -836,6 +862,7 @@ async function act(a, id) {
     shareForm();
     return;
   }
+  if (await slips.run(a, id)) return;
   if (await shareControls(a, id)) return;
   if (await stays.run(a, id)) return;
   if (await bench.run(a, id)) return;
@@ -1051,9 +1078,11 @@ async function act(a, id) {
       overview();
       return;
     case "toggleMap":
+      if (!showMap) mapReturn = $("article")?.scrollTop || 0;
       showMap = !showMap;
       placing = "";
       render();
+      if (!showMap && $("article")) $("article").scrollTop = mapReturn;
       return;
     case "unlinkChat":
       if (confirm("解除后，该会话将停止查询和提醒。确认解除？")) {
@@ -1066,6 +1095,10 @@ async function act(a, id) {
       await act("bill");
       $("input[name=title]").value = value.text;
       $("input[name=amount]").value = value.amount;
+      if (value.payer && t.members.some((x) => x.id === value.payer))
+        dialog.querySelector("[name=payer]").value = value.payer;
+      if (value.spentOn)
+        dialog.querySelector("[name=spentOn]").value = value.spentOn;
       $("form").insertAdjacentHTML(
         "beforeend",
         `<input type="hidden" name="draft" value="${id}">`,
@@ -1694,9 +1727,13 @@ async function act(a, id) {
             "text",
             'required maxlength="120" placeholder="例如，今天的午餐"',
           ) +
-          (!offline
-            ? btn("receipt", "识别付款截图", "scan-line", "link")
-            : "") +
+          row(
+            (!offline && t.ai
+              ? btn("receipt", "识别付款截图", "scan-line", "link")
+              : "") +
+              btn("keepSlip", "暂存截图", "camera", "link") +
+              btn("slipBook", "本机票夹", "", "link"),
+          ) +
           '<label>付款人<select name="payer">' +
           join(
             t.members,
@@ -1955,6 +1992,10 @@ async function mutate(a, p) {
       return;
     }
     cache(x);
+    if (a === "bill" && p.localSlip)
+      await slips
+        .remove(t, p.entry)
+        .catch(() => toast("账单已同步，截图需在票夹中手动删除"));
     dialog.close();
     if (["startPlan", "sharePlan", "generate", "ballot"].includes(a)) {
       bench.select(0);
@@ -2087,6 +2128,11 @@ document.onsubmit = async (e) => {
   e.submitter.disabled = true;
   $("form [role=alert]").textContent = "正在处理，请稍候…";
   try {
+    if (a === "keepSlip") {
+      await slips.save({ ...p, file: form.sharedReceipt || p.file });
+      return;
+    }
+    if (a === "bill" && form.dataset.slip) p.localSlip = true;
     if (a === "sendGuides") {
       const owner = form.recipients[+p.recipient],
         links = shareLinks(p.links);
@@ -2226,7 +2272,21 @@ async function init() {
     sharedDay($("main"), share, request, esc);
     return;
   }
+  const alertTag = location.hash.match(/^#alert=([a-f0-9]{32})$/)?.[1];
+  const alerted = alertTag && trips.find((s) => s.pushTag === alertTag);
+  if (alertTag) history.replaceState(null, "", "/");
+  if (alerted) session = alerted;
   if (session) await refresh(true);
+  if (alertTag) {
+    if (alerted && session === alerted && t && !offline)
+      await act("inbox").catch(error);
+    else
+      toast(
+        offline
+          ? "网络恢复后，可点铃铛查看提醒。"
+          : "这台设备已断开该提醒，请重新连接旅行。",
+      );
+  }
   try {
     locked = (await (await fetch("/setup")).json()).locked;
   } catch {}
@@ -2242,6 +2302,7 @@ async function init() {
       );
     lucide.createIcons();
     if (
+      !alertTag &&
       !incoming &&
       !locked &&
       (!location.hash || location.hash === "#platforms")
@@ -2250,7 +2311,19 @@ async function init() {
   }
   if (incoming) {
     const links = await incoming;
-    shareForm(links);
+    if (links === "fileError")
+      modal(
+        "没收到图片",
+        "<p>请只分享一张 24 MB 以内的 JPG、PNG 或 WebP 图片。</p>",
+      );
+    else if (links instanceof Blob) {
+      if (t) await slips.incoming(links);
+      else
+        modal(
+          "还未连接旅行",
+          "<p>请先加入旅行，再从本机票夹选择这张图片。</p>",
+        );
+    } else shareForm(links);
     if (!links)
       dialog.querySelector("[role=alert]").textContent =
         "没有收到可读链接。请在原平台复制链接后粘贴。";

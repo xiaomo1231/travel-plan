@@ -142,6 +142,36 @@ export function noteAccess(entry) {
     target.searchParams.set("xsec_source", source);
   return target.href;
 }
+// Short-lived search-note parameters never become part of a public URL,
+// persisted job or cross-device session. Keep only notes selected for this flow.
+export function searchNotes() {
+  const active = new Map();
+  function remember(owner, entry) {
+    const url = noteAccess(entry);
+    if (!url || !owner) return;
+    const key = randomUUID();
+    const until = Date.now() + 10 * 60000;
+    if (active.size >= 300) active.delete(active.keys().next().value);
+    active.set(key, { owner, url, link: entry.link, until });
+    setTimeout(() => active.delete(key), 600000).unref();
+    return key;
+  }
+  function use(owner, keys, url) {
+    if (!owner || typeof keys !== "string" || !keys) return url;
+    for (const k of keys.split(",").slice(0, 6)) {
+      const row = active.get(k);
+      if (
+        row &&
+        row.owner === owner &&
+        row.until > Date.now() &&
+        row.link === url
+      )
+        return row.url;
+    }
+    return url;
+  }
+  return { remember, use };
+}
 export function guideQueue({ db, browse, read, extract, listen, notify }) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS guide_queue(code TEXT NOT NULL,id TEXT PRIMARY KEY,stamp TEXT NOT NULL,data TEXT NOT NULL);CREATE INDEX IF NOT EXISTS guide_queue_code ON guide_queue(code)",
@@ -213,7 +243,7 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
       count: spots?.length || 0,
     }));
   }
-  function begin(t, p) {
+  function begin(t, p, resolveNote = (url) => url) {
     const code = t.code;
     if (running.has(code)) throw Error("请等这一批读取完再添加");
     const saved = list(code);
@@ -254,7 +284,7 @@ export function guideQueue({ db, browse, read, extract, listen, notify }) {
       write(code, row);
       const inbox = p.useShared && t.guideInbox?.find((r) => r.url === link);
       const original = inbox && url === link && sharedURL(code, inbox);
-      return { row, url: original || url };
+      return { row, url: original || resolveNote(url) };
     });
     running.add(code);
     setImmediate(async () => {

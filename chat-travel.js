@@ -1,20 +1,30 @@
 import { randomBytes } from "node:crypto";
 import { tripAction } from "./trip-actions.js";
-import { meetFor, tripClock, rolls } from "./public/field.js";
+import {
+  meetFor,
+  tripClock,
+  rolls,
+  accessTime,
+  dueList,
+  preparation,
+} from "./public/field.js";
 import { scheduled, period, mine } from "./public/nights.js";
 import { activeStay, stayLine } from "./public/stay.js";
-import { days, day } from "./public/core.js";
+import { vote, results } from "./rounds.js";
+import { days, day, balances, settle, billParts } from "./public/core.js";
 
 export function memberChats(db, save) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS member_chats(link TEXT PRIMARY KEY,code TEXT NOT NULL,person TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(code,person,kind))",
   );
-  const codes = new Map();
+  const codes = new Map(),
+    pending = new Map();
   const get = (link) =>
     db
       .prepare("SELECT person FROM member_chats WHERE code=? AND link=?")
       .get(link.code, link.id)?.person;
   function forget(id) {
+    pending.delete(id);
     db.prepare("DELETE FROM member_chats WHERE link=?").run(id);
     for (const [pin, v] of codes) if (v.link === id) codes.delete(pin);
   }
@@ -64,13 +74,225 @@ export function memberChats(db, save) {
       )
       .all(t.code, me);
   }
+  function confirmable(link, person, type, details, message) {
+    const pin = randomBytes(3).toString("hex").toUpperCase();
+    const until = Date.now() + 300000;
+    for (const [id, v] of pending)
+      if (v.until <= Date.now()) pending.delete(id);
+    pending.set(link.id, {
+      code: link.code,
+      person,
+      pin,
+      type,
+      details,
+      until,
+    });
+    return (
+      message +
+      "\n5 分钟内发 /trip 确认" +
+      type +
+      " " +
+      pin +
+      " 生效。发 /trip 取消操作 可放弃。"
+    );
+  }
+  function ledger(t, person) {
+    const me = balances(t.members, t.bills, t.payments)[person];
+    const money = (n) => t.currency + " " + (n / 100).toFixed(2);
+    const name = (id) => t.members.find((x) => x.id === id)?.name || "成员";
+    const waiting = t.payments?.some((x) => x.status === "待收款人确认");
+    const lines = [
+      "已垫付 " + money(me.paid) + " · 应摊 " + money(me.owed),
+      "已转 " + money(me.sent) + " · 已收 " + money(me.received),
+      me.net
+        ? (me.net > 0 ? "净应收 " : "净应付 ") + money(Math.abs(me.net))
+        : "个人净额已平",
+    ];
+    if (waiting) lines.push("队内还有转账待确认，先在账本核对，避免重复转账。");
+    else {
+      const rows = settle(t.members, t.bills, t.payments, t.hub).filter(
+        (x) => x.from === person || x.to === person,
+      );
+      if (rows.length)
+        lines.push(
+          t.hub ? "统一收付建议" : "抵扣后建议",
+          ...rows.map(
+            (x) =>
+              (x.from === person
+                ? "转给 " + name(x.to)
+                : "向 " + name(x.from) + " 收取") +
+              " " +
+              money(x.amount),
+          ),
+          "请在账本核对后再操作。",
+        );
+    }
+    const drafts = (t.drafts || []).filter((x) => x.payer === person);
+    if (drafts.length)
+      lines.push(drafts.length + " 笔垫付草稿待队长确认，尚未计入。");
+    return lines.join("\n").slice(0, 1200);
+  }
+  function duplicate(t, value) {
+    const { payer, spentOn, text, amount } = value;
+    return (
+      (t.drafts || []).some(
+        (x) =>
+          x.payer === payer &&
+          x.spentOn === spentOn &&
+          x.text === text &&
+          x.amount === amount,
+      ) ||
+      t.bills.some(
+        (x) =>
+          x.spentOn === spentOn &&
+          x.title === text &&
+          billParts(x).paid[payer] === Math.round(amount * 100),
+      )
+    );
+  }
+  function decide(t, link, person, q) {
+    if (q === "取消操作") {
+      pending.delete(link.id);
+      return "当前私聊没有待确认的操作了。";
+    }
+    const ack = q.match(/^确认(投票|撤票|垫付)\s+([a-f0-9]{6})$/i);
+    if (q.startsWith("确认")) {
+      const v = pending.get(link.id);
+      if (
+        !ack ||
+        !v ||
+        v.code !== t.code ||
+        v.person !== person ||
+        v.until <= Date.now() ||
+        v.type !== ack[1] ||
+        v.pin !== ack[2].toUpperCase()
+      )
+        return "确认码不匹配、已使用或已过期，请重新发起。";
+      pending.delete(link.id);
+      if (v.type === "垫付") {
+        if (v.details.currency !== t.currency)
+          return "结算币种变了，请重新提交。";
+        if (duplicate(t, v.details)) return "已有相同消费，请在网页核对。";
+        const list = (t.drafts ??= []);
+        if (list.length >= 50) return "请队长先处理积压的草稿。";
+        list.push({
+          ...v.details,
+          id: randomBytes(12).toString("hex"),
+          kind: link.kind,
+        });
+        save(t);
+        return "已交队长核对。确认入账前不计入分摊。";
+      }
+      if (
+        t.round?.id !== v.details.round ||
+        t.round.closed ||
+        results(t, person).changed
+      )
+        return "候选或行程已变化，请在网页确认新方案。";
+      try {
+        vote(t, person, v.details);
+      } catch (e) {
+        return e.message;
+      }
+      save(t);
+      return v.details.remove
+        ? "已撤回整张选票。"
+        : "已选择方案 " +
+            (v.details.pick + 1) +
+            "，可以发 /trip 我的投票 核对。";
+    }
+    if (q === "我的账单" || q === "我该转给谁") return ledger(t, person);
+    if (q.startsWith("我垫付")) {
+      const match = q.match(/^我垫付\s+(\d{1,7}(?:\.\d{1,2})?)\s+(.{1,80})$/);
+      if (!match || !Number(match[1]))
+        return "请用旅行结算币种填写，例如 /trip 我垫付 68.50 晚餐";
+      const details = {
+        payer: person,
+        amount: Number(match[1]),
+        text: match[2].trim(),
+        spentOn: tripClock(t).date,
+        currency: t.currency,
+      };
+      if (duplicate(t, details)) return "已有相同消费，请在网页核对。";
+      return confirmable(
+        link,
+        person,
+        "垫付",
+        details,
+        details.spentOn +
+          " · 本人垫付 " +
+          t.currency +
+          " " +
+          details.amount.toFixed(2) +
+          " " +
+          details.text +
+          "\n将发给队长核对分摊。",
+      );
+    }
+    const r = results(t, person);
+    if (!r || r.closed) return "目前没有开放投票的方案。";
+    if (r.changed) return "本轮依据已变化，请先在网页核对。";
+    if (q === "我的投票")
+      return [
+        r.my ? "当前选了方案 " + (r.my.pick + 1) : "本轮还没投票",
+        ...t.plans.map(
+          (p, i) =>
+            i +
+            1 +
+            " · " +
+            String(p.name || "路线").slice(0, 55) +
+            " · " +
+            r.scores[i].total +
+            " 票\n" +
+            p.items
+              .slice(0, 4)
+              .map((x) => String(x.title).slice(0, 30))
+              .join(" → ") +
+            (p.items.length > 4 ? " 等 " + p.items.length + " 站" : ""),
+        ),
+        "发 /trip 投票 2 选择整条路线，或 /trip 撤票 撤回整张票。",
+      ]
+        .join("\n")
+        .slice(0, 1250);
+    const remove = q === "撤票",
+      pick = Number(q.match(/^投票\s*(\d+)$/)?.[1]) - 1;
+    if (remove && !r.my) return "本轮还没有投票。";
+    if (!remove && !t.plans[pick]) return "请发 /trip 我的投票 查看可选序号。";
+    if (!remove && r.my?.pick === pick) return "已经选择这条路线。";
+    return confirmable(
+      link,
+      person,
+      remove ? "撤票" : "投票",
+      {
+        remove,
+        pick,
+        round: r.id,
+        previous: r.my?.id || "",
+        days: r.my?.days,
+        note: r.my?.note,
+      },
+      remove
+        ? "将撤回整张票，包括每天的选择和留言。"
+        : "选择方案 " +
+            (pick + 1) +
+            " · " +
+            t.plans[pick].name +
+            "。保留已有的每日选择和留言。",
+    );
+  }
   function incoming(t, link, q) {
+    const decision =
+      /^(?:我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|确认(?:投票|撤票|垫付)(?:\s.*)?)$/.test(
+        q,
+      );
+
     const roll = q.match(
       /^(出发|已出发|到了|我到了|迟到|可能迟到|准备中)(?:\s+([01]\d|2[0-3])[:：]([0-5]\d))?$/,
     );
     if (
       !roll &&
-      !/^(认领|解除认领|我的报到|我的住宿(?:\s*\d+)?|明天我的住宿|我的行李)$/.test(
+      !decision &&
+      !/^(认领|解除认领|我的报到|我的(?:住宿|出发|预约)(?:\s*\d+)?|明天我的(?:住宿|出发|预约)|我的行李)$/.test(
         q,
       )
     )
@@ -102,13 +324,68 @@ export function memberChats(db, save) {
     }
     if (!person || !t.members.some((m) => m.id === person))
       return "请先发送 /trip 认领，并在本人旅行页确认。";
+    if (decision) return decide(t, link, person, q);
     const local = tripClock(t),
       d = local.active ? local.index : 0;
-    if (q.includes("住宿")) {
+    if (/住宿|我的出发|我的预约/.test(q)) {
       const n = q.includes("明天")
         ? local.index + 1
         : Number(q.match(/\d+/)?.[0] || d + 1) - 1;
       if (n < 0 || n >= days(t)) return "请核对行程天数。";
+      if (!q.includes("住宿")) {
+        const meeting = meetFor(t, n),
+          out = activeStay(t, n, person)?.out;
+        const me = rolls(t, n)[person];
+        const today = dueList(t, n)
+          .filter((x) => !x.done)
+          .map((r) => ({ r, v: accessTime(t, r, person) }));
+        const plans = [...today, ...preparation(t, n, person)];
+        return [
+          day(t, n) + " · " + local.zone,
+          meeting.place
+            ? [
+                meeting.confirmed ? "集合" : "首站参考",
+                meeting.time,
+                meeting.place,
+                me?.state,
+              ]
+                .filter(Boolean)
+                .join(" ")
+            : "",
+          out
+            ? "本人住处 · " + stayLine(out)
+            : "首站没有本人已查路线，请按实际起点导航。",
+          ...plans.map(({ r, v }) => {
+            const tomorrow = r.d !== n;
+            const leave = v.arrived
+              ? "已到关联地点"
+              : v.leave == null
+                ? "路程待核对"
+                : v.hint;
+            const late =
+              local.index === n &&
+              !v.arrived &&
+              (v.leave ?? v.due) + (tomorrow ? 1440 : 0) < local.min;
+            return [
+              (tomorrow ? "次日 " : "") + r.kind + " " + r.time,
+              tomorrow
+                ? "今晚 " + (v.hint || v.by + " 前到场").replace("前日 ", "")
+                : leave,
+              !tomorrow ? v.by + " 前到场" : "",
+              late ? "已过建议时间" : "",
+              v.risk,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          }),
+          !plans.length
+            ? "当天没有待办的全队预约。"
+            : "仅列全队预约。请按实际票面和现场安排核对。",
+        ]
+          .filter(Boolean)
+          .join("\n")
+          .slice(0, 1200);
+      }
       const list = scheduled(t, n).filter((x) => mine(x, person));
       if (!list.length) return "当天没有指名到你的住处，请联系队长。";
       const stay = activeStay(t, n, person);
@@ -201,7 +478,13 @@ export function memberChats(db, save) {
       (eta ? "，预计 " + eta + " 到" : "")
     );
   }
-  return { manage, forget, incoming };
+  return {
+    manage,
+    forget,
+    incoming,
+    claimed: (link) =>
+      ["微信私聊", "QQ私聊"].includes(link.kind) ? get(link) : undefined,
+  };
 }
 
 // A few common phrasings, intentionally local. Never infer write requests.

@@ -168,7 +168,7 @@ export function workshop({
       (x) => !batch.some((y) => y.original === x.url || y.link === x.url),
     );
     const failed = batch.filter((x) => x.state === "failed");
-    return `${row((t.captain ? btn("video", "链接与视频", "clapperboard", "soft") : "") + btn("shareLinks", t.captain ? "存链接" : "给队长发链接", "inbox", t.captain ? "" : "soft") + btn("myGuideProgress", "投递进度", "", "link") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
+    return `${row((t.captain ? btn("findGuidePages", "找攻略", "search", "soft") + btn("video", "链接与视频", "clapperboard") : "") + btn("shareLinks", t.captain ? "存链接" : "给队长发链接", "inbox", t.captain ? "" : "soft") + btn("myGuideProgress", "投递进度", "", "link") + btn("dianping", "大众点评", "bookmark-plus", "soft") + btn("note", "手动收藏", "plus") + cap((t.browser ? btn("batchForm", "批量读取", "layers") : "") + btn("search", "联网查资料", "search")))}
    ${
      chat.length
        ? `<div class="workHeading"><h3>攻略收件箱 · ${chat.length} 条待处理</h3>${btn("video", "查看全部", "inbox", "link")}</div>
@@ -236,7 +236,7 @@ export function workshop({
          ? routes(t)
          : section === 1
            ? library(t)
-           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("inbox", "提醒设置", "bell"))}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
+           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("findHotelPages", "找酒店", "bed") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("inbox", "提醒设置", "bell"))}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
    }</div>`;
   }
 

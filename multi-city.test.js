@@ -1,3 +1,4 @@
+import { accessTime } from "./public/field.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -272,6 +273,22 @@ test("私聊码限旅行、限一次，群不认领，撤销后丢失个人权�
   assert.throws(() => bridge.personal(t, "b", p));
   block(t, "old", t.start, t.end, { people: ["a"], all: false });
   assert.match(send("我的住宿 2"), /old/);
+  t.reservations = [
+    {
+      d: 1,
+      date: "2099-03-12",
+      time: "10:30",
+      buffer: 30,
+      approach: 25,
+      title: "私人票名",
+      kind: "车票",
+      note: "私人备注",
+    },
+  ];
+  const leave = send("我的出发 2");
+  assert.match(leave, /09:35 前出发/);
+  assert.doesNotMatch(leave, /私人/);
+  assert.match(send("我的出发 2", group), /请在已绑定的私聊/);
   assert.doesNotMatch(send("我的住宿 2", group), /old/);
   assert.match(send("解除认领"), /已解除/);
   assert.match(send("我的住宿 2"), /请先/);
@@ -308,4 +325,43 @@ test("只读问答只从共享信息取上一段交通", () => {
     ],
   };
   assert.match(shareAnswers(r)[2][1], /地铁 25 分钟/);
+});
+test("两组不同住处前往同一预约，个人随身夹按各自的通勤倒推", () => {
+  const t = trip();
+  block(t, "old", t.start, t.end, { all: false, people: ["a"], units: 1 });
+  block(t, "new", t.start, t.end, { all: false, people: ["b", "c"], units: 1 });
+  const r = {
+    d: 1,
+    date: "2099-03-12",
+    time: "10:30",
+    stop: "am1",
+    stopTitle: "车站",
+    buffer: 30,
+    kind: "车票",
+  };
+  t.reservations = [r];
+  t.stayRoutes = {};
+  for (const row of t.lodging.slice(0, 2)) {
+    const e = stayEdges(t, row, 1).find((x) => x.out);
+    t.stayRoutes[row.id] = {
+      [e.id]: {
+        key: e.key,
+        data: {
+          transit: {
+            minutes: row.id === "old" ? 12 : 40,
+            currency: "CNY",
+            price: 3,
+            transfers: 0,
+            steps: [],
+          },
+        },
+      },
+    };
+  }
+  const a = accessTime(t, r, "a"),
+    b = accessTime(t, r, "b");
+  assert.equal(a.travel, 12);
+  assert.equal(b.travel, 40);
+  assert.equal(a.leave - b.leave, 28);
+  assert.equal(accessTime(t, r).leave, b.leave);
 });

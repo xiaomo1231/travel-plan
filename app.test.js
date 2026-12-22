@@ -70,7 +70,37 @@ test("队员隔离、并发保护、匿名建议、队长审核与回滚", async
   assert.ok(
     (await call("platform", { ...m, op: "forget", id: "ctrip" })).error,
   );
-  assert.equal((await call("platforms", c)).accounts.length, 5);
+  const accounts = (await call("platforms", c)).accounts;
+  assert.deepEqual(accounts.map((x) => x.id).sort(), [
+    "bili",
+    "ctrip",
+    "dianping",
+    "douyin",
+    "meituan",
+    "red",
+  ]);
+  assert.ok(
+    (
+      await call("findLinks", {
+        ...m,
+        mode: "攻略",
+        sites: ["B站"],
+        query: "重庆",
+      })
+    ).error,
+  );
+  assert.ok(
+    (
+      await call("readPage", {
+        ...m,
+        kind: "discover",
+        site: "B站",
+        mode: "攻略",
+        query: "重庆",
+      })
+    ).error,
+  );
+  assert.equal((await call("phoneSettings", m)).active, false);
   assert.ok((await call("readPage", { ...m, kind: "rooms" })).error);
   assert.ok((await call("closePage", m)).error);
   assert.ok((await call("bagAdvice", { ...m, rev: t.rev, d: 0 })).error);

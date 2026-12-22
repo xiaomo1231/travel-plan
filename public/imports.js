@@ -1,3 +1,4 @@
+import { finder } from "./discover.js";
 import { wavData } from "./video.js";
 import { coords } from "./map.js";
 // Conservative local fallback for a creator's own bullets and time-coded itineraries.
@@ -39,6 +40,7 @@ export function listedStops(text) {
 export function imports(
   {
     get,
+    act,
     btn,
     field,
     area,
@@ -121,7 +123,9 @@ export function imports(
               r.reason && r.personal ? "primary" : "soft",
             ) + btn("endPage", "关闭浏览窗口", "x")
           : "") +
-        btn(actionFor(r.kind), "换个链接", "link") +
+        (r.kind === "discover"
+          ? btn("findAgain", "返回查找", "search", "link")
+          : btn(actionFor(r.kind), "换个链接", "link")) +
         btn("accounts", "平台登录", "key-round", "link"),
     );
   const display = (o) =>
@@ -304,8 +308,9 @@ export function imports(
     if (r.reason)
       return modal(
         "暂时没读到",
-        `<p>${esc(r.source)} · ${esc(r.reason)}</p><p>${r.loginRequired && r.retry ? "请在当前平台窗口亲自完成验证，回到原页面后点「重新读取当前页」。" : info(t)}</p>${controls(r)}${r.kind !== "rooms" ? btn("pastePage", "改用已复制的页面内容", "clipboard", "link") : ""}`,
+        `<p>${esc(r.source)} · ${esc(r.reason)}</p><p>${r.loginRequired && r.retry ? "请在当前平台窗口亲自完成验证，回到原页面后点「重新读取当前页」。" : info(t)}</p>${controls(r)}${!["rooms", "discover"].includes(r.kind) ? btn("pastePage", "改用已复制的页面内容", "clipboard", "link") : ""}`,
       );
+    if (r.kind === "discover") return discovery.present(t, r);
     if (r.rooms)
       return modal(
         "正在播的旅行频道",
@@ -341,7 +346,7 @@ export function imports(
     }
     modal(
       product === "优惠" ? "直播间里的优惠" : "核对页面金额",
-      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>${display(o)}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${o.check ? `<small>${esc(o.check)}</small>` : ""}${btn("saveOffer", o.reference ? (r.watch ? "查看说明" : "跟踪参考价") : "核对这一项", "check", "soft", i)}${!r.watch && r.kind === "price" && r.productLink && !o.reference && ["携程", "美团", "大众点评"].includes(r.source) ? btn("observeOffer", "只跟踪价格", "", "link", i) : ""}</section>`)}${controls(r)}`,
+      `<b>${esc(r.title)}</b><p>${esc(r.source)} · ${new Date(r.at).toLocaleString()}。页面可能同时出现原价、优惠、起价和单价，点击对应项核对。</p>${join(r.offers, (o, i) => `<section class="option"><b>${display(o)}　${esc(o.label)}</b><p>${esc(o.snippet)}</p>${o.projection?.label?.endsWith("估算") ? `<p>${esc(o.projection.label)} · 约 ${esc(o.currency)} ${esc(o.projection.amount)}，不含可能的额外费用</p>` : ""}${o.check ? `<small>${esc(o.check)}</small>` : ""}${btn("saveOffer", o.reference ? (r.watch ? "查看说明" : "跟踪参考价") : "核对这一项", "check", "soft", i)}${!r.watch && r.kind === "price" && r.productLink && !o.reference && ["携程", "美团", "大众点评"].includes(r.source) ? btn("observeOffer", "只跟踪价格", "", "link", i) : ""}</section>`)}${controls(r)}`,
     );
   }
   async function read(p, type, watch) {
@@ -367,7 +372,14 @@ export function imports(
           "<p>" +
             esc(e.message) +
             "</p>" +
-            btn(actionFor(p.kind || watch?.page), "返回", "arrow-left", "soft"),
+            btn(
+              p.kind === "discover"
+                ? "findAgain"
+                : actionFor(p.kind || watch?.page),
+              "返回",
+              "arrow-left",
+              "soft",
+            ),
         );
       return;
     }
@@ -382,7 +394,17 @@ export function imports(
         source: r.source,
         type,
         watch,
-        p: { kind: p.kind, link: p.link, id: p.id, interactive: p.interactive },
+        p: {
+          kind: p.kind,
+          mode: p.mode,
+          site: p.site,
+          keepNote: p.keepNote,
+          noteKeys: p.noteKeys,
+          query: p.query,
+          link: p.link,
+          id: p.id,
+          interactive: p.interactive,
+        },
       };
       resumeTimer = setTimeout(clearResume, 12 * 60 * 1000);
     } else if (!r.reason) clearResume();
@@ -663,6 +685,20 @@ export function imports(
       connecting = false;
     }
   }
+  const discovery = finder({
+    get,
+    btn,
+    field,
+    esc,
+    row,
+    choice,
+    modal,
+    act,
+    read,
+    request,
+    controls,
+    actions,
+  });
   Object.assign(actions, {
     dianping: (t) => {
       const topics = ["本地美食", "酒店民宿", "游玩攻略"];
@@ -764,6 +800,7 @@ export function imports(
        ${grid(field("match", hotel ? "房型关键词" : "航班号", "", "text", "required") + field("adults", hotel ? "每间成人" : "成人", hotel ? Math.min(9, stay?.block?.capacity || 2) : Math.min(9, t.size), "number", "required min=1 max=9"))}
        ${grid(field("dateIn", hotel ? "入住" : "出发", start, "date", "required") + (hotel ? field("dateOut", "离店", end, "date", "required") : ""))}
        ${hotel ? "" : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
+       ${hotel ? btn("findForMonitor", "从平台找这家酒店", "search", "link", stay?.id || "") : ""}
        ${area("links", hotel ? "每行一条酒店详情链接或携程酒店编号" : "其他航班列表链接 · 每行一条")}
        <small>每批最多 6 页。${hotel ? "支持携程、美团、大众点评。请选同一家酒店。" : "支持携程、美团的航班页面。"} 请粘贴已选好日期、人数的公开链接。不会提交订单。</small>
        ${grid(field("target", "提醒金额 · " + esc(t.currency), "", "number", "required min=0.01 step=0.01") + select("hours", "每隔多少小时复查", ["12", "24", "6", "3"]))}
@@ -1035,7 +1072,8 @@ export function imports(
       modal(
         "浏览器查价",
         row(
-          btn("testPlatform", "携程酒店", "bed", "soft", "hotel") +
+          btn("findHotelPages", "按名称找酒店", "search", "soft") +
+            btn("testPlatform", "携程酒店", "bed", "soft", "hotel") +
             btn("testPlatform", "携程机票", "plane", "soft", "air") +
             btn("testPlatform", "美团酒店", "search", "link", "meituan") +
             btn("dianping", "大众点评", "", "link"),
@@ -1116,6 +1154,10 @@ export function imports(
         : "",
     async submit(a, p) {
       const { t } = get();
+      if (a === "findLinks") {
+        await discovery.submit(t, p);
+        return true;
+      }
       if (a === "queuePages") {
         await mutate("queuePages", p);
         if (!document.querySelector("dialog[open]")) actions.watches(get().t);
@@ -1228,6 +1270,7 @@ export function imports(
           throw Error("一次只处理一项，请清空链接或取消本地文件");
         await read({
           kind: "guide",
+          noteKeys: p.noteKeys,
           link: p.link,
           audio: p.audio,
           start: p.start,

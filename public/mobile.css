@@ -925,3 +925,251 @@ a {
     margin-top: 16px;
   }
 }
+.phonePrefs fieldset {
+  padding: 0;
+  margin: 1.25rem 0 0.75rem;
+  border: 0;
+}
+.phonePrefs legend {
+  font-weight: 700;
+  padding: 0 0 0.35rem;
+}
+.phonePrefs label.choice {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  min-height: 48px;
+  margin: 0;
+  border-bottom: 1px solid #e5e0d6;
+  cursor: pointer;
+}
+.phonePrefs label.choice input {
+  margin: 0;
+  accent-color: #305c50;
+  width: 20px;
+  height: 20px;
+}
+.phonePrefs small {
+  display: block;
+  line-height: 1.55;
+  margin-bottom: 0.7rem;
+  color: #52635b;
+}
+.phonePrefs [role="status"] {
+  color: #305c50;
+  font-weight: 600;
+}
+.phonePrefs button {
+  min-height: 44px;
+}
+.siteChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+}
+.siteChoices .choice {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+.foundPages > div {
+  border-top: 1px solid #dedad0;
+  padding: 10px 0 0;
+}
+.foundPages label {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+  line-height: 1.55;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.foundPages input {
+  margin: 4px 0;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: #305c50;
+}
+.foundPages small {
+  color: #52635b;
+  display: block;
+}
+.foundPages > div > div,
+.foundFoot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.foundPages > div > div {
+  padding-left: 32px;
+}
+.foundPages a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
+  color: #305c50;
+}
+.foundPages button,
+.foundFoot button {
+  min-height: 44px;
+}
+.foundFoot {
+  position: sticky;
+  bottom: 0;
+  background: #fffefa;
+  border-top: 1px solid #dedad0;
+  padding: 10px 0 max(6px, env(safe-area-inset-bottom));
+}
+.pocketSlip {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid #e9e2d5;
+  border-radius: 0;
+  min-height: 58px;
+  background: none;
+  padding: 12px 2px;
+  gap: 12px;
+}
+.pocketSlip span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pocketSlip b {
+  flex-shrink: 0;
+  color: #305c50;
+}
+.pocketSlip small {
+  display: block;
+  color: #52635b;
+  font-weight: 400;
+}
+.slipPreview {
+  width: 100%;
+  height: auto;
+  max-height: 54vh;
+  object-fit: contain;
+  background: #f5f3ec;
+  margin-bottom: 0.8rem;
+}
+#groupQuestion {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  margin: 18px 0 6px;
+}
+#groupQuestion label {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+#groupQuestion input {
+  min-height: 46px;
+  font-size: 16px;
+  width: 100%;
+  border: 1px solid #b5b7af;
+  border-radius: 10px;
+  background: #fffefa;
+}
+#groupQuestion button {
+  min-height: 46px;
+  margin: 0;
+  background: #305c50;
+  color: #fffefa;
+  flex-shrink: 0;
+}
+.dayShare .quickQuestions {
+  margin-top: 14px;
+  gap: 6px;
+}
+.dayShare .quickQuestions button,
+.dayShare .shareAnswer button {
+  min-height: 44px;
+}
+.dayShare .shareAnswer {
+  overflow-wrap: anywhere;
+}
+label.calendarEntry {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding-block: 10px;
+  margin: 0;
+  border-bottom: 1px solid #e5e0d6;
+  min-height: 52px;
+}
+.calendarEntry input {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: #305c50;
+}
+.calendarEntry small {
+  display: block;
+  color: #52635b;
+  font-variant-numeric: tabular-nums;
+}
+.roadModes .mobileMap {
+  display: none;
+}
+@media (max-width: 850px) {
+  .workspace:not(.showing) > .toggle {
+    display: none;
+  }
+  .roadModes .mobileMap {
+    display: inline-flex;
+  }
+  .roadModes .simple {
+    white-space: nowrap;
+  }
+  .roadDate button:nth-child(2) {
+    gap: 6px;
+    padding-inline: 0;
+    letter-spacing: 0;
+    white-space: nowrap;
+    font-size: 15px;
+  }
+  .roadDate button:nth-child(2) span {
+    font-weight: 500;
+    color: #615949;
+  }
+  .roadTools button {
+    letter-spacing: 0;
+    font-size: 14px;
+  }
+  .roadBody {
+    padding-bottom: 24px;
+  }
+}
+@media (max-width: 360px) {
+  .roadDate {
+    padding-inline: 5px;
+  }
+  .roadDate button:nth-child(2) {
+    font-size: 14px;
+    gap: 4px;
+  }
+  .roadModes button {
+    padding-inline: 3px;
+  }
+  .roadModes .mobileMap svg {
+    display: none;
+  }
+  .roadModes .mobileMap {
+    min-width: 44px;
+  }
+  .roadModes {
+    gap: 2px;
+  }
+  .roadTools button {
+    font-size: 13px;
+    gap: 4px;
+  }
+}

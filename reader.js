@@ -25,6 +25,61 @@ export async function readDocument(kind) {
     )
   )
     return { reason: "平台暂时无法展示作品，或直播已结束" };
+  // Accept an explicitly labelled tax-inclusive total only when the same
+  // amount, without a competing price, appears in this one visible rate.
+  const totalIn = (raw, amount) => {
+    const s = raw.replace(/[\s,]/g, "").replace(/￥/g, "¥");
+    const matches = [...s.matchAll(/¥\d+(?:\.\d{1,2})?/g)];
+    if (
+      matches.length !== 1 ||
+      matches[0][0] !== amount.replace(/[\s,]/g, "").replace("￥", "¥") ||
+      /起价|元起|\d起|每人|每晚|单晚|均价|\/人|\/晚|券|返现|立减|优惠|折后|不含|另付|另计|未含|原价|需加|参考价/.test(
+        s,
+      )
+    )
+      return false;
+    return /(?:含税总价|含税合计|总价含税|税后总价|全程含税)[：:]?¥/.test(s);
+  };
+  const criteria = () => {
+    const labels = Array.from(
+      document.querySelectorAll(
+        'input[type="date"],[class*="checkin" i],[class*="checkout" i],[class*="check-out" i],[class*="stay-date" i]',
+      ),
+    )
+      .filter((x) => x.getClientRects().length)
+      .map((x) => x.value || x.innerText || "")
+      .filter((x) => x.length < 70);
+    const dates = [
+      ...new Set(
+        labels.flatMap((x) =>
+          [...x.matchAll(/(20\d\d)[./年-](\d\d?)[./月-](\d\d?)(?:日)?/g)].map(
+            (m) =>
+              m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0"),
+          ),
+        ),
+      ),
+    ];
+    const people = [
+      ...new Set(
+        [
+          ...body
+            .slice(0, 3000)
+            .matchAll(
+              /(\d+)\s*间(?:房)?\s*[,，· ]+\s*(\d+)\s*(?:位)?成人(?:\s*[,，· ]+\s*(\d+)\s*儿童)?/g,
+            ),
+        ].map(
+          (m) =>
+            m[1] + "间房 " + m[2] + "成人" + (m[3] ? " " + m[3] + "儿童" : ""),
+        ),
+      ),
+    ];
+    return [
+      dates.length === 2 ? dates.join(" 至 ") : "",
+      people.length === 1 ? people[0] : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
   // Mobile OTA lists render their booking button and price as siblings.
   // Only accept one live price inside a single identifiable flight.
   if (
@@ -77,6 +132,7 @@ export async function readDocument(kind) {
       seen.add(s);
       cards.push({
         airfare: true,
+        taxTotal: totalIn(s, [...fares][0]),
         name: [...flights][0],
         amount: [...fares][0],
         detail: s.slice(0, 300),
@@ -124,7 +180,13 @@ export async function readDocument(kind) {
         .replace(/\s+/g, " ")
         .replace(/ · 订票.*$/, "")
         .slice(0, 240);
-      cards.push({ airfare: true, name, amount, detail });
+      cards.push({
+        airfare: true,
+        name,
+        amount,
+        detail,
+        taxTotal: totalIn(info, amount),
+      });
       if (cards.length >= 60) break;
     }
     return { title, body: "", cards };
@@ -144,6 +206,7 @@ export async function readDocument(kind) {
       .map((el) => el.value.trim().match(/^(\d{1,2})月(\d{1,2})日/)?.[0])
       .filter(Boolean)
       .slice(0, 2);
+    const explicit = criteria();
     const party = body.match(/(\d+)间[,，]\s*(\d+)成人[,，]\s*(\d+)儿童/);
     const stay = [
       dates.length === 2 ? dates.join(" 至 ") : "",
@@ -188,7 +251,8 @@ export async function readDocument(kind) {
         hotel,
         name,
         amount,
-        stay,
+        stay: explicit.includes(" 至 ") ? explicit : stay,
+        taxTotal: totalIn(rate.innerText, amount),
         detail,
         average,
         dates,
@@ -217,7 +281,8 @@ export async function readDocument(kind) {
       ),
     ].filter((x) => x.getClientRects().length);
     if (hotel && rows.length) {
-      const cards = [];
+      const cards = [],
+        explicit = criteria();
       for (const row of rows) {
         const value = row.innerText;
         if (
@@ -291,6 +356,8 @@ export async function readDocument(kind) {
           hotel,
           name,
           ...(dates.length === 2 ? { dates, stay: dates.join(" 至 ") } : {}),
+          ...(explicit ? { stay: explicit } : {}),
+          taxTotal: totalIn(value, [...amounts][0]),
           amount: [...amounts][0],
           from: /\d\s*起/.test(value),
           average: /均价|每晚|\/晚/.test(value),
@@ -628,7 +695,7 @@ export function offersFrom(body, kind, cards) {
           {
             ...money,
             flightNumber: c.name,
-            label: "航班报价 · 税费待核对",
+            label: c.taxTotal ? "含税总价" : "航班报价 · 税费待核对",
             snippet: c.detail,
           },
         ];
@@ -641,7 +708,13 @@ export function offersFrom(body, kind, cards) {
             detail: c.detail,
             adults: c.adults,
             dates: c.dates,
-            label: c.average ? "每晚均价" : c.from ? "房型起价" : "房型报价",
+            label: c.average
+              ? "每晚均价"
+              : c.from
+                ? "房型起价"
+                : c.taxTotal
+                  ? "含税总价"
+                  : "房型报价",
             snippet: [c.hotel, c.name, c.stay, c.detail]
               .filter(Boolean)
               .join(" · "),

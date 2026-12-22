@@ -185,3 +185,59 @@ test("抖音单一作品链接丢弃动态流里的无关参数", () => {
     "https://www.douyin.com/video/123456789012345",
   );
 });
+test("旅行前夜简报按小队时区只发一次，改动更新正文，不含票务备注", (ctx) => {
+  const { t, monitor, id, send } = group(ctx);
+  t.monitor = settings({
+    zone: "Asia/Shanghai",
+    lead: 0,
+    rain: 50,
+    morning: "09:30",
+    evening: "20:30",
+    quietStart: "22:30",
+    quietEnd: "07:00",
+  });
+  const at = Date.parse("2098-12-31T12:30Z");
+  t.items[0].time = "11:00";
+  t.meet = t.items[0].title;
+  t.reservations = [
+    {
+      d: 0,
+      id: "flight",
+      kind: "航班",
+      date: t.start,
+      title: "票号隐私",
+      time: "01:30",
+      buffer: 120,
+      approach: 50,
+      note: "私人行李",
+    },
+  ];
+  monitor.update(t, { id, brief: true });
+  assert.match(send("订阅"), /已订阅/);
+  assert.match(send("订阅状态"), /次日准备 20:30/);
+  const entries = () =>
+    monitor.inbox(t, "a", true).rows.filter((x) => x.topic === "brief");
+  monitor.sync(t, at - 60000);
+  assert.equal(entries().length, 0);
+  monitor.sync(t, at);
+  const first = entries()[0];
+  assert.ok(first);
+  assert.match(first.send, /今晚 22:40/);
+  assert.doesNotMatch(first.send, /隐私|私人/);
+  t.meet = "东门";
+  monitor.sync(t, at + 60000);
+  assert.equal(entries()[0].seq, first.seq);
+  assert.match(entries()[0].send, /东门/);
+  assert.equal(
+    monitor
+      .inbox(t, "a", true)
+      .links[0].queue.filter((x) => x.seq === first.seq).length,
+    1,
+  );
+  monitor.sync(t, at + 180 * 60000);
+  assert.equal(entries().length, 0);
+  monitor.sync(t, at + 13 * 3600000);
+  assert.equal(entries()[0].ref, "0");
+  assert.match(entries()[0].title, /今日行程/);
+  assert.throws(() => settings({ ...t.monitor, evening: "25:00" }));
+});

@@ -73,7 +73,12 @@ export function leave(p) {
   return isNaN(+d) ? "" : d.toISOString().slice(0, 16).replace("T", " ");
 }
 export function sample() {
-  let start = new Date().toISOString().slice(0, 10);
+  const start = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
   return {
     title: "重庆漫游记",
     city: "重庆",

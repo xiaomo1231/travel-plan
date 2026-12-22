@@ -15,11 +15,18 @@ import {
   delaySummary,
 } from "./public/field.js";
 import { randomUUID } from "node:crypto";
-import { days } from "./public/core.js";
+import { day, days } from "./public/core.js";
 import { plan, clock, leaveBy } from "./public/legs.js";
 
 const hour = 3600000;
-const types = ["weather", "journey", "price", "team"];
+const topicNames = {
+  weather: "天气",
+  journey: "出发与汇合",
+  price: "价格",
+  team: "投票与主线",
+  brief: "每日简报",
+};
+const types = Object.keys(topicNames);
 export function settings(p) {
   const zone = String(p.zone || "")
     .trim()
@@ -40,7 +47,14 @@ export function settings(p) {
     throw Error("请核对降水阈值和提前时间");
   for (const v of [p.quietStart, p.quietEnd])
     if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw Error("请核对免打扰时间");
+  const morning = String(p.morning || ""),
+    evening = String(p.evening || "");
+  for (const v of [morning, evening])
+    if (v && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v))
+      throw Error("请核对简报时间");
   return {
+    morning,
+    evening,
     zone,
     rain,
     lead,
@@ -69,7 +83,7 @@ function local(zone, now) {
     min: +parts.hour * 60 + Number(parts.minute),
   };
 }
-function muted(cfg, now) {
+export function muted(cfg, now) {
   if (!cfg) return false;
   const { quietStart: a, quietEnd: b } = cfg,
     { hm } = local(cfg.zone, now);
@@ -458,6 +472,86 @@ function collect(t, now, job, batch) {
       t.guideInbox[0].id,
     );
   const d = (Date.parse(here.date) - Date.parse(t.start)) / 86400000;
+  // One short-lived issue per trip day and slot. Keep the same stamp when
+  // plans change so an unread digest updates in place instead of re-sending.
+  for (const slot of ["morning", "evening"]) {
+    const hm = cfg?.[slot];
+    if (!hm) continue;
+    const [h, m] = hm.split(":").map(Number),
+      start = h * 60 + m;
+    const until = Math.min(start + 180, 1440);
+    if (here.min < start || here.min >= until) continue;
+    const tomorrow = slot === "evening",
+      idx = d + Number(tomorrow);
+    if (idx < 0 || idx >= days(t)) continue;
+    const date = day(t, idx),
+      meet = meetFor(t, idx),
+      stops = plan(t, idx).items.filter((x) => !x.done);
+    const tickets = dueList(t, idx).filter((x) => !x.done);
+    const rooms = scheduled(t, idx).filter(
+      (x) => x.block && period(t, x).end === idx,
+    );
+    if (!stops.length && !tickets.length && !rooms.length && !meet.confirmed)
+      continue;
+    const first = stops[0],
+      time = rooms
+        .map((x) => x.block.outAt)
+        .filter(Boolean)
+        .sort()[0];
+    const clean = (x) =>
+      String(x || "")
+        .replace(/https?:\/\/\S+|[\r\n@<>]/gi, " ")
+        .slice(0, 45);
+    const parts = [
+      meet.confirmed && meet.place
+        ? ["集合", meet.time, clean(meet.place)].filter(Boolean).join(" ")
+        : "",
+      first
+        ? "还剩 " +
+          stops.length +
+          " 站" +
+          (meet.confirmed && meet.place === first.title
+            ? ""
+            : "，先到 " + first.time + " " + clean(first.title))
+        : "",
+      time ? "最早 " + time + " 退房，请核对行李" : "",
+      tickets.length ? tickets.length + " 项预约，请查看随身夹" : "",
+    ];
+    const access = tickets
+      .map((r) => accessTime(t, r))
+      .map((x) => ({ n: x.leave ?? x.due, leave: x.leave != null }))
+      .sort((a, b) => a.n - b.n)[0];
+    if (access) {
+      const ahead = access.n + (tomorrow ? 1440 : 0) - here.min;
+      parts.push(
+        ahead < 0
+          ? "最早准备时间已过，请先核对进度"
+          : "最早 " +
+              (tomorrow && access.n < 0
+                ? "今晚 " + clock(access.n).slice(-5)
+                : clock(access.n)) +
+              (access.leave ? " 前出发" : " 前到场"),
+      );
+    }
+    const sky = forecastFor(t, date);
+    const rain =
+      timely(t, now, date) && sky?.forecast?.find((x) => x.date === date);
+    if (rain && rain.rain != null) parts.push("降水概率 " + rain.rain + "%");
+    const text = parts.filter(Boolean).join("。");
+    const key = "brief:" + slot + ":" + date,
+      title = (tomorrow ? "明日准备" : "今日行程") + " · " + date;
+    put(
+      key,
+      "brief",
+      title,
+      text,
+      "day",
+      String(idx),
+      (until - here.min) * 60000,
+      key,
+      title + "\n" + text,
+    );
+  }
   for (const index of [d, d + 1]) {
     if (index < 0 || index >= days(t)) continue;
     const localMinute = here.min - 1440 * (index - d);
@@ -832,6 +926,41 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       Date.now(),
     );
     const p = get("SELECT * FROM prefs WHERE link=?", link.id);
+    if (q === "订阅状态") {
+      const cfg = read(link.code)?.monitor;
+      const topics = p.topics.split(",").filter((x) => types.includes(x));
+      return [
+        p.subscribed ? "此会话已订阅" : "此会话未订阅",
+        topics.length
+          ? "允许内容 · " + topics.map((x) => topicNames[x]).join("、")
+          : "请队长先在「聊天连接」选择权限。",
+        topics.includes("brief") && cfg?.morning
+          ? "当天简报 " + cfg.morning
+          : "",
+        topics.includes("brief") && cfg?.evening
+          ? "次日准备 " + cfg.evening
+          : "",
+        topics.includes("brief") && !cfg?.morning && !cfg?.evening
+          ? "队长尚未设置每日简报时间。"
+          : "",
+        cfg
+          ? cfg.zone +
+            (cfg.quietStart !== cfg.quietEnd
+              ? " · 免打扰 " + cfg.quietStart + " 至 " + cfg.quietEnd
+              : "")
+          : "",
+        p.lastFail > (p.lastOut || 0)
+          ? "有提醒投递未确认，可发 /trip 提醒 查询。"
+          : "",
+        p.subscribed
+          ? "发 /trip 退订 停止推送。"
+          : topics.length
+            ? "发 /trip 订阅 开启。"
+            : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
     if (q === "订阅") {
       if (!canSubscribe)
         return "此网关未打开主动提醒。可发送 /trip 提醒 查询。";

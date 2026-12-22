@@ -1,4 +1,4 @@
-const cache = "escape-v16";
+const cache = "escape-v17";
 self.onactivate = (e) =>
   e.waitUntil(
     Promise.all([
@@ -17,6 +17,7 @@ self.onactivate = (e) =>
       caches.delete("escape-v13"),
       caches.delete("escape-v14"),
       caches.delete("escape-v15"),
+      caches.delete("escape-v16"),
       self.clients.claim(),
     ]),
   );
@@ -46,6 +47,9 @@ self.oninstall = (e) =>
           "/app.webmanifest",
           "/escape.svg",
           "/inbox.js",
+          "/phone.js",
+          "/calendar.js",
+          "/slips.js",
           "/core.js",
           "/rooms.js",
           "/expenses.js",
@@ -62,6 +66,7 @@ self.oninstall = (e) =>
           "/bags.js",
           "/video.js",
           "/imports.js",
+          "/discover.js",
           "/extras.js",
           "/cq.json",
           "/stamps.webp",
@@ -78,10 +83,23 @@ self.onmessage = (e) => {
   const id = e.data.id,
     entry = pending.get(id);
   pending.delete(id);
-  e.ports[0].postMessage(entry?.until > Date.now() ? entry.text : "");
+  e.ports[0].postMessage(
+    entry?.until > Date.now() ? entry.file || entry.text : "",
+  );
 };
 async function receive(request) {
   const data = await request.formData();
+  const file = data.get("receipt");
+  if (
+    file &&
+    (!/^image\/(jpeg|png|webp)$/.test(file.type) ||
+      file.size > 24000000 ||
+      data.getAll("receipt").length !== 1)
+  )
+    return Response.redirect(
+      new URL("/#receive=fileError", self.location.origin).href,
+      303,
+    );
   const text = ["url", "text", "title"]
     .map((k) => data.get(k))
     .filter((x) => typeof x === "string")
@@ -89,7 +107,8 @@ async function receive(request) {
     .slice(0, 24576);
   const id = crypto.randomUUID();
   if (pending.size >= 8) pending.delete(pending.keys().next().value);
-  pending.set(id, { text, until: Date.now() + 60000 });
+  if (file) for (const [k, v] of pending) if (v.file) pending.delete(k);
+  pending.set(id, { text, file, until: Date.now() + 60000 });
   setTimeout(() => pending.delete(id), 60000);
   return Response.redirect(
     new URL("/#receive=" + id, self.location.origin).href,
@@ -113,4 +132,28 @@ self.onfetch = (e) => {
     new URL(e.request.url).origin === self.location.origin
   )
     e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+};
+self.onpush = (e) => {
+  let data;
+  try {
+    data = e.data.json();
+  } catch {
+    return;
+  }
+  if (!/^[a-f0-9]{32}$/.test(data?.tag) || typeof data.body !== "string")
+    return;
+  e.waitUntil(
+    self.registration.showNotification("出逃计划", {
+      body: data.body.slice(0, 100),
+      icon: "/escape.svg",
+      tag: "trip-" + data.tag,
+      data: { tag: data.tag },
+    }),
+  );
+};
+self.onnotificationclick = (e) => {
+  const tag = e.notification.data?.tag;
+  e.notification.close();
+  if (/^[a-f0-9]{32}$/.test(tag))
+    e.waitUntil(self.clients.openWindow("/#alert=" + tag));
 };

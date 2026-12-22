@@ -121,6 +121,15 @@ export function makeBridge(db, read, save, monitor, guides) {
       const pass = tickets.get(token);
       if (!enabled || !pass || pass.exp <= Date.now() || !allowed(pass.link))
         throw Error("链接已使用或过期，请重新发送 /trip 晒单");
+      if (
+        pass.payer &&
+        personal.claimed({
+          id: pass.link,
+          code: pass.code,
+          kind: pass.kind,
+        }) !== pass.payer
+      )
+        throw Error("个人关联有变，请重新发送 /trip 晒单");
       if (action === "scan") {
         if (pass.scanned) throw Error("每个链接只能识别一次，请手动核对");
         const now = Date.now();
@@ -199,6 +208,7 @@ export function makeBridge(db, read, save, monitor, guides) {
           link: link.id,
           code: link.code,
           kind,
+          payer: personal.claimed(link),
           exp: Date.now() + 600000,
         });
         return (
@@ -240,7 +250,9 @@ export function makeBridge(db, read, save, monitor, guides) {
         if (t.round.closed) return "本轮已经结束，请以网页主线为准。";
         const votes = Object.values(t.ballots || {});
         return [
-          "已有 " + votes.length + " 人提交选择。请在旅行网页的路线工坊投票。",
+          "已有 " +
+            votes.length +
+            " 人提交选择。可在路线工坊投票，已认领的私聊可发 /trip 我的投票。",
           ...t.plans.map(
             (v, i) =>
               "方案 " +
@@ -575,6 +587,34 @@ export function makeBridge(db, read, save, monitor, guides) {
         if (!l) {
           const e = activeStay(t, next.d)?.out;
           if (e) return stayLine(e) + "，请核对当天交通。";
+          const onward = legs.find((x) => x.a.id === next.id && !x.b.done);
+          const meet = meetFor(t, next.d);
+          const leg = onward?.choice;
+          return [
+            (meet.confirmed && meet.place === next.title
+              ? "集合 · "
+              : "首站 · ") + line(next),
+            "到首站请按个人出发地导航，预留路程和进站时间。",
+            bagResult(t, next)?.title,
+            leg
+              ? "离开" +
+                next.title +
+                "去" +
+                onward.b.title +
+                "，建议 " +
+                clock(leg.latest) +
+                " 前出发，" +
+                names[leg.mode] +
+                "约 " +
+                leg.minutes +
+                " 分钟。" +
+                (local.index === next.d && local.min > leg.latest
+                  ? "已过建议时间，请核对进度。"
+                  : "")
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
         }
         if (!c) return "这段还没有核实的路线，请先查看地图。";
         return [
@@ -626,7 +666,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 认领 · /trip 我的住宿 · /trip 我的报到 · /trip 我的行李 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 晚15分钟出发 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 晚15分钟出发 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

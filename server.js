@@ -1,3 +1,5 @@
+import { discovery } from "./discovery.js";
+import { sourceLink } from "./browser.js";
 import { routeCity } from "./public/nights.js";
 import {
   exposures,
@@ -16,10 +18,12 @@ import {
 } from "./public/outing.js";
 import { checkStay, manageStay, compact } from "./stays.js";
 import { stayContext } from "./public/stay.js";
+import { phoneNotices } from "./push.js";
 import { accessControl } from "./access.js";
 import { remaining, normalizeOptions } from "./reroute.js";
 import {
   guideQueue,
+  searchNotes,
   finishInbox,
   guideProgress,
   inboxGuides,
@@ -79,6 +83,7 @@ import { coords } from "./public/map.js";
 import { applyBag, baggage, bagKey, bagResult } from "./public/bags.js";
 import { lookup, places, around, pointOk } from "./routes.js";
 import {
+  leadFor,
   queuePages,
   attachPrices,
   makeWatch,
@@ -109,6 +114,7 @@ const jobs = planningQueue({
   lookup,
   notify: updateNotices,
 });
+const foundNotes = searchNotes();
 const guides = guideQueue({
   db,
   read,
@@ -124,6 +130,7 @@ const monitor = createMonitor(
   (t) => jobs.status(t),
   (t) => guides.summary(t.code),
 );
+const phone = phoneNotices({ db, read, inbox: monitor.inbox });
 const bridge = makeBridge(db, read, save, monitor, guides);
 const refreshNotices = () => {
   try {
@@ -134,6 +141,7 @@ const refreshNotices = () => {
       )
       .all())
       updateNotices(read(code));
+    void phone.tick().catch(() => console.warn("设备提醒调度暂时中断"));
   } catch {
     console.warn("暂时无法更新提醒");
   }
@@ -143,7 +151,16 @@ setInterval(refreshNotices, 60000).unref();
 const imageBase = process.env.IMAGE_BASE || "https://api.openai.com/v1";
 const uid = () => randomBytes(16).toString("hex");
 const pairing = new Map();
-const access = accessControl({ db, read, save, join, marker, pairing, uid });
+const access = accessControl({
+  db,
+  read,
+  save,
+  join,
+  marker,
+  pairing,
+  uid,
+  revokeNotifications: phone.forget,
+});
 const hostKey = process.env.HOST_KEY;
 // Only a fixed, independently authenticated remote desktop client. Never proxy its traffic.
 const desktopKey = Buffer.from(process.env.TRAVEL_DESKTOP_KEY || "");
@@ -311,11 +328,16 @@ async function remote(url, body, key, signal) {
   check(res.ok, "外部服务返回 " + res.status + "，请检查模型、余额和密钥");
   return res.json();
 }
-async function search(t, q, signal) {
+async function search(t, q, signal, domains) {
   check(t.searchKey, "请先配置 Tavily 搜索密钥");
   const r = await remote(
     "https://api.tavily.com/search",
-    { query: q, max_results: 6, search_depth: "advanced" },
+    {
+      query: q,
+      max_results: domains ? 10 : 6,
+      search_depth: "advanced",
+      ...(domains ? { include_domains: domains } : {}),
+    },
     t.searchKey,
     signal,
   );
@@ -856,6 +878,7 @@ async function api(p, res) {
       return {
         currency: t.currency,
         ai: !!t.key && !pass.scanned,
+        personal: !!pass.payer,
         exp: pass.exp,
       };
     if (a === "slipScan") {
@@ -877,7 +900,15 @@ async function api(p, res) {
       !drafts.some((x) => x.text === text && x.amount === amount),
       "已有相同草稿，请先核对",
     );
-    drafts.push({ id: uid(), kind: pass.kind, text, amount });
+    drafts.push({
+      id: uid(),
+      kind: pass.kind,
+      text,
+      amount,
+      ...(pass.payer && p.myPayment === "on"
+        ? { payer: pass.payer, spentOn: tripClock(t).date }
+        : {}),
+    });
     save(t);
     bridge.revoke(pass.link);
     return { ok: true };
@@ -924,6 +955,7 @@ async function api(p, res) {
               ? "建议带伞，出发前再看天气。"
               : "出门前请再核对天气。")
           : "",
+      zone: tripClock(v).zone,
       rideMinutes: minutes,
       rideIncomplete: legs.some((l) => !l.choice),
       expires: share.expires,
@@ -935,12 +967,14 @@ async function api(p, res) {
           .join(" ");
       })(),
       bags: bagResult(v, items[0])?.title,
-      items: items.map(({ title, time, done }, i) => {
+      items: items.map(({ title, time, done, category }, i) => {
         const c = legs[i]?.choice;
         return {
           title,
           time,
           done: !!done,
+          ...(category === "用餐" ? { meal: true } : {}),
+          ...(c ? { leave: c.latest, minutes: c.minutes } : {}),
           ride: c
             ? names[c.mode] +
               " " +
@@ -982,11 +1016,16 @@ async function api(p, res) {
     }
     return view(t, me);
   }
+  if (["phoneSettings", "phoneOn", "phoneOff"].includes(a))
+    return phone.settings(t, me, p);
+  if (a === "phoneSample") return phone.sample(p);
   if (a === "myGuideProgress")
     return { text: guideProgress(t, "web:" + me, guides.summary(t.code)) };
   if (a === "batchRead") {
     check(cap && enabled, "需要队长启用部署机浏览器");
-    guides.begin(t, p);
+    guides.begin(t, p, (url) =>
+      foundNotes.use(marker([t.code, p.token]), str(p.noteKeys, 260), url),
+    );
     return view(t, me);
   }
   if (a === "guideDraft") {
@@ -1219,6 +1258,15 @@ async function api(p, res) {
     check(cap && ["deal", "price"].includes(p.kind));
     return { offers: offersFrom(required(p.text, 10000), p.kind) };
   }
+  if (a === "findLinks") {
+    check(cap, "请由队长查找平台链接");
+    check(t.searchKey, "请先在服务设置中填写 Tavily 密钥");
+    return discovery(
+      p,
+      (q, domains) => search(t, q, AbortSignal.timeout(24000), domains),
+      sourceLink,
+    );
+  }
   if (a === "readPage" || a === "closePage") {
     check(cap, "仅队长可使用部署机浏览器");
     if (a === "closePage") {
@@ -1236,7 +1284,19 @@ async function api(p, res) {
     }
     const result = await browse(t.code, {
       kind: str(p.kind, 10),
-      link: str(p.link, 4096),
+      mode: str(p.mode, 10),
+      site: str(p.site, 20),
+      query: str(p.query, 102),
+      keepNote: p.keepNote === true,
+      onNote: (entry) => foundNotes.remember(marker([t.code, p.token]), entry),
+      link:
+        p.kind === "guide"
+          ? foundNotes.use(
+              marker([t.code, p.token]),
+              str(p.noteKeys, 260),
+              str(p.link, 4096),
+            )
+          : str(p.link, 4096),
       retry: str(p.retry, 50),
       audio: !!p.audio,
       start: p.start,
@@ -1942,7 +2002,7 @@ async function api(p, res) {
               "请检查目标金额",
             );
             w.target = +p.target;
-            if (w.lead?.price > w.target) delete w.lead;
+            leadFor(w);
             if (w.alert?.price > w.target) delete w.alert;
             if (!quoteState(w) && w.history[0].price <= w.target)
               w.alert = w.history[0];
@@ -2507,6 +2567,9 @@ const files = {
   "/mobile.css": "text/css",
   "/app.webmanifest": "application/manifest+json",
   "/escape.svg": "image/svg+xml",
+  "/calendar.js": "text/javascript",
+  "/slips.js": "text/javascript",
+  "/phone.js": "text/javascript",
   "/inbox.js": "text/javascript",
   "/app.js": "text/javascript",
   "/core.js": "text/javascript",
@@ -2520,6 +2583,7 @@ const files = {
   "/rhythm.js": "text/javascript",
   "/legs.js": "text/javascript",
   "/bags.js": "text/javascript",
+  "/discover.js": "text/javascript",
   "/imports.js": "text/javascript",
   "/video.js": "text/javascript",
   "/extras.js": "text/javascript",

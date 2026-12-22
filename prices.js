@@ -279,6 +279,47 @@ export function confirmPrice(t, w, p) {
   if (q.price <= w.target) w.alert = q;
   w.version = randomUUID();
 }
+// Only compare like units. A unit projection can be a private prompt to
+// investigate, never a verified quote, historical total or plan budget.
+export function projectedRate(w, o) {
+  if (
+    w.reference ||
+    w.page === "deal" ||
+    o.reference ||
+    !Number.isFinite(o.price) ||
+    o.price <= 0 ||
+    o.label === "优惠或原价"
+  )
+    return null;
+  if (o.label === "含税总价") return { amount: o.price, label: o.label };
+  const nights = (Date.parse(w.end) - Date.parse(w.date)) / 86400000;
+  const units = w.hotel ? nights : w.adults;
+  if (!Number.isInteger(units) || units <= 0) return null;
+  if (units === 1) return { amount: o.price, label: o.label };
+  const text = o.label + " " + o.snippet;
+  if (/原价|立减|返现|优惠券|补贴|满减|税费另计|划线/.test(text)) return null;
+  if (w.hotel ? !/每晚|单晚|\/晚/.test(text) : !/每人|\/人|人均/.test(text))
+    return null;
+  return {
+    amount: (Math.round(o.price * 100) * units) / 100,
+    label: o.label + " × " + units + (w.hotel ? " 晚" : " 人") + " 估算",
+  };
+}
+export function leadFor(w) {
+  const first = (w.candidates || [])
+    .filter((x) => !x.eligible)
+    .map((x) => ({ x, total: projectedRate(w, x) }))
+    .filter((v) => v.total && v.total.amount <= w.target)
+    .sort((a, b) => a.total.amount - b.total.amount)[0];
+  if (!first) {
+    delete w.lead;
+    return;
+  }
+  const { x, total } = first;
+  const stamp = [total.amount, total.label, x.snippet].join("|");
+  if (w.lead?.stamp !== stamp)
+    w.lead = { price: total.amount, label: total.label, stamp, at: w.checked };
+}
 export function filterPage(w, data) {
   if (data.reason) throw Error(data.reason);
   const compact = (x) =>
@@ -420,6 +461,7 @@ export function filterPage(w, data) {
     if (o.label !== "含税总价" || o.reference) missing.push("含税总价");
     found.push({
       ...o,
+      projection: projectedRate(w, o),
       eligible: !missing.length,
       check: missing.length
         ? "待核对" + missing.join("、")
@@ -429,7 +471,11 @@ export function filterPage(w, data) {
   if (!found.length)
     throw Error("未见币种、日期、人数与关键词相符的报价，保留上次记录");
   return found
-    .sort((a, b) => Number(b.eligible) - Number(a.eligible))
+    .sort(
+      (a, b) =>
+        Number(b.eligible) - Number(a.eligible) ||
+        (a.projection?.amount ?? Infinity) - (b.projection?.amount ?? Infinity),
+    )
     .slice(0, 8);
 }
 export function parseQuote(w, json) {
@@ -710,20 +756,7 @@ export function attachPrices(db, read, save, readPage = browse) {
         now.personal = personal;
         now.candidates = result || [];
         observePage(now, result);
-        const leads = (result || []).filter(
-          (x) => !x.eligible && x.price <= w.target && !w.reference,
-        );
-        const hit = leads.sort((a, b) => a.price - b.price)[0];
-        if (hit) {
-          const stamp = [hit.price, hit.label, hit.snippet].join("|");
-          if (now.lead?.stamp !== stamp)
-            now.lead = {
-              price: hit.price,
-              label: hit.label,
-              stamp,
-              at: now.checked,
-            };
-        } else delete now.lead;
+        leadFor(now);
         if (error) delete now.change;
         if (w.reference && result?.length) {
           const price = Math.min(...result.map((x) => x.price));
