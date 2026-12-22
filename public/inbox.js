@@ -196,7 +196,7 @@ export function inboxUI({
       modal(
         "会话权限",
         `<input type="hidden" name="id" value="${esc(v.id)}"><p>${esc(v.label)} · ${v.kind}</p><h3>允许分享的提醒</h3>` +
-          choice("journey", "出发、汇合与现场变化", on("journey")) +
+          choice("journey", "出发、汇合、航班、余票与现场变化", on("journey")) +
           choice("brief", "每日简报（含集合点、首站和退房时间）", on("brief")) +
           choice("price", "已核实或接口返回的目标价、降幅", on("price")) +
           choice("team", "候选投票与主线变更（不发个人意见）", on("team")) +

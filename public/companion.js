@@ -19,7 +19,11 @@ export function instant(wall, zone) {
   if (!wall || !zone || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(wall))
     return null;
   const epoch = Date.parse(wall + "Z");
-  if (!Number.isFinite(epoch)) return null;
+  if (
+    !Number.isFinite(epoch) ||
+    new Date(epoch).toISOString().slice(0, 16) !== wall
+  )
+    return null;
   try {
     const fmt = new Intl.DateTimeFormat("en-CA", {
       timeZone: zone,
@@ -76,6 +80,22 @@ const uid = () =>
     x.toString(16).padStart(2, "0"),
   ).join("");
 const labels = ["餐饮", "交通", "住宿", "门票", "购物", "其他"];
+export function recallChoices(t) {
+  const visited = new Set(t.items.filter((x) => x.done).map((x) => x.title));
+  const choices = new Map();
+  for (const x of t.hearts || [])
+    if (x.mine && x.title)
+      choices.set(
+        x.title,
+        visited.has(x.title) ? "曾想去 · 已打卡" : "想去 · 还没打卡",
+      );
+  for (const x of t.memories || [])
+    if (t.me && x.by === t.me && x.favorite?.trim())
+      choices.set(x.favorite.trim(), "我的旅行手记");
+  return [...choices]
+    .map(([title, reason]) => ({ title, reason }))
+    .slice(0, 60);
+}
 export function companion({
   get,
   esc,
@@ -540,7 +560,10 @@ export function companion({
       row(
         btn("memory", "写个片刻", "edit", "soft") +
           btn("replay", "旅行回放", "images", "soft", 0) +
-          btn("journal", "导出旅行手记", "download", "link"),
+          btn("journal", "导出旅行手记", "download", "link") +
+          (recallChoices(t).length
+            ? btn("recallChoices", "下次还想去", "heart", "link")
+            : ""),
       ) +
       join(
         (t.memories || []).slice(0, 5),

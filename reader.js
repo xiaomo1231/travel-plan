@@ -502,12 +502,44 @@ export async function readDocument(kind) {
           ),
         ];
         if (
-          money.length !== 1 ||
-          /原价|已省|立减|最高减|满\d+减|面值|划线价/.test(value)
+          !money.length ||
+          money.length > 3 ||
+          /定金|订金|押金|尾款|抖币|红包|面值|另付|最低价|最高减|[元\d]起\b|[元\d]起售|[元\d]起购|\d起|已失效|已过期|预付款|每满|满\s*\d+\s*减/.test(
+            value,
+          )
         )
           continue;
+        // Only allow competing numbers when the card explicitly distinguishes
+        // a single payable amount from the original price and savings.
+        const classified = money.map((m) => ({
+          amount: m[0],
+          prefix: value
+            .slice(0, m.index)
+            .trim()
+            .replace(/[：:]$/, "")
+            .trim(),
+        }));
+        const payable = classified.filter((v) =>
+          /(?:到手价|券后价?|直播价|实付价?|团购价|抢购价)$/.test(v.prefix),
+        );
+        const ancillary = classified.filter((v) =>
+          /(?:原价|划线价|已省|立减|节省|优惠金额)$/.test(v.prefix),
+        );
+        if (
+          ancillary.length === money.length ||
+          (money.length > 1 &&
+            (payable.length !== 1 || ancillary.length !== money.length - 1))
+        )
+          continue;
+        if (
+          money.length === 1 &&
+          !payable.length &&
+          /已省|优惠金额|立减|划线价|原价|满减|减免/.test(value)
+        )
+          continue;
+        const amount = (payable[0] || classified[0]).amount;
         seen.add(value);
-        deals.push({ deal: true, amount: money[0][0], detail: value });
+        deals.push({ deal: true, amount, detail: value });
         if (deals.length >= 24) break;
       }
       return { title, body: "", cards: deals };
@@ -528,7 +560,7 @@ export async function readDocument(kind) {
     ...new Set(
       [
         ...text(
-          '#v_desc,.video-desc-container,.desc-info-text,#detail-desc,.note-content .desc,[data-e2e="video-desc"],[data-e2e="detail-video-desc"]',
+          '#v_desc,.video-desc-container,.desc-info-text,#detail-desc,.note-content .desc,[data-e2e="video-desc"],[data-e2e="detail-video-desc"],[data-e2e="aweme-desc"],[data-testid="note-desc"],.video-desc .desc-info,.note-detail .note-text',
         ),
         meta?.replace(/[,，]?\s*视频播放量\s*\d+[\s\S]*$/, "").trim(),
       ].filter(
@@ -722,9 +754,12 @@ export async function readDocument(kind) {
   };
 }
 export function guideFrom(data) {
-  const promo = (data.description || "").match(
-    /广告合作|推广合作|商业合作|品牌合作|赞助播出|佣金|购物车|下单链接|团购链接|专属优惠码|合作笔记/g,
-  );
+  const promo = [data.description, data.chapters, data.captions]
+    .filter(Boolean)
+    .join("\n")
+    .match(
+      /广告合作|推广合作|商业合作|品牌合作|赞助播出|佣金|购物车|下单链接|团购链接|专属优惠码|合作笔记|视频植入|付费推广|直播间下单/g,
+    );
   const parts = [
     ...(promo
       ? [

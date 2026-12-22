@@ -670,6 +670,14 @@ export function normalizeQuestion(value) {
     )
   )
     return "住宿" + tail;
+  if (
+    /^(?:航班延误了吗|飞机晚点了吗|高铁还有票吗|还有余票吗|有什么变动|有什么变化|有没有闭馆|景点开放吗|出行动态|动态|航班动态|列车动态|景点公告)$/.test(
+      body,
+    )
+  )
+    return "动态" + (when ? tail || " 今天" : "");
+  if (/^(?:最晚几点到齐|大家几点到|几点能到齐|会有人迟到吗)$/.test(body))
+    return "集合" + tail;
   if (/^(?:会不会下雨|下雨吗|要带伞吗|天气如何|天气怎么样|热吗)$/.test(body))
     return "天气" + tail;
   if (/^(?:怎么安排|有什么安排|玩什么|去哪玩|要去哪儿玩)$/.test(body))

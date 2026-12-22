@@ -1,3 +1,5 @@
+import { arrivalPlan } from "./public/arrival.js";
+import { liveTracks, trackWindow } from "./public/pulse.js";
 import { statusText, gate, challenged, source } from "./availability.js";
 import { scheduled, period, nightSheet, changeover } from "./public/nights.js";
 import {
@@ -135,6 +137,56 @@ function collect(t, now, job, batch) {
         JSON.stringify(gaps.map((x) => [x.date, x.covered])),
       );
   }
+  const arrivals = t.start && t.members && t.items ? arrivalPlan(t) : null;
+  if (arrivals?.late && here.date <= t.start)
+    put(
+      "meet:late",
+      "journey",
+      "首日可能无法按时到齐",
+      arrivals.summary,
+      "gather",
+      "0",
+      24 * hour,
+      arrivals.summary,
+      "首日可能无法按时到齐。" +
+        arrivals.summary +
+        "。请在旅行页核对集合安排。",
+    );
+  for (const w of liveTracks(t, now)) {
+    if (!w.result.alert && !w.changed) continue;
+    const title =
+      w.title +
+      " · " +
+      (w.result.alert
+        ? w.kind === "rail"
+          ? "有余票线索"
+          : "请核对最新情况"
+        : "动态有变化");
+    put(
+      "pulse:" + w.id,
+      "journey",
+      title,
+      w.date + " · " + w.result.detail,
+      "pulse",
+      w.id,
+      w.validUntil - now,
+      String(w.changeAt),
+      title + "。" + w.result.detail + "，以官方信息为准。",
+    );
+  }
+  for (const w of t.tracks || [])
+    if (w.error && (w.active || w.blocked) && !trackWindow(t, w, now)) {
+      put(
+        "pulse-error:" + w.id,
+        "private",
+        w.title + (w.blocked ? " · 已暂停" : " · 未更新"),
+        w.error,
+        "pulse",
+        w.id,
+        12 * hour,
+        w.error + Boolean(w.blocked),
+      );
+    }
   const completed = batch.filter((x) => ["ready", "failed"].includes(x.state));
   if (completed.length)
     put(
@@ -1111,7 +1163,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   }
   function tick() {
     for (const { code } of all(
-      "SELECT code FROM trips WHERE json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.priceInbox')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
+      "SELECT code FROM trips WHERE json_array_length(json,'$.tracks')>0 OR json_extract(json,'$.round') IS NOT NULL OR json_extract(json,'$.monitor') IS NOT NULL OR json_extract(json,'$.weather') IS NOT NULL OR json_array_length(json,'$.reservations')>0 OR json_extract(json,'$.rollDays') IS NOT NULL OR json_array_length(json,'$.conditions')>0 OR json_array_length(json,'$.watches')>0 OR json_array_length(json,'$.drafts')>0 OR json_array_length(json,'$.priceInbox')>0 OR json_array_length(json,'$.guideInbox')>0 OR json_array_length(json,'$.lodging')>0",
     )) {
       try {
         sync(read(code));

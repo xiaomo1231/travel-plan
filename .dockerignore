@@ -2,6 +2,9 @@
 !package.json
 !package-lock.json
 !server.js
+!availability.js
+!pulse.js
+!transfer.js
 !trip-actions.js
 !planner.js
 !planning.js

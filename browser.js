@@ -756,7 +756,7 @@ export async function browse(code, p, scheduled = false) {
             )
               return true;
             const node = document.querySelector(
-              '#detail-desc,.video-desc-container,[data-e2e="video-desc"],[data-e2e="detail-video-desc"],.note-content .desc',
+              '#detail-desc,.video-desc-container,[data-e2e="video-desc"],[data-e2e="detail-video-desc"],.note-content .desc,[data-e2e="aweme-desc"],[data-testid="note-desc"],.video-desc .desc-info,.note-detail .note-text',
             );
             const video = document.querySelector("video");
             return video
@@ -888,6 +888,139 @@ export async function browse(code, p, scheduled = false) {
     return success({ ...out, offers });
   } finally {
     if (!visible) await closeReader(code);
+    active.delete(code);
+  }
+}
+// Only read the visible result table for the exact train and requested stations.
+// Never follow a booking link, inspect a private API or reuse a personal account.
+export async function railTable(page, w) {
+  const site = "https://kyfw.12306.cn";
+  const checkPage = async () => {
+    if (
+      new URL(page.url()).origin !== site ||
+      (await page
+        .getByText(/请完成.*验证|访问受限|请进行.*核验|滑动验证|请先登录/)
+        .first()
+        .isVisible())
+    )
+      throw Error("rail-block");
+  };
+  await checkPage();
+  for (const [id, station] of [
+    ["from", w.from],
+    ["to", w.to],
+  ]) {
+    const input = page.locator("#" + id + "StationText");
+    await input.click();
+    await input.fill("");
+    await input.pressSequentially(station, { delay: 90 });
+    const choice = page
+      .locator(
+        "#panel_cities:visible, #panel_cities2:visible, .citybox:visible",
+      )
+      .getByText(station, { exact: true })
+      .first();
+    await choice.click({ timeout: 3500 });
+  }
+  const date = page.locator("#train_date");
+  if ((await date.inputValue()) !== w.date) {
+    if (await date.isEditable()) {
+      await date.fill(w.date);
+      await date.press("Tab");
+    } else {
+      await date.click();
+      const day = page
+        .locator(
+          '[data-date="' +
+            w.date +
+            '"]:visible, [title="' +
+            w.date +
+            '"]:visible, [date="' +
+            w.date +
+            '"]:visible',
+        )
+        .first();
+      await day.click({ timeout: 3000 });
+    }
+  }
+  async function verify() {
+    await checkPage();
+    for (const [selector, expected] of [
+      ["#train_date", w.date],
+      ["#fromStationText", w.from],
+      ["#toStationText", w.to],
+    ]) {
+      if ((await page.locator(selector).inputValue()).trim() !== expected)
+        throw Error("rail-context");
+    }
+  }
+  await verify();
+  const body = page.locator("#queryLeftTable");
+  if (await body.locator("tr:visible").count()) throw Error("rail-context");
+  await page.locator("#query_ticket").click();
+  await body
+    .locator("tr:visible .number:visible")
+    .first()
+    .waitFor({ timeout: 9000 })
+    .catch(() => {});
+  await verify();
+  const rows = await body.locator("tr:visible").evaluateAll((nodes) =>
+    nodes.map((tr) => {
+      const values = (selector) =>
+        [...tr.querySelectorAll(selector)]
+          .filter((x) => x.getClientRects().length)
+          .map((x) => x.innerText.trim());
+      return {
+        train: values(".number")[0],
+        stations: values(".cdz strong"),
+        times: values(".cds strong"),
+        seats: Object.fromEntries(
+          ["ZE", "ZY", "SWZ", "YZ", "YW", "RW", "WZ"].map((k) => [
+            k,
+            values('[id^="' + k + '_"]')[0],
+          ]),
+        ),
+      };
+    }),
+  );
+  await verify();
+  return rows;
+}
+export async function readRail(code, w) {
+  if (!enabled) throw Error("rail-disabled");
+  if (
+    sessions.has(code) ||
+    active.has(code) ||
+    active.size >= 3 ||
+    sessions.size >= 3
+  )
+    return { busy: true };
+  active.add(code);
+  let session;
+  try {
+    session = await open(
+      code,
+      { source: "铁路12306", url: "https://kyfw.12306.cn/otn/leftTicket/init" },
+      "rail",
+      false,
+    );
+    if (session.problem) throw Error("rail-block");
+    try {
+      return await railTable(session.page, w);
+    } catch (e) {
+      if (
+        e.message === "rail-block" ||
+        (await session.page
+          .getByText(/滑动验证|访问受限|请先登录|完成验证/)
+          .first()
+          .isVisible()
+          .catch(() => false))
+      )
+        throw Error("rail-block");
+      throw Error("rail-context");
+    }
+  } finally {
+    if (session) await closeReader(code, session.id);
     active.delete(code);
   }
 }

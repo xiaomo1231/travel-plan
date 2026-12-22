@@ -148,6 +148,7 @@ export function targeted(t, items, catalog, limit) {
       title: name,
       city,
       d: x.d,
+      category: x.category,
       priority: (booked ? 0 : 3) + Math.min(platforms, 2),
     });
   }
@@ -166,11 +167,105 @@ export function targeted(t, items, catalog, limit) {
   return chosen;
 }
 
-function addReferences(j) {
+// Only reuse already approved public names. Never build a query from model
+// free text, search snippets, participant preferences or hotel addresses.
+export function researchGaps(t, targets, catalog) {
+  return targets
+    .map(({ title, d, city, category, priority }) => {
+      const used = new Set(),
+        sites = new Set(),
+        prices = new Set(),
+        refs = [],
+        signals = new Set();
+      let hours = false,
+        closed = false,
+        dated = false;
+      const date = day(t, d);
+      for (const hit of mentions(catalog, title)) {
+        if (hit.ad) continue;
+        const lines = [hit.title, hit.text]
+          .flatMap((x) => String(x || "").split(/[\n。！？；]/))
+          .filter((x) => x.includes(title));
+        // Ignore syndicated snippets even if their headlines differ.
+        const key = (lines.at(-1) || "")
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]/gu, "");
+        if (!key || used.has(key)) continue;
+        used.add(key);
+        sites.add(hit.platform);
+        refs.push(hit.id);
+        for (const s of lines) {
+          const exact = s
+            .replace(/年|月|\//g, "-")
+            .replace(/-(\d)(?!\d)/g, "-0$1")
+            .includes(date);
+          dated ||= exact;
+          if (
+            /暂停开放|临时闭馆|暂停营业|停止接待|无限期关闭|暂停运营/.test(s)
+          ) {
+            closed = true;
+            signals.add(exact ? "有当天停开线索" : "有停开线索，日期待核");
+          }
+          if (
+            /(?:营业|开放|开馆|寄存|入场|接待|服务时间).{0,18}\d{1,2}[:：点时]/.test(
+              s,
+            )
+          )
+            hours = true;
+          if (category === "用餐")
+            for (const v of s.matchAll(
+              /人均(?:消费|价格)?[\s约:：￥¥]*(\d{1,4})(?![\d.])/g,
+            ))
+              if (+v[1]) prices.add(+v[1]);
+        }
+      }
+      const diff =
+        prices.size > 1 && Math.max(...prices) > 1.4 * Math.min(...prices);
+      if (diff)
+        signals.add(
+          "人均跨度较大（" +
+            Math.min(...prices) +
+            "–" +
+            Math.max(...prices) +
+            " 元），核对分店",
+        );
+      if (!sites.size) signals.add("缺少非推广同名原文");
+      else if (sites.size < 2) signals.add("缺少第二个不同来源");
+      if (!hours)
+        signals.add(
+          category === "交通" ? "缺寄存服务时间" : "缺开放或营业时间",
+        );
+      if (sites.size && !dated) signals.add("未找到出行当天的明确日期");
+      if (category === "用餐" && !prices.size) signals.add("缺少人均价格");
+      const focus = closed
+        ? "官方通知 恢复开放 停运 临时调整"
+        : diff
+          ? "分店 菜单 价格 实拍"
+          : category === "用餐"
+            ? "门店 地址 营业时段 菜单"
+            : category === "交通"
+              ? "车站公告 行李服务点 开放时段"
+              : "官方公告 最晚入场 休息日 购票渠道";
+      return {
+        title,
+        d,
+        refs: refs.slice(0, 6),
+        sites: sites.size,
+        dated,
+        problems: [...signals],
+        rank: (closed ? -12 : diff ? -6 : 0) + priority,
+        q: [city.slice(0, 48), title, date, focus].join(" "),
+      };
+    })
+    .filter((x) => x.problems.length)
+    .sort((a, b) => a.rank - b.rank || a.d - b.d);
+}
+
+function addReferences(j, targets = j.targets) {
   const urls = new Set(j.catalog.map((x) => x.url));
   let added = 0,
     gaps = 0;
-  for (const { title, q } of j.targets) {
+  for (const { title, q } of targets) {
     const found = evidence({ sources: j.found.filter((x) => x.q === q) });
     const hits = mentions(found, title).sort(
       (a, b) => Number(a.ad) - Number(b.ad),
@@ -187,7 +282,7 @@ function addReferences(j) {
     }
   }
   j.notes.push(
-    `逐站补查 ${j.targets.length} 处，新增 ${added} 条同名资料。${gaps ? gaps + " 处未查到同名结果。" : ""}请对照分店、日期与原文。`,
+    `${targets === j.targets ? "逐站补查" : "追查缺口"} ${targets.length} 处，新增 ${added} 条同名资料。${gaps ? gaps + " 处未查到同名结果。" : ""}请对照分店、日期与原文。`,
   );
 }
 
@@ -461,7 +556,12 @@ export function planningQueue({
       errors,
       calls: j.calls || 0,
       usage: j.usage,
-      searches: queries.length + (j.targets?.length || 0),
+      searches:
+        queries.length +
+        (j.targets?.length || 0) +
+        (j.extraTargets?.length || 0),
+      findings: j.findings,
+      budget: j.budget,
       completed,
       checks,
       matched,
@@ -554,10 +654,26 @@ export function planningQueue({
         depth,
         started: Date.now(),
         queries,
-        limit:
-          depth === "深度" && queries.length && [3, 6, 12].includes(+p.followup)
+        budget:
+          depth === "深度" &&
+          queries.length &&
+          [9, 18, 36].includes(+p.followup)
             ? +p.followup
             : 0,
+        routeLimit:
+          depth === "深度" && [24, 48].includes(+p.routeLimit)
+            ? +p.routeLimit
+            : 12,
+        limit:
+          depth === "深度" &&
+          queries.length &&
+          [9, 18, 36].includes(+p.followup)
+            ? (+p.followup * 2) / 3
+            : depth === "深度" &&
+                queries.length &&
+                [3, 6, 12].includes(+p.followup)
+              ? +p.followup
+              : 0,
         q: clean(p.q),
         seed: seed
           ? {
@@ -669,7 +785,15 @@ export function planningQueue({
       let found = cached;
       if (cached.length) j.hits++;
       else {
+        if (j.lookups >= j.queries.length + (j.budget || j.limit || 0)) {
+          j.queriesDone[q] = true;
+          j.errors++;
+          j.completed++;
+          step();
+          return;
+        }
         j.lookups++;
+        step();
         try {
           found = await search(t, q, signal);
         } catch {
@@ -856,9 +980,37 @@ export function planningQueue({
         );
         for (const [i, target] of j.targets.entries())
           await collect(target.q, `逐站补查 · ${i + 1}/${j.targets.length}`);
-        if (j.targets.length) addReferences(j);
-        else
-          j.notes.push("初稿没有可从共享资料对照的具体站名，已跳过逐站补查。");
+        if (!j.firstPass) {
+          if (j.targets.length) addReferences(j);
+          else
+            j.notes.push(
+              "初稿没有可从共享资料对照的具体站名，已跳过逐站补查。",
+            );
+          j.firstPass = true;
+          step();
+        }
+        if (j.budget) {
+          j.extraTargets ??= researchGaps(t, j.targets, j.catalog).slice(
+            0,
+            j.budget - j.targets.length,
+          );
+          for (const [i, x] of j.extraTargets.entries())
+            await collect(
+              x.q,
+              "追查缺口 · " + (i + 1) + "/" + j.extraTargets.length,
+            );
+          if (j.extraTargets.length) addReferences(j, j.extraTargets);
+          j.findings = researchGaps(t, j.targets, j.catalog).map(
+            ({ q, rank, ...v }) => v,
+          );
+          j.notes.push(
+            "自主调查 · 追加检索上限 " +
+              j.budget +
+              " 次，复核后仍有 " +
+              j.findings.length +
+              " 站需要核对。",
+          );
+        }
         j.supplemented = true;
         step();
       }
@@ -902,6 +1054,7 @@ export function planningQueue({
                 unmatched: r.rejected,
               };
             }),
+            evidenceGaps: j.findings?.filter(within),
             routeChecks: before.daily.filter(within),
             orderIdeas: j.orderIdeas.filter(within),
           });
@@ -1001,9 +1154,26 @@ export function planningQueue({
             risks.push(label + "没有保留用餐");
           if (loss(alt, z.d) < loss(original, z.d))
             risks.push(label + "有非推广同名资料的站点减少");
+          const prior = before.daily[z.d];
+          if (!z.unknown && !prior.unknown && z.minutes > prior.minutes + 20)
+            risks.push(
+              label + "通勤增加 " + (z.minutes - prior.minutes) + " 分钟",
+            );
+          for (const name of (t.criteria?.must || "")
+            .split(/[,，、\n]/)
+            .map((s) => s.trim())
+            .filter(Boolean)) {
+            if (
+              had.some((x) => x.title.includes(name)) &&
+              !alt.items.some((x) => x.title.includes(name))
+            )
+              risks.push(label + "未保留必去地点 " + name);
+          }
           if (z.unknown > before.daily[z.d].unknown)
             risks.push(label + "待查路段增加");
         }
+        if (after.spending.unpricedStops > before.spending.unpricedStops)
+          risks.push("未标价地点增加，不能据此认定更省钱");
         if (after.priceGaps > before.priceGaps) risks.push("未计价路段增加");
         if (risks.length)
           j.notes.push("复核稿需确认 · " + risks.slice(0, 8).join("，") + "。");
@@ -1181,7 +1351,7 @@ export function planningQueue({
           else if (
             j.network &&
             (t.amapKey || process.env.AMAP_KEY) &&
-            (j.pois || 0) < 16
+            (j.pois || 0) < (j.routeLimit || 12) + 4
           ) {
             j.pois = (j.pois || 0) + 1;
             fresh();
@@ -1243,7 +1413,8 @@ export function planningQueue({
         }
       }
       for (const { a, b, d, e, base } of tasks.sort(ordered)) {
-        const available = j.network && j.checks - (j.orderChecks || 0) < 12;
+        const available =
+          j.network && j.checks - (j.orderChecks || 0) < (j.routeLimit || 12);
         if (e) {
           if (!available || e.key in j.hotelLinks) continue;
           fresh();
@@ -1347,6 +1518,8 @@ export function planningQueue({
       calls: j.calls,
       usage: j.usage,
       catalog: j.catalog,
+      findings: j.findings,
+      budget: j.budget,
       notes: j.notes,
       checks: j.checks,
       changes: j.changes,

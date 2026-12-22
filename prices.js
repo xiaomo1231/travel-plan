@@ -353,7 +353,13 @@ export function projectedRate(w, o) {
 export function leadFor(w) {
   const first = (w.candidates || [])
     .filter((x) => !x.eligible)
-    .map((x) => ({ x, total: projectedRate(w, x) }))
+    .map((x) => ({
+      x,
+      total:
+        w.page === "deal" && x.dealMatch && x.price > 0
+          ? { amount: x.price, label: "直播券标价 · " + x.check }
+          : projectedRate(w, x),
+    }))
     .filter((v) => v.total && v.total.amount <= w.target)
     .sort((a, b) => a.total.amount - b.total.amount)[0];
   if (!first) {
@@ -458,13 +464,41 @@ export function filterPage(w, data) {
         continue;
     }
     if (w.page === "deal") {
-      found.push({ ...o, eligible: false, check: "核对使用门店与有效期" });
+      const flags = [
+        /预约|提前预订/.test(info) ? "需预约" : "",
+        /周末|节假日|不可用|限平日|工作日|限时/.test(info) ? "核日期" : "",
+        /补差|加价|另收费/.test(info) ? "核补差" : "",
+        /新客|会员|首单/.test(info) ? "核资格" : "",
+      ].filter(Boolean);
+      // A keyword may point to another merchant in a rotating live room.
+      const dealMatch =
+        compact(w.match).length >= 2 &&
+        compact(w.query).length >= 2 &&
+        info.includes(compact(w.query)) &&
+        o.label === "直播优惠线索";
+      found.push({
+        ...o,
+        eligible: false,
+        dealMatch,
+        check:
+          (!dealMatch ? "门店未匹配 · " : "") +
+          (flags.join("、") || "核对使用门店与有效期"),
+      });
       continue;
     }
     const dates = Array.from(
       o.snippet.matchAll(/(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})/g),
       (m) => m[1] + "-" + m[2].padStart(2, "0") + "-" + m[3].padStart(2, "0"),
     );
+    const allAdults = [
+      ...o.snippet.matchAll(/(\d+)\s*(?:位|名|个)?\s*(?:成人|大人)/g),
+    ].map((x) => +x[1]);
+    if (
+      allAdults.some((n) => n !== w.adults) ||
+      (w.hotel &&
+        [...o.snippet.matchAll(/(\d+)\s*间房/g)].some((x) => +x[1] !== 1))
+    )
+      continue;
     const adults = o.snippet.match(
       /(\d+)\s*(?:位|名|个)?\s*(?:成人|大人)/,
     )?.[1];
@@ -530,6 +564,9 @@ export function filterPage(w, data) {
     .sort(
       (a, b) =>
         Number(b.eligible) - Number(a.eligible) ||
+        (w.page === "deal"
+          ? Number(b.dealMatch) - Number(a.dealMatch) || a.price - b.price
+          : 0) ||
         (a.projection?.amount ?? Infinity) - (b.projection?.amount ?? Infinity),
     )
     .slice(0, 8);

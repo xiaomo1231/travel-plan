@@ -2,6 +2,8 @@
 
 给朋友小队自托管的旅行网页。一个队长维护一台服务器，大家用浏览器参加。Node.js 24 + SQLite，前端无需构建，无需 Apple 开发者账号。
 
+[出行动态和多人接驳](docs/monitoring.md#出行动态) · [自主调查和交通预算](docs/workshop.md#先出想法再核对细节) · [联合验收进度](docs/acceptance.md)
+
 ![电脑端示例](docs/desktop.jpg)
 
 [手机端示例](docs/mobile.jpg) · [微信与 QQ 插件配置](docs/chat.md) · [地图与插画说明](docs/assets.md)

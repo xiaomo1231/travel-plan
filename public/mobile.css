@@ -1369,3 +1369,96 @@ dialog form label[hidden],
     animation: none;
   }
 }
+.pulseRow {
+  border-top: 1px solid #deddd2;
+  padding: 16px 0;
+  overflow-wrap: anywhere;
+}
+.pulseRow h3 {
+  margin: 5px 0;
+}
+.pulseRow p {
+  margin: 6px 0;
+}
+.pulseRow details {
+  margin: 10px 0;
+  font-size: 0.91rem;
+}
+.pulseRow a {
+  color: #28665e;
+}
+.pulseRow .row button {
+  min-height: 42px;
+}
+#myRoute {
+  padding: 12px 0;
+}
+#myRoute summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+#myRoute button {
+  margin-block: 8px;
+}
+#myRoute select,
+#myRoute label {
+  max-width: 100%;
+  min-width: 0;
+}
+#routeOutput {
+  overflow-wrap: anywhere;
+}
+#swapRoute {
+  margin: 14px 0;
+  padding: 14px 0;
+  border-block: 1px solid var(--line);
+}
+#swapRoute .pulseRow {
+  display: grid;
+  padding: 8px 0;
+}
+#swapRoute .pulseRow button {
+  text-align: left;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+#swapRoute .pulseRow small {
+  padding-inline: 8px;
+}
+#swapRoute > button {
+  margin: 8px 0;
+}
+@media (max-width: 650px) {
+  dialog:has(#swapRoute, #myRoute) form > .submit {
+    position: static;
+  }
+  dialog:has(#myRoute) select {
+    min-height: 44px;
+  }
+}
+.pulseRow > header {
+  position: static;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 0;
+  gap: 8px;
+  flex-wrap: wrap;
+  height: auto;
+  background: transparent;
+  border: none;
+}
+.pulseRow > header strong {
+  font-size: 0.82rem;
+  color: #28665e;
+}
+.pulseRow > header .warn {
+  color: #9c2d18;
+}
+.pulseRow > small {
+  display: block;
+  padding: 2px 0;
+}
+#swapRoute > small {
+  display: block;
+}

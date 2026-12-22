@@ -71,19 +71,26 @@ try {
   const click = (a) =>
     p
       .locator(
-        'dialog[open] [data-a="' + a + '"], main [data-a="' + a + '"]:visible',
+        'dialog[open] [data-a="' +
+          a +
+          '"]:visible, body:not(:has(dialog[open])) main [data-a="' +
+          a +
+          '"]:visible',
       )
       .first()
       .click();
   await p.goto(root + "/#platforms");
   await p.waitForSelector("dialog [data-a=testPlatform]");
-  assert.ok(
-    await p
-      .locator("dialog")
-      .innerText()
-      .then((t) => t.includes("试查重庆酒店")),
-  );
-  await click("startAccount");
+  for (const [product, label] of [
+    ["hotel", "按日期查酒店"],
+    ["air", "按航线查机票"],
+  ]) {
+    const button = p.locator(
+      'dialog [data-a="testPlatform"][data-id="' + product + '"]',
+    );
+    assert.equal((await button.innerText()).trim(), label);
+  }
+  await p.locator('dialog [data-a="startAccount"][data-id="ctrip"]').click();
   await p.locator(".remote summary").click();
   await p.fill("#deskKey", "wrong");
   await click("connectDesktop");
@@ -123,7 +130,8 @@ try {
   await p.waitForSelector("dialog [data-a=startAccount]");
   assert.ok((await call(expires)).error);
   await p.keyboard.press("Escape");
-  await p.locator('[data-a="tab"]:visible').nth(1).click();
+  await p.locator('[data-a="tab"][data-id="1"]:visible').first().click();
+  await p.locator('[data-a="studioTab"][data-id="2"]:visible').first().click();
   await click("watches");
   await click("webPrice");
   const listing = "https://hotels.ctrip.com/hotels/100.html";

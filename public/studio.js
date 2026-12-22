@@ -53,7 +53,7 @@ export function workshop({
   function ref(x) {
     const v = sourceInfo(x.url);
     return v
-      ? `<a href="${esc(v.url)}" target="_blank" rel="noreferrer">${esc(v.platform)} · ${esc(x.title || "打开原文")}${icon("external-link")}</a><small>${stamp(x.at || x.date)}${x.times?.length ? " · 原文时间标记 " + esc(x.times.join("、")) : ""}${x.ad ? " · 可能含推广" : ""}</small>`
+      ? `<a href="${esc(v.url)}" target="_blank" rel="noreferrer">${Number.isInteger(x.id) ? "#" + x.id + "　" : ""}${esc(v.platform)} · ${esc(x.title || "打开原文")}${icon("external-link")}</a><small>${stamp(x.at || x.date)}${x.times?.length ? " · 原文时间标记 " + esc(x.times.join("、")) : ""}${x.ad ? " · 可能含推广" : ""}</small>`
       : "";
   }
   function checks(report) {
@@ -66,7 +66,7 @@ export function workshop({
       <small>从左到右为初稿、复核稿。待查路段未计入时长。</small></details>`;
   }
   function stages(j) {
-    return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索 · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${changes(j)}${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
+    return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索${j.budget ? "（追加上限 " + j.budget + " 次）" : ""} · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${changes(j)}${j.findings?.length ? `<details><summary>待核对的地点 · ${j.findings.length}</summary><small>按同名原文去重，已排除疑似推广。编号可在审阅草稿或共享路线的资料目录中核对。</small>${join(j.findings, (x) => `<p><b>第 ${x.d + 1} 天 · ${esc(x.title)}</b><br>${esc(x.problems.join("，"))}<br><small>${x.refs.map((n) => "#" + n).join(" ") || "暂缺原文"}</small></p>`)}</details>` : ""}${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
   }
   function job(t) {
     const j = t.planning;
@@ -238,7 +238,7 @@ export function workshop({
          ? routes(t)
          : section === 1
            ? library(t)
-           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("findHotelPages", "找酒店", "bed") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("sendListings", "分享查价链接", "send", "link") + btn("inbox", "提醒设置", "bell"))}${cap(t.priceInbox?.length ? btn("listingInbox", "查价收件箱 · " + t.priceInbox.length + " 条待核对", "inbox", "wide") : "")}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
+           : `${row(cap(btn("roomForm", "分房与房费", "users", "soft") + btn("findHotelPages", "找酒店", "bed") + btn("webPrice", "浏览器查价", "search") + btn("deals", "直播优惠", "video") + btn("accounts", "平台登录", "key-round")) + btn("pulse", "出行动态", "radio") + btn("sendListings", "分享查价链接", "send", "link") + btn("inbox", "提醒设置", "bell"))}${cap(t.priceInbox?.length ? btn("listingInbox", "查价收件箱 · " + t.priceInbox.length + " 条待核对", "inbox", "wide") : "")}<p>${(t.watches || []).filter((x) => x.active).length} 项监控中。酒店按一间全程、机票按单程比较。</p>${lodging()}`
    }</div>`;
   }
 
@@ -279,8 +279,8 @@ export function workshop({
    ${
      t.ai
        ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${scope}${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
-   <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + '<small>先查目的地、日期和公开路线要求，认真最多 3 次，深度最多 6 次。</small><label class="followup">深度规划 · 按初稿补查<select name="followup"><option value="0">不追加搜索</option><option value="3">最多再查 3 站</option><option value="6">最多再查 6 站</option><option value="12">最多再查 12 站</option></select><small>把城市、日期和共享资料里出现的站名发给搜索服务，查入口、预约、分店或餐费。优先已关联预约的站点。</small></label>' : "<small>未接入搜索，将使用已有资料。</small>"}
-   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（最多 16 处），候选与计划住处坐标发给路线服务（最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small></div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
+   <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + '<small>先查目的地、日期和公开路线要求，认真最多 3 次，深度最多 6 次。</small><label class="followup">深度规划 · 按初稿补查<select name="followup"><option value="0">不追加搜索</option><option value="3">最多再查 3 站</option><option value="6">最多再查 6 站</option><option value="12">最多再查 12 站</option><option value="9">自主调查 · 再查至多 9 次</option><option value="18">自主调查 · 再查至多 18 次</option><option value="36">自主调查 · 再查至多 36 次</option></select><small>把城市、日期和共享资料里出现的站名发给搜索服务，查入口、预约、分店或餐费。优先已关联预约的站点。自主调查先分配三分之二的额度查各站，再追查停开、分店价格差异和来源不足。</small></label>' : "<small>未接入搜索，将使用已有资料。</small>"}
+   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（地点上限为路段数加 4），候选与计划住处坐标发给路线服务（默认最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small><label class='routeBudget'>深度规划 · 交通查询上限<select name='routeLimit'><option>12</option><option>24</option><option>48</option></select></label>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small></div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
    <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
        : ""
    }
@@ -327,6 +327,11 @@ export function workshop({
             : "";
         }
         const order = dialog.querySelector(".orderCheck");
+        const budget = dialog.querySelector(".routeBudget");
+        if (budget)
+          budget.hidden =
+            depth !== "深度" ||
+            !dialog.querySelector("[name=checkRoutes]").checked;
         if (order)
           order.hidden =
             depth !== "深度" ||

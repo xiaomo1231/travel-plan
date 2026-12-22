@@ -20,7 +20,9 @@ Object.assign(process.env, {
   TRIP_GATEWAY_KEY: "",
   SERPAPI_KEY: "",
   AI_BASE: "https://model.invalid/v1",
-  AMAP_KEY: "",
+  GOOGLE_ROUTES_KEY: "fixture",
+  AVIATIONSTACK_KEY: "fixture",
+  AMAP_KEY: "fixture",
   OSRM_URL: "",
 });
 const browser = await chromium.launch({
@@ -74,7 +76,7 @@ chromium.launch = async (opts) => {
         );
       if (u.hostname === "live.douyin.com")
         return serve(
-          '<h1>山城酒店直播</h1><div class="product-card">山城酒店双人住宿 到手价 ¥168 立即抢购</div><div class="chatroom"><div class="product-card">酒店双人住宿 到手价 ¥2 立即抢购</div></div>',
+          '<h1>山城酒店直播</h1><div class="product-card">山城酒店双人住宿 原价 ¥298 到手价 ¥168 立即抢购</div><div class="product-card">山城酒店双人住宿 预付款 ¥1 立即抢购</div><div class="product-card">山城酒店住宿 直播价 ¥158 到手价 ¥99 立即抢购</div><div class="chatroom"><div class="product-card">酒店双人住宿 到手价 ¥2 立即抢购</div></div>',
         );
       if (u.hostname === "search.bilibili.com")
         return r.fulfill({
@@ -98,6 +100,52 @@ globalThis.fetch = async (url, opts) => {
   const u = new URL(url);
   if (u.hostname === "127.0.0.1" || u.hostname === "localhost")
     return upstream(url, opts);
+  if (u.hostname === "restapi.amap.com") {
+    if (u.pathname.endsWith("/place/text")) {
+      const name = u.searchParams.get("keywords");
+      return Response.json({
+        status: "1",
+        pois: [
+          { name, location: "106.568,29.581", address: "样例门店 A" },
+          {
+            name: name + "二店",
+            location: "106.596,29.575",
+            address: "样例门店 B",
+          },
+        ],
+      });
+    }
+    return Response.json({
+      status: "1",
+      route: {
+        paths: [
+          {
+            distance: 1000,
+            duration: 720,
+            steps: [{ instruction: "前往站点" }],
+          },
+        ],
+        transits: [{ distance: 1180, duration: 900, cost: 4 }],
+        taxi_cost: 21,
+      },
+    });
+  }
+  if (u.hostname === "routes.googleapis.com")
+    return Response.json({
+      routes: [
+        {
+          duration: "2200s",
+          distanceMeters: 15800,
+          legs: [
+            {
+              steps: [
+                { navigationInstruction: { instructions: "沿站内指引乘车" } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
   if (u.href !== "https://model.invalid/v1/chat/completions")
     throw Error("检查禁止外部请求");
   const context = JSON.parse(
@@ -194,6 +242,40 @@ try {
     assert.ok(!data.error, data.error);
     return data;
   };
+  await click("tab", 2);
+  await click("profile");
+  const teamBefore = await app("get");
+  await page.fill("dialog [name=arrival]", teamBefore.start + "T10:20");
+  await page.fill("dialog [name=transfer]", "50");
+  await page.check("dialog [name=shareArrival]");
+  await page.locator("#myRoute summary").click();
+  await page.fill("dialog [data-end=from]", "临时查询不保存");
+  await page.fill("dialog [data-end=to]", "重庆北站");
+  await click("googleTransfer");
+  await page
+    .locator("#routeOutput")
+    .getByText(/37 分钟/)
+    .waitFor();
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({ path: join(dir, "arrival.png") });
+  await click("resolveTransfer");
+  await page.selectOption("#toPick", "1");
+  await click("amapTransfer");
+  await page
+    .locator("#routeOutput")
+    .getByText(/公交 · 15 分钟/)
+    .waitFor();
+  await fits();
+  await click("applyTransfer", 15);
+  assert.equal(await page.inputValue("dialog [name=transfer]"), "15");
+  await page.fill("dialog [name=transfer]", "50");
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  const arrived = await app("get");
+  assert.equal(arrived.arrivalPlan.time, "11:10");
+  assert.doesNotMatch(JSON.stringify(arrived), /临时查询不保存/);
+  await click("tab", 0);
   const initial = await app("batchRead", {
     links: "https://www.bilibili.com/video/BV12345/?p=2&token=drop",
   });
@@ -273,11 +355,22 @@ try {
     .filter({ hasText: "南岸新艺馆" })
     .click();
   assert.equal(await page.inputValue("dialog [name=title]"), "南岸新艺馆");
+  await click("resolveSwap");
+  await page.locator("#swapRoute").getByText("样例门店 B").waitFor();
+  await click("trialBranch");
+  await page.locator("#swapRoute .trialDetails").waitFor();
+  await fits();
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({ path: join(dir, "branch.png") });
   await page.fill("dialog [name=why]", "下雨找室内");
   await submit();
   await click("roadIdeas");
   await page.locator(".swapRow").filter({ hasText: "南岸新艺馆" }).waitFor();
   assert.match(await page.locator(".swapRow").textContent(), /03:10/);
+  const idea = (await app("get")).ideas[0];
+  assert.equal(idea.around.summary.after.segments.length, 2);
+  assert.ok(idea.around.summary.after.minutes > 0);
+  assert.match(idea.alt.guide, /样例门店 A/);
   await fits();
   if (process.env.PHONE_CAPTURE) {
     await page
@@ -458,6 +551,25 @@ try {
     [168],
   );
   await click("studioTab", 2);
+  await click("pulse");
+  await click("pulseAdd", "air");
+  await page.fill('dialog input[name="number"]', "MU1234");
+  await page.fill('dialog input[name="from"]', "CKG");
+  await page.fill('dialog input[name="to"]', "PVG");
+  await fits();
+  await submit();
+  await page.locator('dialog [data-a="pulseToggle"]').waitFor();
+  assert.match(await page.locator("dialog").textContent(), /MU1234/);
+  await fits();
+  if (process.env.PHONE_CAPTURE) {
+    await page
+      .locator("dialog")
+      .evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    await page.screenshot({ path: join(dir, "pulse.png") });
+  }
+  await click("pulseToggle");
+  await page.locator("dialog").getByText("恢复", { exact: true }).waitFor();
+  await close();
   await click("sendListings");
   await page.selectOption("dialog [name=type]", "机票");
   await page.fill(

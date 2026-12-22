@@ -1,3 +1,4 @@
+import { liveTracks } from "./pulse.js";
 import { forecastFor, timely, weatherSummary } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
 import { day, days } from "./core.js";
@@ -41,6 +42,10 @@ export function dailyBrief(t, d, now = Date.now()) {
         [m.time, m.place].filter(Boolean).join(" ") +
         (count ? " · 已到 " + count + " 人" : ""),
     );
+  for (const w of liveTracks(t, now)
+    .filter((x) => x.date === date && x.result.alert)
+    .slice(0, 3))
+    lines.push("待核对　" + w.title + " · " + w.result.detail);
   const stay = activeStay(t, d);
   if (stay?.change) lines.push("换住处，退房前核对寄存和交通。");
   if (stay?.out && next === v.items[0])

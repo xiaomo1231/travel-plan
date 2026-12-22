@@ -47,6 +47,34 @@ const gallery = await chromium.launch({
   headless: true,
 });
 try {
+  const { railTable } = await import("../browser.js");
+  const { railResult } = await import("../pulse.js");
+  const station = await gallery.newPage();
+  await station.route("**/*", (r) =>
+    r.fulfill({
+      contentType: "text/html; charset=utf-8",
+      body: `
+  <input id="fromStationText"><input id="toStationText">
+  <div id="panel_cities"><button>重庆北</button><button>成都东</button></div>
+  <input id="train_date" value="2099-01-08">
+  <button id="query_ticket" onclick="document.getElementById('result').hidden=false">查询</button>
+  <table><tbody id="queryLeftTable"><tr hidden id="result"><td class="number">G1234</td><td class="cdz"><strong>重庆北</strong><strong>成都东</strong></td><td class="cds"><strong>07:30</strong><strong>09:08</strong></td><td id="ZE_123">有</td><td id="YZ_124" hidden>1</td></tr></tbody></table>`,
+    }),
+  );
+  await station.goto("https://kyfw.12306.cn/otn/leftTicket/init");
+  const w = {
+    from: "重庆北",
+    to: "成都东",
+    date: "2099-01-09",
+    number: "G1234",
+    seat: "ZE",
+  };
+  const rows = await railTable(station, w);
+  assert.ok(railResult(w, rows).alert);
+  assert.equal(rows[0].seats.YZ, undefined);
+  await station.setContent("<p>请完成安全验证</p>");
+  await assert.rejects(railTable(station, w), /rail-block/);
+  await station.close();
   const note = await gallery.newPage();
   await note.route("**/*", (r) =>
     r.fulfill({

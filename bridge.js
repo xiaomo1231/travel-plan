@@ -1,3 +1,5 @@
+import { arrivalPlan } from "./public/arrival.js";
+import { trackReply } from "./public/pulse.js";
 import { submitListings } from "./prices.js";
 import { memberChats, normalizeQuestion } from "./chat-travel.js";
 import { forecastFor, weatherSummary, timely } from "./public/weather.js";
@@ -449,6 +451,23 @@ export function makeBridge(db, read, save, monitor, guides) {
       const number = q.includes("明天")
         ? local.index + 1
         : Number(q.match(/\d+/)?.[0] || on + 1) - 1;
+      if (
+        /^(出行动态|动态|航班动态|列车动态|余票|景点公告|航班.*延误|高铁.*有票|.*有没有闭馆)/.test(
+          q,
+        )
+      ) {
+        if (q === "动态 今天" || q === "动态 明天")
+          return trackReply(
+            t,
+            Date.now(),
+            q.endsWith("今天") ? local.date : day(t, local.index + 1),
+          );
+        if (/^动态\s*\d+$/.test(q))
+          return number < 0 || number >= days(t)
+            ? "请核对行程天数"
+            : trackReply(t, Date.now(), day(t, number));
+        return trackReply(t);
+      }
       if (/^(住宿|回住处|回酒店|酒店通勤)/.test(q)) {
         if (!Number.isInteger(number) || number < 0 || number >= days(t))
           return "请核对行程天数";
@@ -486,7 +505,9 @@ export function makeBridge(db, read, save, monitor, guides) {
         ].join("\n");
       }
       if (/^(简报|早报|晚报|今天安排|明天安排|明天行程)/.test(q))
-        return dailyBrief(t, number);
+        return [dailyBrief(t, number), !number && arrivalPlan(t)?.summary]
+          .filter(Boolean)
+          .join("\n");
       if (/^备选/.test(q)) {
         const list = (t.variants || []).filter((x) => x.d === number);
         return list.length
@@ -599,6 +620,7 @@ export function makeBridge(db, read, save, monitor, guides) {
             (m.place || "待定"),
           day(t, number) + " " + m.time,
           "已报到 " + arrived + "/" + t.members.length + " 人",
+          number === 0 && arrivalPlan(t)?.summary,
           delaySummary(t, number).summary,
           first && bagResult(t, first)?.title,
         ]
@@ -736,7 +758,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
 }

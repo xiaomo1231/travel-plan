@@ -1,3 +1,4 @@
+import { liveTracks } from "./pulse.js";
 import { tripCalendar } from "./calendar.js";
 import { pendingIdeas, lockedStop } from "./outing.js";
 import { venueNotes, venueWarnings } from "./review.js";
@@ -123,6 +124,11 @@ export function onRoad({
     const date = day(t, d),
       total = route.items.length,
       done = route.items.filter((s) => s.done).length;
+    const watched = (t.tracks || []).filter((w) => w.date === date);
+    const signals = liveTracks(t).filter((w) => w.date === date);
+    const alert =
+      signals.find((x) => x.result.alert && x.stop === next?.id) ||
+      signals.find((x) => x.result.alert);
     const bag = next && bagResult(t, next);
     const arrived = Object.values(status).filter(
       (v) => v.state === "已到达",
@@ -176,6 +182,7 @@ export function onRoad({
     }
     ${stayStrip(t, d, btn)}
     ${next ? `<div class="roadTools">${btn("scheduleTry", shift ? "晚出发会影响哪几站" : "现在出发，来得及吗", "clock", "link")}${x.fromHotel?.steps?.length ? btn("followSteps", "从住处出发", "route", "link") : ""}${shift && !get().offline ? btn("catchUp", "补登进度", "list-checks", "link") : ""}</div>` : ""}
+    ${alert ? btn("pulse", alert.title + " · " + alert.result.detail, "radio", "fieldAlert", alert.id) : ""}
     ${wet?.length ? btn("roadWeather", wet[0].time + " " + wet[0].title + " · 时段降水概率最高 " + wet[0].peak + "%", "cloud-rain", "fieldAlert") : ""}
     ${report ? btn(report.wait && report.id === next?.id ? "scheduleTry" : "changePlan", report.title + " · " + reportText(report) + (report.wait && report.id === next?.id ? "，试算延误" : ""), "bell", "fieldAlert", report.id) : ""}
     ${caution ? btn("stop", caution, "clock", "fieldAlert", next.id) : ""}
@@ -185,6 +192,7 @@ export function onRoad({
     ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
     <div class="roadList">${line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
     ${t.amap && !get().offline ? line("poiSearch", "search", "查找附近", "餐厅、咖啡、行李寄存", "高德", next?.id || "") : ""}
+    ${watched.length ? line("pulse", "radio", "出行动态", signals.length + " 项有效 · " + watched.length + " 项关注", "查看") : ""}
     ${line("near", "locate-fixed", "我离哪站最近", "只在手机上按直线距离排序", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
     ${unchecked.length && !done ? line("tab", "list-checks", "出门检查", unchecked[0].title.split(" · ").pop(), unchecked.length + " 项待核对", "4") : ""}
@@ -231,6 +239,9 @@ export function onRoad({
             cap(btn("setMeet", "设置集合", "pencil", "link")) +
             btn("shareDay", "分享当天", "send", "link"),
         ) +
+        (!d && t.arrivalPlan
+          ? `<div class="fieldAlert">${esc(t.arrivalPlan.summary)}</div>`
+          : "") +
         `<h3>我的进度</h3><small>报到后全队可见，手机位置不会随报到共享。</small>` +
         row(
           ["已出发", "已到达", "可能迟到"]
@@ -1055,6 +1066,7 @@ export function onRoad({
     prefer,
     initialDay,
     heading,
+    compare: explore.compare,
     panel,
     run,
     submit,

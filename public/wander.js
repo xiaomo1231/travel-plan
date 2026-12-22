@@ -194,7 +194,7 @@ export function wander({
       <p>原安排　${esc(line(r.before))}<br>换这里　${esc(line(r.after))}</p>
       ${join(r.after.segments, (l) => `<p>${esc(l.from)} → ${esc(l.to)}<br><b>${l.mode ? l.mode + " " + l.minutes + " 分钟" : "路程待查"}</b></p>`)}
       ${join(r.warnings, (w) => `<p class="warn">${esc(w)}</p>`)}
-      <small>按原定停留和出发时间比较相邻路段，车费按全队估算。未含餐费和排队时间。</small></div>`;
+      <small>按所选停留和原定开始时间比较相邻路段，车费按全队估算。未含餐费和排队时间。</small></div>`;
   }
   async function trial(t, d, x, state) {
     const root = dialog.querySelector("#trial-" + x.ref);
@@ -544,5 +544,5 @@ export function wander({
     await mutate("idea", { ...p, id: state.stop.id });
     return true;
   }
-  return { run, submit };
+  return { run, submit, compare };
 }

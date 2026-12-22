@@ -212,7 +212,7 @@ export function imports(
           : (hotel || deal
               ? field(
                   "query",
-                  deal ? "商品与适用门店" : "酒店全名",
+                  deal ? "门店名称（按商品卡原文填写）" : "酒店全名",
                   hotel ? q.hotel || "" : "",
                   "text",
                   "required",
@@ -235,7 +235,11 @@ export function imports(
                 )) +
             field(
               "match",
-              deal ? "商品关键词" : hotel ? "房型关键词" : "航班号",
+              deal
+                ? "商品关键词（自动提醒需和门店名同时命中，分别至少两字）"
+                : hotel
+                  ? "房型关键词"
+                  : "航班号",
               hotel ? q.name || "" : q.flightNumber || "",
               "text",
               "required",
