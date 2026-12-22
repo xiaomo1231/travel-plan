@@ -276,6 +276,36 @@ test("后台执行中暂停再恢复，未完成任务不可覆盖新数据", as
   assert.equal(h.read().title, "刚修改");
   assert.equal(h.read().tracks[0].result, undefined);
 });
+test("公告搜索遵守平台要求的延后间隔，重启及同队其他景点不重复请求", async (ctx) => {
+  let calls = 0;
+  const h = harness(ctx, {
+    search: async () => {
+      if (++calls === 1)
+        throw Object.assign(Error("limit"), {
+          status: 429,
+          retryAfter: "14400",
+        });
+      return [];
+    },
+  });
+  const t = h.read();
+  t.items.push({ ...spot, id: "second", title: "江边公园" });
+  editTrack(t, { kind: "spot", stop: "second" }, features, now);
+  h.save(t);
+  await h.queue.tick();
+  assert.equal(calls, 1);
+  assert.ok(
+    h
+      .read()
+      .tracks.every((w) => w.active && w.next === now + 4 * hour && w.deferred),
+  );
+  h.advance(3 * hour);
+  await h.restart().tick();
+  assert.equal(calls, 1);
+  h.advance(hour);
+  await h.restart().tick();
+  assert.equal(calls, 3);
+});
 test("遇到验证暂停车次，不占用普通查价会话，不泄露敏感错误", async (ctx) => {
   let n = 0;
   const h = harness(ctx, {

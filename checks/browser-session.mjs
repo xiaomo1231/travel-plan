@@ -151,6 +151,58 @@ try {
   assert.match(guideFrom(transcript).text, /📍交通茶馆/);
   assert.doesNotMatch(guideFrom(transcript).text, /虚假推荐/);
   await player.dispose();
+  const { visibleLinks, candidates, listTarget } =
+    await import("../discovery.js");
+  const { sourceLink } = await import("../browser.js");
+  const listed = await gallery.newPage();
+  const listFixture = async (meta, html) => {
+    await listed.setContent(html);
+    const snapshot = await listed.evaluate(visibleLinks, meta);
+    return candidates(snapshot.rows, meta.mode, meta.source, sourceLink);
+  };
+  const series = listTarget(
+    "攻略",
+    "https://www.bilibili.com/video/BV1ThXHY2EpQ/?p=2&token=private",
+    "重庆",
+  );
+  const parts = await listFixture(
+    series,
+    `
+    <a href="https://www.bilibili.com/video/BV1ThXHY2EpQ/?p=2&token=private">旅行 第二集</a>
+    <a href="https://www.bilibili.com/video/BV1ThXHY2EpQ/?p=3">旅行 第三集</a>
+    <a href="https://www.bilibili.com/video/BV1tM4y1h7Zg/?p=5">其他作品</a>
+    <a style="visibility:hidden" href="https://www.bilibili.com/video/BV1ThXHY2EpQ/?p=4">不可见</a>`,
+  );
+  assert.equal(parts.length, 2);
+  assert.ok(parts[0].link.endsWith("?p=2"));
+  const cards = await listFixture(
+    { source: "携程", mode: "酒店" },
+    `<div data-hotel-id="12678"><h2>山城宾馆</h2></div>
+    <article data-hotel-id="123"><h3>甲</h3><h3>乙</h3></article><aside><div data-hotel-id="444"><h2>推荐区</h2></div></aside>`,
+  );
+  assert.deepEqual(
+    cards.map((x) => x.hotel),
+    ["12678"],
+  );
+  const mt = await listFixture(
+    { source: "美团", mode: "酒店" },
+    '<div data-poi-id="356"><h3>重庆宾馆</h3></div>',
+  );
+  assert.equal(mt[0].link, "https://hotel.meituan.com/356/");
+  const dp = await listFixture(
+    { source: "大众点评", mode: "攻略" },
+    '<div data-shopid="1224"><h3>老火锅</h3></div>',
+  );
+  assert.equal(dp[0].link, "https://www.dianping.com/shop/1224");
+  const dy = await listFixture(
+    { source: "抖音", mode: "攻略" },
+    '<div data-aweme-id="1234567890123456"><div data-e2e="video-desc">重庆散步</div></div>',
+  );
+  assert.equal(dy[0].link, "https://www.douyin.com/video/1234567890123456");
+  await listed.close();
+  console.log(
+    "列表接入通过 · 同作品分集、携程和美团酒店卡、点评商户、抖音作品",
+  );
   const ota = await gallery.newPage();
   await ota.route("**/*", (r) =>
     r.fulfill({

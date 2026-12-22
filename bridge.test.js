@@ -238,6 +238,15 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   await call("unshare", scope);
   assert.doesNotMatch(await chat("路书 1", weixin), /#day=/);
   assert.ok((await call("brief", { share: book.token })).error);
+  const split = (await chat("我垫付 12.50 午餐 分给 1,3", weixin)).match(
+    /\/trip (确认垫付 \w+)/,
+  )[1];
+  assert.match(await chat(split, qqPerson), /过期/);
+  assert.match(await chat(split, weixin), /已交队长/);
+  const recorded = await call("get", demo);
+  assert.equal(recorded.bills.length, books.bills.length);
+  assert.equal(recorded.drafts.at(-1).who.length, 2);
+  assert.match(await chat("我的垫付", weixin), /午餐/);
   const waiting = await chat("等我", weixin);
   assert.match(waiting, /确认到站/);
   const confirmWait = waiting.match(/\/trip (确认到站 \w+)/)[1];

@@ -83,6 +83,16 @@ chromium.launch = async (opts) => {
           contentType: "text/html; charset=utf-8",
           body: '<a href="https://www.bilibili.com/video/BV12345/?p=2&tracking=remove">山城摄影</a><a href="https://www.bilibili.com/account/">不应出现</a>',
         });
+      if (u.hostname === "hotels.ctrip.com" && u.pathname === "/hotels/list") {
+        if (
+          u.searchParams.has("tracking") ||
+          u.searchParams.get("city") !== "4"
+        )
+          return r.abort();
+        return serve(
+          '<section data-hotel-id="12345"><h3>江边酒店</h3></section><aside data-hotel-id="12346"><h3>广告酒店</h3></aside>',
+        );
+      }
       if (u.hostname === "hotels.ctrip.com")
         return r.fulfill({
           contentType: "text/html; charset=utf-8",
@@ -469,6 +479,11 @@ try {
   await page.locator(".routeSheet summary").first().click();
   await click("generate", 0);
   await page.check('dialog input[value="深度"]');
+  await page.check('dialog [name="checkRoutes"]');
+  await page.check('dialog [name="mealCheck"]');
+  await fits();
+  await page.uncheck('dialog [name="mealCheck"]');
+  await page.uncheck('dialog [name="checkRoutes"]');
   await page.check('dialog [name="partial"]');
   await page.selectOption('dialog [name="firstDay"]', "1");
   assert.equal(await page.inputValue('dialog [name="lastDay"]'), "1");
@@ -650,11 +665,34 @@ try {
   await click("monitorBatch", "酒店");
   await page.fill("dialog [name=query]", "江边酒店");
   await page.fill("dialog [name=target]", "270");
+  await page.getByText("只盯符合条件的房价", { exact: true }).click();
+  await page.check("dialog [name=breakfast]");
+  await page.check("dialog [name=freeCancel]");
   await click("findForMonitor");
   await click("backToMonitor");
   await page.locator("dialog [name=target]").waitFor();
   assert.equal(await page.inputValue("dialog [name=target]"), "270");
   assert.equal(await page.inputValue("dialog [name=query]"), "江边酒店");
+  assert.ok(await page.isChecked("dialog [name=breakfast]"));
+  await click("findForMonitor");
+  await page.locator("dialog summary").filter({ hasText: "酒店列表" }).click();
+  await page.fill(
+    "dialog [name=publicList]",
+    "https://hotels.ctrip.com/hotels/list?city=4&tracking=x",
+  );
+  await click("readList");
+  await page.locator("dialog .foundPages input").first().waitFor();
+  assert.equal(await page.locator("dialog .foundPages input").count(), 1);
+  await fits();
+  await page.check("dialog .foundPages input");
+  await click("useFound");
+  await page.locator("dialog [name=target]").waitFor();
+  assert.equal(await page.inputValue("dialog [name=links]"), "12345");
+  assert.equal(await page.inputValue("dialog [name=target]"), "270");
+  assert.ok(await page.isChecked("dialog [name=breakfast]"));
+  assert.ok(await page.isChecked("dialog [name=freeCancel]"));
+  assert.ok(!(await page.isChecked("dialog [name=payAtHotel]")));
+  console.log("酒店列表回填通过 · 过滤跟踪、保留房价条款与目标价");
   await close();
   await click("webPrice");
   await click("testPlatform", "hotel");

@@ -115,6 +115,58 @@ test("高德公交解析保留步行、上下车和票价，空价不当免费",
   assert.equal(x.path.length, 2);
   assert.equal(parseAmap({ paths: [{ duration: 120 }] }, "taxi").price, null);
 });
+test("查价拒绝不同入住条件和误匹配航班号，城市覆盖的机场允许中转", () => {
+  const hotel = {
+    hotel: true,
+    date: "2027-05-01",
+    end: "2027-05-03",
+    adults: 2,
+    currency: "CNY",
+  };
+  for (const params of [
+    { check_in_date: hotel.end },
+    { check_out_date: hotel.date },
+    { currency: "USD" },
+    { adults: 1 },
+    { children: 1 },
+  ])
+    assert.throws(
+      () =>
+        parseQuote(hotel, {
+          search_parameters: params,
+          properties: [{ name: "江景", total_rate: { extracted_lowest: 150 } }],
+        }),
+      /不一致/,
+    );
+  const w = { date: hotel.date, from: "SHA", to: "BJS", match: "CA123" };
+  const flights = (number, from = "PVG", to = "PKX", time = w.date) => [
+    {
+      flight_number: number,
+      departure_airport: { id: from, time: time + " 10:25" },
+      arrival_airport: { id: "CKG" },
+    },
+    {
+      flight_number: "CA 78",
+      departure_airport: { id: "CKG" },
+      arrival_airport: { id: to },
+    },
+  ];
+  const result = {
+    best_flights: [
+      flights("CA 1234"),
+      flights("CA123", "YVR"),
+      flights("CA123", "PVG", "CKG"),
+      flights("CA123", "PVG", "PEK", hotel.end),
+      flights("CA 123"),
+    ].map((flights, i) => ({ price: 10 + i, flights })),
+  };
+  assert.equal(parseQuote(w, result).price, 14);
+  assert.throws(
+    () => parseQuote(w, { ...result, search_parameters: { type: 1 } }),
+    /不一致/,
+  );
+});
+
 test("酒店按总价筛选，机票按指定航班筛选，不接受错误日期或仅每晚房价", () => {
   let w = makeWatch({
     kind: "酒店",

@@ -83,6 +83,10 @@ export function finder({
           .map((s) => btn("openSearch", s, "search", "soft", sites.indexOf(s)))
           .join(""),
       )}
+      <details><summary>粘贴已有的${hotel ? "酒店列表" : "搜索结果或 B 站分集"}链接</summary>
+      ${field("publicList", "公开 HTTPS 链接", "", "text", "maxlength=4096")}
+      <small>只按链接读取当前页面的可见条目，移除跟踪与登录参数。请核对城市、分店和日期。${hotel ? "列表价不会计入预算。" : "读取分集时粘贴视频链接，只找同一作品下标明集数的链接。"}</small>
+      ${btn("readList", "读取列表", "link", "soft")}</details>
       ${!t.window || (t.virtual && !isSecureContext) ? "<small>需要手动选择的站点请开启专用浏览窗口并使用 HTTPS，或用下方联网查找。</small>" : ""}`
           : row(btn("accounts", "浏览器接入说明", "monitor", "link"))) +
         `<h3>联网找公开链接</h3>${t.search ? `<div class="siteChoices">${sites.map((s, i) => choice("s" + i, s, i === 0)).join("")}</div><small>只把关键词和平台名交给 Tavily。每个平台一次搜索，每次最多选三个，消耗搜索额度。搜索结果可能过时，需再读详情。</small>` : "<p>队长配置 Tavily 搜索密钥后可以同时查几个平台。</p>" + btn("services", "接口设置", "settings", "link")}` +
@@ -192,7 +196,8 @@ export function finder({
     }
     for (const [k, v] of Object.entries(values)) {
       const el = form()?.elements.namedItem(k);
-      if (el) el.value = v;
+      if (el?.type === "checkbox") el.checked = Boolean(v);
+      else if (el) el.value = v;
     }
     const alert = form()?.querySelector("[role=alert]");
     if (alert && b.items.length)
@@ -212,6 +217,10 @@ export function finder({
     },
     findForMonitor: (t, d, id) => {
       const current = Object.fromEntries(new FormData(form()));
+      for (const field of form().querySelectorAll(
+        'input[type="checkbox"][name]',
+      ))
+        current[field.name] = field.checked;
       const row = t.lodging?.find((s) => s.id === id);
       if (basket?.monitor?.id !== id) basket = null;
       const b = ensure(t, "酒店");
@@ -235,6 +244,24 @@ export function finder({
       find(t, basket.mode);
     },
     found: (t) => show(t),
+    readList: async (t) => {
+      const f = form().elements;
+      const link = f.publicList.value.trim();
+      if (!link) throw Error("请粘贴公开列表链接");
+      const b = basket;
+      b.query = f.query.value.trim() || (b.mode === "酒店" ? "酒店" : "攻略");
+      await read(
+        {
+          kind: "discover",
+          mode: b.mode,
+          query: b.query,
+          link,
+          keepNote: !!f.keepNote?.checked,
+          interactive: t.window && (!t.virtual || isSecureContext),
+        },
+        b.mode,
+      );
+    },
     openSearch: async (t, d, i) => {
       const q = form().elements.query;
       if (!q.reportValidity()) return;

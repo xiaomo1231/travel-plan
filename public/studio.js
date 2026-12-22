@@ -286,7 +286,7 @@ export function workshop({
      t.ai
        ? `${hide("seed", selected ? id : "")}${parent ? hide("fromDraft", parent.id) : ""}<div class="aiOptions">${scope}${area("q", "想补充或改动什么？", parent?.q || "", "maxlength=2000")}${t.round?.count ? choice("feedback", "把本轮票数和不署名意见交给模型参考") : ""}
    <div class="networkOptions">${t.search ? choice("research", "检索交通、美食、住宿等资料", true) + choice("fresh", "跳过 12 小时内的同题缓存") + '<small>先查目的地、日期和公开路线要求，认真最多 3 次，深度最多 6 次。</small><label class="followup">深度规划 · 按初稿补查<select name="followup"><option value="0">不追加搜索</option><option value="3">最多再查 3 站</option><option value="6">最多再查 6 站</option><option value="12">最多再查 12 站</option><option value="9">自主调查 · 再查至多 9 次</option><option value="18">自主调查 · 再查至多 18 次</option><option value="36">自主调查 · 再查至多 36 次</option></select><small>把城市、日期和共享资料里出现的站名发给搜索服务，查入口、预约、分店或餐费。优先已关联预约的站点。自主调查先分配三分之二的额度查各站，再追查停开、分店价格差异和来源不足。</small></label>' : "<small>未接入搜索，将使用已有资料。</small>"}
-   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（地点上限为路段数加 4），候选与计划住处坐标发给路线服务（默认最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small><label class='routeBudget'>深度规划 · 交通查询上限<select name='routeLimit'><option>12</option><option>24</option><option>48</option></select></label>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small></div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
+   ${t.amap || t.osrm ? choice("checkRoutes", "查询候选地点和交通") + "<small>将候选名称发给高德（地点上限为路段数加 4），候选与计划住处坐标发给路线服务（默认最多 12 段，每段至多 3 种方式）。自动标点仍需核对。</small><label class='routeBudget'>深度规划 · 交通查询上限<select name='routeLimit'><option>12</option><option>24</option><option>48</option></select></label>" + '<div class="orderCheck">' + choice("orderCheck", "额外查路，试试调换相邻景点能省多久") + "<small>深度规划最多追加 9 段，逐段查步行、公交和打车。只向路线服务发送相关站点坐标和出发条件。</small>" + (t.amap ? choice("mealCheck", "找更顺路的餐厅，比较两段交通和全队开销") + "<small>向高德发送行程中公开地点的标点，最多查 3 次附近餐厅，另外查 6 段路。餐厅名称、地址、参考人均和评分会交给模型复核。</small>" : "") + "</div>" : "<small>未接入路线服务，使用已有路网和标点。</small>"}</div>
    <p>${esc(t.model)} 会收到行程、共享资料和同意交给 AI 的需求。可能产生费用。草稿仅你可见，核对后再发给小队。</p></div>`
        : ""
    }
@@ -617,7 +617,19 @@ export function workshop({
         modal(
           "审阅规划草稿",
           `<div class="studio"><p>仅队长可见。发起讨论会替换上一轮候选和投票，主线保持不变。请检查草稿中是否有个人信息。</p>
-       ${stages(j)}${join(j.plans, (p, k) => itinerary({ ...t, checkLinks: j.hotelLinks || {}, legs: { ...t.legs, ...j.legs } }, p, k, j.catalog, true) + (j.changed ? "" : row(choice("plan" + k, "分享方案 " + (k + 1), true) + btn("refineDraft", "从这套继续规划", "edit", "link", k))))}
+       ${stages(j)}${
+         j.mealIdeas?.length
+           ? details(
+               "nearMeals",
+               "顺路吃饭 · " + j.mealIdeas.length + " 个备选",
+               join(
+                 j.mealIdeas,
+                 (x) =>
+                   `<div class="entry"><small>${x.date}　${x.time}　高德附近餐厅</small><p>${esc(x.from)} → <b>${esc(x.alternative)}</b> → ${esc(x.to)}</p><p>${esc(x.address || "请核对分店")} · ${x.rating ? x.rating + " 分" : "评分待查"} · ${x.perPersonCNY ? "参考人均 ¥" + x.perPersonCNY : "人均待查"}</p><p>与「${esc(x.original)}」相比，${x.saved == null ? "原路程待查，备选两段约 " + x.alt.minutes + " 分钟" : "两段合计 " + x.prior.minutes + " → " + x.alt.minutes + " 分钟"}。全队交通和用餐${x.groupDeltaCNY == null ? "差价待查" : !x.groupDeltaCNY ? "预估持平" : (x.groupDeltaCNY > 0 ? "约多花" : "约少花") + " ¥" + Math.abs(x.groupDeltaCNY)}。</p><small>${esc(x.week || "请核对营业时间")} · 口味、过敏原和排队请到店前确认。</small></div>`,
+               ),
+             )
+           : ""
+       }${join(j.plans, (p, k) => itinerary({ ...t, checkLinks: j.hotelLinks || {}, legs: { ...t.legs, ...j.legs } }, p, k, j.catalog, true) + (j.changed ? "" : row(choice("plan" + k, "分享方案 " + (k + 1), true) + btn("refineDraft", "从这套继续规划", "edit", "link", k))))}
        ${details("catalog", "资料目录 · " + j.catalog.length, join(j.catalog, ref) || "<p>没有引用资料。</p>")}
        ${j.changed ? '<p class="warn">队伍要求或主线已更新，请重新规划。</p>' : hide("id", id)}</div>`,
           j.changed ? "" : "sharePlan",

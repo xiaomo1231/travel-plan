@@ -120,6 +120,25 @@ function scheduler(ctx, reader) {
   const make = () => attachPrices(db, read, save, reader);
   return { run: make(), make, read, save, db };
 }
+test("网络请求尚未结束时另一个调度器不能重复查询，完成时清理占位", async (ctx) => {
+  const first = Promise.withResolvers();
+  let calls = 0;
+  const { run, make, db } = scheduler(ctx, async () => {
+    calls++;
+    await first.promise;
+    return response;
+  });
+  const one = run(trip().code, "one");
+  const next = make();
+  assert.equal(next.status(trip().code).recovering, 1);
+  await next(trip().code, "one");
+  assert.equal(calls, 1);
+  await assert.rejects(next(trip().code, "one", true), /保留复查间隔/);
+  first.resolve();
+  await one;
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM price_claims").get().n, 0);
+  assert.equal(next.status(trip().code).recovering, 0);
+});
 test("调度遇限流按平台让路，重启保留，下次只恢复到期任务", async (ctx) => {
   assert.equal(retryDelay("3"), 3000);
   assert.equal(retryDelay("Thu, 01 Jan 1970 00:00:10 GMT", 1000), 9000);

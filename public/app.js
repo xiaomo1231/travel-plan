@@ -532,10 +532,17 @@ function render() {
       );
   }
 }
+function forecastRetry(w) {
+  return w.retryAt > Date.now()
+    ? " · " +
+        new Date(w.retryAt).toLocaleString("zh-CN") +
+        " 后重试（设备时间）"
+    : "";
+}
 function forecast(date) {
   const w = forecastFor(t, date),
     f = w?.forecast.find((x) => x.date === date);
-  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果。</p>' : ""}${f ? weatherPanel(t, d, esc, btn) : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭全部天气", "", "link") : ""))}</div>`;
+  return `<div class="weather">${w ? `<small>${esc(w.place)} · ${f ? "最高 " + (f.high ?? "—") + "°C，降水概率 " + (f.rain ?? "—") + "%" : "所选日期暂无预报"} · Open-Meteo 更新于 ${new Date(w.date).toLocaleString()}</small>${w.error ? '<p class="warn">预报更新失败，暂留上次结果' + forecastRetry(w) + "。</p>" : ""}${f ? weatherPanel(t, d, esc, btn) : ""}` : ""}${cap(btn("watch", w ? "更新天气" : "开启天气提醒", "cloud-sun", "link") + (w ? btn("unwatch", "关闭全部天气", "", "link") : ""))}</div>`;
 }
 function timeline() {
   const list = listToday(),
@@ -1342,6 +1349,23 @@ async function act(a, id) {
         dialog.querySelector("[name=payer]").value = value.payer;
       if (value.spentOn)
         dialog.querySelector("[name=spentOn]").value = value.spentOn;
+      if (value.who?.length) {
+        const complete = value.who.every((id) =>
+          t.members.some((x) => x.id === id),
+        );
+        for (const input of dialog.querySelectorAll("[name=who]"))
+          input.checked = complete && value.who.includes(input.value);
+        dialog
+          .querySelector("[name=payer]")
+          .parentElement.insertAdjacentHTML(
+            "afterend",
+            complete
+              ? "<p>已按私聊建议勾选 " +
+                  value.who.length +
+                  " 人，请核对参与名单。</p>"
+              : "<p class=warn>名单已变，请重新选择分摊人。</p>",
+          );
+      }
       $("form").insertAdjacentHTML(
         "beforeend",
         `<input type="hidden" name="draft" value="${id}">`,
@@ -1607,7 +1631,7 @@ async function act(a, id) {
       modal(
         "天气提醒",
         (t.weather
-          ? `<h3>按日期看天气</h3>${join(t.skies || [], (x) => `<p>${esc(x.report.place)} · ${x.dates.map((s) => s.slice(5)).join("、")}${x.report.error ? " · 更新失败" : ""}</p>`)}
+          ? `<h3>按日期看天气</h3>${join(t.skies || [], (x) => `<p>${esc(x.report.place)} · ${x.dates.map((s) => s.slice(5)).join("、")}${x.report.error ? " · 更新失败" + forecastRetry(x.report) : ""}</p>`)}
  ${row(
    btn("skyDates", "指定日期", "calendar-days", "soft") +
      join(
@@ -1622,7 +1646,7 @@ async function act(a, id) {
          ),
      ),
  )}
- <small>最多 8 个城市，每天只选一个。修改默认城市会保留其他城市的指定日期。</small>`
+ <small>最多 8 个城市，每天只选一个。后台只更新未来 14 天内（含今天）用到的城市。修改默认城市会保留其他城市的指定日期。</small>`
           : "") +
           field(
             "city",

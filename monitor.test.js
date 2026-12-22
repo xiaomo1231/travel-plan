@@ -101,6 +101,68 @@ test("双向订阅、同一消息仅领取一次、变更权限需要重订、�
   bridge.remove(t, id);
   assert.equal(monitor.inbox(t, "a", true).links.length, 0);
 });
+for (const kind of ["微信私聊", "QQ私聊"])
+  test(kind + " · 仅队长本人可订阅待办，解绑后清除待投递和订阅", (ctx) => {
+    const { db, t, monitor, id, send, bridge } = group(ctx);
+    const ch = {
+      kind,
+      room: "c".repeat(64),
+      channel: kind === "微信私聊" ? "openclaw-weixin" : "qqbot",
+    };
+    const command = (text, p = {}) => send(text, { ...ch, ...p });
+    const pin = command("绑定").match(/[A-F0-9]{12}/)[0];
+    bridge.bind(t, { pin });
+    const priv = bridge.list(t.code).find((x) => x.kind === kind).id;
+    assert.throws(() => monitor.update(t, { id, private: true }), /仅可/);
+    assert.throws(() => monitor.update(t, { id: priv, private: true }), /仅可/);
+    function claim(me) {
+      bridge.personal(t, me, {
+        action: "chatConnect",
+        pin: command("认领").match(/[A-F0-9]{12}/)[0],
+      });
+    }
+    claim("b");
+    assert.throws(() => monitor.update(t, { id: priv, private: true }), /仅可/);
+    command("解除认领");
+    claim("a");
+    monitor.update(t, { id: priv, private: true });
+    assert.match(command("订阅"), /已订阅/);
+    t.watches = [
+      {
+        id: "w",
+        platform: "美团",
+        date: t.start,
+        query: "PRIVATE酒店",
+        hotel: true,
+        active: true,
+        page: "price",
+        loginRequired: true,
+        history: [],
+      },
+    ];
+    monitor.sync(t);
+    const pull = () => command("", { op: "claim" });
+    const packet = pull();
+    assert.match(packet.text, /需要本人验证/);
+    assert.doesNotMatch(packet.text, /PRIVATE|美团|酒店/);
+    assert.match(command("队长待办"), /需要本人验证/);
+    assert.doesNotMatch(send("队长待办"), /需要本人验证/);
+    assert.ok(
+      monitor
+        .inbox(t, "a", true)
+        .rows.filter((x) => x.topic === "private")
+        .every((x) => !x.send),
+    );
+    assert.equal(pull().claim, undefined);
+    command("解除认领");
+    assert.equal(pull().forget, true);
+    assert.equal(
+      db.prepare("SELECT COUNT(*) n FROM pushq WHERE link=?").get(priv).n,
+      0,
+    );
+    claim("b");
+    assert.doesNotMatch(command("提醒"), /本人验证/);
+  });
 test("晒单需单独授权，每会话只有一个有效链接，撤销后失效", (ctx) => {
   const { t, monitor, id, send, bridge } = group(ctx);
   assert.doesNotMatch(send("晒单"), /slip=/);

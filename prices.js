@@ -621,10 +621,39 @@ export function filterPage(w, data) {
     )
     .slice(0, 8);
 }
-export function parseQuote(w, json) {
+export function parseQuote(w, json, currency = w.currency) {
+  // Providers sometimes return a fallback set of results. Reject explicit
+  // contradictions even when an offer happens to match the price threshold.
+  const params = json.search_parameters || {};
+  const expected = {
+    currency,
+    adults: w.adults,
+    children: 0,
+    ...(w.hotel
+      ? {
+          engine: "google_hotels",
+          check_in_date: w.date,
+          check_out_date: w.end,
+        }
+      : {
+          engine: "google_flights",
+          departure_id: w.from,
+          arrival_id: w.to,
+          outbound_date: w.date,
+          type: 2,
+        }),
+  };
+  for (const [key, value] of Object.entries(expected)) {
+    if (
+      value != null &&
+      params[key] != null &&
+      String(params[key]).trim().toUpperCase() !== String(value).toUpperCase()
+    )
+      throw Error("报价条件与监控不一致，保留上次记录");
+  }
   const offers = [];
   if (w.hotel) {
-    const hotels = json.properties || [];
+    const hotels = [...(json.properties || [])];
     if (json.name && json.gps_coordinates)
       hotels.push({
         ...json,
@@ -663,7 +692,26 @@ export function parseQuote(w, json) {
       let f = v.flights;
       if (!f?.length) continue;
       const name = f.map((x) => x.flight_number || x.airline).join(" / ");
-      if (w.match && !name.toLowerCase().includes(w.match.toLowerCase()))
+      const depart = f[0].departure_airport,
+        arrive = f.at(-1).arrival_airport;
+      if (
+        (w.from && depart?.id && !covers(w.from, depart.id)) ||
+        (w.to && arrive?.id && !covers(w.to, arrive.id)) ||
+        (w.date &&
+          /^\d{4}-\d\d-\d\d/.test(depart?.time) &&
+          !depart.time.startsWith(w.date))
+      )
+        continue;
+      const requested = w.match?.toUpperCase().replace(/\s/g, "");
+      if (
+        requested &&
+        (/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(requested)
+          ? !f.some(
+              (x) =>
+                x.flight_number?.toUpperCase().replace(/\s/g, "") === requested,
+            )
+          : !name.toLowerCase().includes(w.match.toLowerCase()))
+      )
         continue;
       offers.push({
         name,
@@ -725,7 +773,7 @@ export async function quote(w, t) {
   }
   const json = await r.json();
   if (json.error) throw Error("报价请求失败，请检查日期、参数与服务额度");
-  return parseQuote(w, json);
+  return parseQuote(w, json, t.currency);
 }
 // A page trend is private and never becomes a booked or verified total.
 function observePage(w, offers) {
@@ -797,6 +845,27 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
     const shared = cooldown(trip.code, w.platform, now);
     return !saved || shared?.until > saved.until ? shared : saved;
   };
+  // An interrupted network request can already have consumed quota. Use a
+  // separate, durable claim so claiming does not invalidate an open form.
+  let claims;
+  if (db?.exec) {
+    db.exec(
+      "CREATE TABLE IF NOT EXISTS price_claims(code TEXT,watch TEXT,version TEXT,token TEXT,until INTEGER,PRIMARY KEY(code,watch))",
+    );
+    claims = {
+      take: db.prepare(
+        "INSERT INTO price_claims(code,watch,version,token,until) VALUES (?,?,?,?,?) ON CONFLICT(code,watch) DO UPDATE SET version=excluded.version,token=excluded.token,until=excluded.until WHERE price_claims.until<=? OR price_claims.version<>excluded.version",
+      ),
+      read: db.prepare(
+        "SELECT until,token FROM price_claims WHERE code=? AND watch=? AND version=?",
+      ),
+      drop: db.prepare(
+        "DELETE FROM price_claims WHERE code=? AND watch=? AND token=?",
+      ),
+      prune: db.prepare("DELETE FROM price_claims WHERE until<=?"),
+    };
+  }
+  const claim = (code, w) => claims?.read.get(code, w.id, w.version || "");
   const pending = new Set();
   const waiting = new Map();
   const waiter = (code, id) => code + ":" + id;
@@ -827,6 +896,17 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
     )
       return;
     const began = Date.now();
+    const token = randomUUID();
+    const until =
+      began + (w.page ? 10 * 60000 : Math.max(1, w.hours || 1) * 3600000);
+    if (
+      claims &&
+      !claims.take.run(code, id, w.version || "", token, until, began).changes
+    ) {
+      if (manual)
+        throw Error("上次请求可能仍在处理，已保留复查间隔，请稍后再试");
+      return;
+    }
     pending.add(code + ":" + id);
     try {
       let result,
@@ -913,6 +993,7 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
         now = fresh.watches.find((x) => x.id === id);
       if (
         !now ||
+        (claims && claim(code, w)?.token !== token) ||
         now.version !== w.version ||
         (reused && now.checked > snapshotAt)
       )
@@ -985,11 +1066,16 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
       save(fresh);
     } finally {
       pending.delete(code + ":" + id);
+      claims?.drop.run(code, id, token);
     }
   }
   const heartbeat = { started: 0, finished: 0, failed: 0 };
   function nextTime(code, w) {
-    return Math.max(w.next || 0, waiting.get(waiter(code, w.id))?.until || 0);
+    return Math.max(
+      w.next || 0,
+      waiting.get(waiter(code, w.id))?.until || 0,
+      claim(code, w)?.until || 0,
+    );
   }
   run.hold = providerGate;
   run.status = (code) => {
@@ -1006,6 +1092,9 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
       .map(expected);
     return {
       ...heartbeat,
+      recovering: list.filter(
+        (w) => !pending.has(waiter(code, w.id)) && claim(code, w)?.until > now,
+      ).length,
       busy: list.filter((w) => pending.has(code + ":" + w.id)).length,
       blocked: list.filter(blocked).length,
       cooling: list.filter((w) => !blocked(w) && providerGate(trip, w, now))
@@ -1044,6 +1133,7 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
     for (const [k, v] of waiting)
       if (v.until < Date.now() - 600000) waiting.delete(k);
     try {
+      claims?.prune.run(Date.now());
       const queues = db
         .prepare(
           "SELECT code FROM trips WHERE json_array_length(json,'$.watches')>0",

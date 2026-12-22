@@ -77,7 +77,7 @@ export function pulseUI({
         return `<section class="pulseRow"><header><small>${w.date} · ${names[w.kind]}</small><strong class="${current && r.alert ? "warn" : ""}">${status}</strong></header>
  <h3>${esc(w.title)}</h3>${w.zone ? `<small>出发地时区 · ${esc(w.zone)}</small>` : ""}
  ${current ? `<p class="${r.alert ? "warn" : ""}">${esc(r.detail)}</p><small>${esc(r.source)} · ${stamp(w.checked)} 更新</small>` : ""}
- ${w.error && !state ? `<p>${esc(w.error)}</p>` : ""}
+ ${w.error && !state ? `<p>${esc(w.error)}</p>` : w.deferred && w.active && !state ? "<p>同一服务要求延后，将按下方时间复查。</p>" : ""}
  ${next ? `<small>${offline ? "离线副本" : next}</small>` : ""}
  ${refs.length ? `<p>${refs.map(link).join("　")}</p>` : ""}
  ${current && w.stop && r.alert ? btn("pulseChange", "看替代方案", "route", "soft", w.id) : ""}

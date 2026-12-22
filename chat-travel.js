@@ -17,7 +17,7 @@ import { activeStay, stayLine } from "./public/stay.js";
 import { vote, results } from "./rounds.js";
 import { days, day, balances, settle, billParts } from "./public/core.js";
 
-export function memberChats(db, save) {
+export function memberChats(db, save, dropCaptain) {
   db.exec(
     "CREATE TABLE IF NOT EXISTS member_chats(link TEXT PRIMARY KEY,code TEXT NOT NULL,person TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(code,person,kind))",
   );
@@ -28,6 +28,7 @@ export function memberChats(db, save) {
       .prepare("SELECT person FROM member_chats WHERE code=? AND link=?")
       .get(link.code, link.id)?.person;
   function forget(id) {
+    dropCaptain?.(id);
     pending.delete(id);
     db.prepare("DELETE FROM member_chats WHERE link=?").run(id);
     for (const [pin, v] of codes) if (v.link === id) codes.delete(pin);
@@ -344,6 +345,13 @@ export function memberChats(db, save) {
       if (v.type === "垫付") {
         if (v.details.currency !== t.currency)
           return "结算币种变了，请重新提交。";
+        if (
+          v.details.who &&
+          v.details.roster !==
+            JSON.stringify(t.members.map((x) => [x.id, x.name]))
+        )
+          return "小队名单已变化，请重新查看分摊名单。";
+        delete v.details.roster;
         if (duplicate(t, v.details)) return "已有相同消费，请在网页核对。";
         const list = (t.drafts ??= []);
         if (list.length >= 50) return "请队长先处理积压的草稿。";
@@ -367,6 +375,10 @@ export function memberChats(db, save) {
         return e.message;
       }
       save(t);
+      if (v.details.daily != null)
+        return (
+          "已更新第 " + (v.details.daily + 1) + " 天的选择，整套投票保持不变。"
+        );
       return v.details.remove
         ? "已撤回整张选票。"
         : "已选择方案 " +
@@ -403,6 +415,31 @@ export function memberChats(db, save) {
     if (/^(报告现场|建议换站|匿名换站|赞同换站|撤回赞同)/.test(q))
       return fieldRequest(t, link, person, q);
     if (q === "我的账单" || q === "我该转给谁") return ledger(t, person);
+    if (q === "分摊名单")
+      return (
+        t.members
+          .map(
+            (x, i) =>
+              i + 1 + " · " + x.name + (x.id === person ? "（我）" : ""),
+          )
+          .join("\n") +
+        "\n例如 /trip 我垫付 68 午餐 分给 1,3。只选实际用餐的人，自己也吃了就加上自己的序号。"
+      );
+    if (q === "我的垫付")
+      return (
+        (t.drafts || [])
+          .filter((x) => x.payer === person)
+          .slice(-8)
+          .map((x) =>
+            [
+              x.spentOn,
+              x.text,
+              t.currency + " " + x.amount,
+              x.who?.length ? x.who.length + " 人分摊" : "分摊待核对",
+            ].join(" · "),
+          )
+          .join("\n") || "目前没有等待核对的本人垫付。"
+      );
     if (q.startsWith("我垫付")) {
       const match = q.match(/^我垫付\s+(\d{1,7}(?:\.\d{1,2})?)\s+(.{1,80})$/);
       if (!match || !Number(match[1]))
@@ -414,6 +451,31 @@ export function memberChats(db, save) {
         spentOn: tripClock(t).date,
         currency: t.currency,
       };
+      let split = "";
+      if (/分给|分摊/.test(details.text)) {
+        const scope = details.text.match(
+          /^(.+?)\s+(?:分给|分摊)\s*[:：]?\s*(\d+(?:[\s,，、]+\d+)*)$/,
+        );
+        const list = scope?.[2].split(/[\s,，、]+/).map(Number) || [];
+        if (
+          !scope ||
+          !list.length ||
+          new Set(list).size !== list.length ||
+          !list.every((n) => Number.isInteger(n) && t.members[n - 1]) ||
+          !scope[1].trim() ||
+          /分给|分摊/.test(scope[1])
+        )
+          return "先发 /trip 分摊名单 核对序号，再发 /trip 我垫付 68 午餐 分给 1,3";
+        details.who = list.map((n) => t.members[n - 1].id);
+        details.roster = JSON.stringify(t.members.map((x) => [x.id, x.name]));
+        details.text = scope[1].trim();
+        split =
+          "\n只由 " +
+          list.map((n) => n + "·" + t.members[n - 1].name).join("、") +
+          " 分摊" +
+          (details.who.includes(person) ? "（含你本人）" : "（不含你本人）");
+        if (split.length > 800) return "分摊名单过长，请在网页记账。";
+      }
       if (duplicate(t, details)) return "已有相同消费，请在网页核对。";
       return confirmable(
         link,
@@ -427,15 +489,61 @@ export function memberChats(db, save) {
           details.amount.toFixed(2) +
           " " +
           details.text +
+          split +
           "\n将发给队长核对分摊。",
       );
     }
     const r = results(t, person);
     if (!r || r.closed) return "目前没有开放投票的方案。";
     if (r.changed) return "本轮依据已变化，请先在网页核对。";
+    if (q.startsWith("选日")) {
+      const [, which, n] = q.match(/^选日\s+(\d+)\s+(\d+|清除)$/) || [];
+      const d = Number(which) - 1,
+        k = n === "清除" ? -1 : Number(n) - 1;
+      if (!r.my) return "先发 /trip 投票 1 选整条路线并确认，再单独选某一天。";
+      if (
+        !(d >= 0 && d < days(t)) ||
+        (n !== "清除" && !t.plans[k]?.items.some((s) => s.d === d))
+      )
+        return "请核对日期和方案，例如 /trip 选日 2 1 或 /trip 选日 2 清除";
+      const choices = Array.from(
+        { length: days(t) },
+        (_, i) => r.my.days?.[i] ?? -1,
+      );
+      if (choices[d] === k) return "这一天已经是该选择。";
+      choices[d] = k;
+      return confirmable(
+        link,
+        person,
+        "投票",
+        {
+          round: r.id,
+          pick: r.my.pick,
+          days: choices,
+          daily: d,
+          previous: r.my.id,
+          note: r.my.note,
+        },
+        day(t, d) +
+          " · " +
+          (k < 0
+            ? "清除当天的单独选择"
+            : "选择方案 " +
+              (k + 1) +
+              " · " +
+              dayList(t.plans[k], d)
+                .map((x) => x.title)
+                .join(" → ")
+                .slice(0, 480)) +
+          "。保留整套选择和其他日期。",
+      );
+    }
     if (q === "我的投票")
       return [
         r.my ? "当前选了方案 " + (r.my.pick + 1) : "本轮还没投票",
+        ...(r.my?.days || []).flatMap((n, i) =>
+          n >= 0 ? ["第 " + (i + 1) + " 天单选方案 " + (n + 1)] : [],
+        ),
         ...t.plans.map(
           (p, i) =>
             i +
@@ -451,7 +559,7 @@ export function memberChats(db, save) {
               .join(" → ") +
             (p.items.length > 4 ? " 等 " + p.items.length + " 站" : ""),
         ),
-        "发 /trip 投票 2 选择整条路线，或 /trip 撤票 撤回整张票。",
+        "发 /trip 投票 2 选整套，/trip 选日 2 1 选第二天方案一，/trip 撤票 撤回整张票。",
       ]
         .join("\n")
         .slice(0, 1250);
@@ -483,7 +591,7 @@ export function memberChats(db, save) {
   }
   function incoming(t, link, q) {
     const decision =
-      /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
+      /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|选日(?:\s.*)?|分摊名单|我的垫付|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
         q,
       );
 

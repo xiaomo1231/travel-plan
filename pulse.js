@@ -1,3 +1,4 @@
+import { serviceError } from "./availability.js";
 import { randomUUID } from "node:crypto";
 import { tripClock } from "./public/field.js";
 import { day } from "./public/core.js";
@@ -30,6 +31,7 @@ export function editTrack(t, p, features, now = Date.now()) {
       t.tracks = list.filter((x) => x !== w);
       return;
     }
+    delete w.deferred;
     if (w.active) {
       w.active = false;
       delete w.lease;
@@ -326,7 +328,10 @@ async function flight(w, token) {
     redirect: "error",
   });
   if ([401, 403].includes(r.status)) throw Error("missing");
-  if (!r.ok) throw Error("network");
+  if (!r.ok)
+    throw Object.assign(Error("network"), {
+      problem: serviceError(r.status, r.headers.get("retry-after")),
+    });
   const json = await r.json();
   if (json.error) throw Error("network");
   return airResult(w, json);
@@ -343,6 +348,17 @@ export function pulseQueue({
   clock = Date.now,
 }) {
   let running = false;
+  // One departure feed key per deployment, one search credential per trip.
+  // A quota response affects pending siblings as well as the item that hit it.
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS pulse_holds(service TEXT PRIMARY KEY,until INTEGER)",
+  );
+  const getHold = db.prepare("SELECT until FROM pulse_holds WHERE service=?");
+  const hold = db.prepare(
+    "INSERT INTO pulse_holds(service,until) VALUES (?,?) ON CONFLICT(service) DO UPDATE SET until=MAX(until,excluded.until)",
+  );
+  const service = (t, w) =>
+    w.kind === "air" ? "air" : w.kind === "spot" ? "spot:" + t.code : null;
   const features = (t) => ({
     air: !!airKey,
     rail: !!browser,
@@ -355,6 +371,16 @@ export function pulseQueue({
       w = t?.tracks?.find((v) => v.id === id),
       start = clock();
     if (!w || !due(t, w, start)) return false;
+    const source = service(t, w);
+    const retryAt = source && getHold.get(source)?.until;
+    if (retryAt > start) {
+      delete w.lease;
+      w.next = retryAt;
+      w.deferred = true;
+      save(t);
+      return false;
+    }
+    delete w.deferred;
     const lease = randomUUID();
     // Persist the claim before making a metered request. A process restart will
     // wait for the normal cadence, and edits can invalidate this attempt.
@@ -366,7 +392,8 @@ export function pulseQueue({
       error,
       block = false,
       busy = false,
-      unmatched = false;
+      unmatched = false,
+      postpone = 0;
     try {
       if (!features(t)[w.kind]) throw Error("missing");
       if (w.kind === "air") result = await flight(w, airKey);
@@ -393,14 +420,23 @@ export function pulseQueue({
               ? "未匹配唯一的同日同航段航班，请核对航司信息"
               : "未查到同名资料，请核对官方公告";
     } catch (e) {
-      block = [
-        "missing",
-        "rail-disabled",
-        "rail-block",
-        "rail-context",
-      ].includes(e.message);
-      error =
-        e.message === "missing"
+      const issue = e.problem || serviceError(e.status, e.retryAfter);
+      if (
+        source &&
+        issue &&
+        (issue.issue === "limit" || (issue.issue === "outage" && issue.retry))
+      ) {
+        postpone = clock() + Math.max(issue.retry, 900000);
+        hold.run(source, postpone);
+      }
+      block =
+        [401, 403].includes(e.status) ||
+        ["missing", "rail-disabled", "rail-block", "rail-context"].includes(
+          e.message,
+        );
+      error = postpone
+        ? "外部服务要求延后，已安排自动复查"
+        : e.message === "missing" || [401, 403].includes(e.status)
           ? "服务未配置或授权失败"
           : e.message === "rail-block"
             ? "铁路页面需要本人验证，请直接在 12306 查询"
@@ -424,6 +460,13 @@ export function pulseQueue({
     }
     target.attempt = now;
     if (!result) {
+      if (postpone) {
+        target.error = error;
+        target.next = postpone;
+        target.deferred = true;
+        save(fresh);
+        return false;
+      }
       target.failures = unmatched ? 0 : (target.failures || 0) + 1;
       target.error = error;
       target.next =
@@ -471,10 +514,23 @@ export function pulseQueue({
         for (const w of t?.tracks || [])
           if (due(t, w, now)) queue.push({ code, id: w.id, next: w.next });
       }
-      for (const { code, id } of queue
-        .sort((a, b) => a.next - b.next)
-        .slice(0, 4))
-        await run(code, id);
+      const teams = new Map();
+      for (const row of queue.sort((a, b) => a.next - b.next)) {
+        if (!teams.has(row.code)) teams.set(row.code, []);
+        teams.get(row.code).push(row);
+      }
+      let used = 0;
+      while (teams.size && used < 4)
+        for (const [code, rows] of teams) {
+          const { id } = rows.shift();
+          if (!rows.length) teams.delete(code);
+          try {
+            await run(code, id);
+          } catch {
+            console.warn("单项出行动态暂缓");
+          }
+          if (++used >= 4) break;
+        }
     } catch {
       console.warn("出行动态将在下一轮更新");
     } finally {

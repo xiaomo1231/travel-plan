@@ -1,3 +1,4 @@
+import { mealWindows, mealCandidate, compareMeal } from "./meal-trial.js";
 import { scheduled, period, routeCity } from "./public/nights.js";
 import { stayEdges } from "./public/stay.js";
 import { compact } from "./stays.js";
@@ -667,6 +668,7 @@ export function planningQueue({
   ask,
   search,
   places,
+  around,
   lookup,
   notify = () => {},
 }) {
@@ -761,6 +763,7 @@ export function planningQueue({
       data.q = j.q;
       data.plans = j.plans;
       data.legs = j.legs;
+      data.mealIdeas = j.mealIdeas;
       data.hotelLinks = j.hotelLinks;
       data.sources = j.found;
       data.catalog = j.catalog;
@@ -880,6 +883,13 @@ export function planningQueue({
                 notes: x.notes.slice(0, 12),
               }))
             : null,
+        mealCheck: !!(
+          depth === "深度" &&
+          p.checkRoutes &&
+          p.mealCheck &&
+          around &&
+          (t.amapKey || process.env.AMAP_KEY)
+        ),
         refresh: !!p.fresh,
         network: p.checkRoutes && depth !== "快速",
         orderBudget: p.checkRoutes && depth === "深度" && p.orderCheck ? 9 : 0,
@@ -1224,6 +1234,9 @@ export function planningQueue({
       if (!j.orderIdeas) {
         await compareOrders(j, t, original.items.filter(selected), step, fresh);
       }
+      if (j.mealCheck && !j.mealsDone) {
+        await compareMeals(j, t, original.items.filter(selected), step, fresh);
+      }
       publicTrip.reviewCatalog = j.catalog;
       const before = audit(
         {
@@ -1266,6 +1279,7 @@ export function planningQueue({
             evidenceGaps: j.findings?.filter(within),
             routeChecks: before.daily.filter(within),
             orderIdeas: j.orderIdeas.filter(within),
+            nearbyMeals: j.mealIdeas?.filter(within),
           });
           fresh();
           v.items = v.items.filter(within);
@@ -1523,6 +1537,82 @@ export function planningQueue({
     step();
   }
 
+  async function compareMeals(j, t, items, step, fresh) {
+    const known = targeted(t, items, j.catalog, items.length);
+    const windows = mealWindows(t, items, known);
+    j.mealIdeas ??= [];
+    j.mealAttempts ??= [];
+    const used = new Set([
+      ...items.map((x) => x.title),
+      ...j.mealIdeas.map((x) => x.alternative),
+    ]);
+    for (const w of windows) {
+      if (j.mealAttempts.includes(w.d)) continue;
+      // Persist the attempt before IO. Resume never silently spends a second
+      // set of requests on a partly completed day.
+      j.mealAttempts.push(w.d);
+      step("第 " + (w.d + 1) + " 天 · 核对绕路吃饭是否值得");
+      let rows;
+      try {
+        rows = await around(t, w.start, "餐厅", 1000);
+      } catch {
+        rows = null;
+      }
+      fresh();
+      if (!rows) {
+        j.notes.push("附近餐厅查询中断，未继续消耗本轮餐厅查询额度。");
+        break;
+      }
+      const place = mealCandidate(t, w, rows, used);
+      if (!place) continue;
+      const meal = { ...w.m, title: place.title, loc: place.loc },
+        routes = [];
+      for (const [a, b] of [
+        [w.a, meal],
+        [meal, w.b],
+      ]) {
+        const k = roadId(t, a, b);
+        if (!(k in j.roads)) {
+          j.checks++;
+          j.mealChecks = (j.mealChecks || 0) + 1;
+          step();
+          try {
+            j.roads[k] = await lookup(t, a, b, w.city);
+          } catch {
+            j.roads[k] = null;
+          }
+          fresh();
+        }
+        if (!j.roads[k]) break;
+        routes.push(j.roads[k]);
+      }
+      const idea = compareMeal(
+        { ...t, reviewCatalog: j.catalog, legs: { ...t.legs, ...j.legs } },
+        w,
+        place,
+        routes,
+      );
+      if (!idea) continue;
+      used.add(place.title);
+      j.mealIdeas.push(idea);
+      (j.mealPins ??= []).push({
+        d: w.d,
+        time: w.m.time,
+        loc: place.loc,
+        title: place.title,
+        address: place.address,
+      });
+      step();
+    }
+    if (!j.mealIdeas.length)
+      j.notes.push(
+        windows.length
+          ? "没有找到符合筛选条件、路程和时间要求的备选餐厅。"
+          : "缺少前后均为公开标点、可替换的用餐站，跳过餐厅试算。",
+      );
+    j.mealsDone = true;
+    step();
+  }
   async function enrich(j, t, plans, step, fresh) {
     step("核对地点与路段");
     const points = t.items.filter((x) => x.loc);
@@ -1565,6 +1655,17 @@ export function planningQueue({
         )
         .sort(ordered);
       for (const { x } of pins) {
+        const suggested = j.mealPins?.find(
+          (v) =>
+            v.d === x.d &&
+            v.title === x.title &&
+            v.time === x.time &&
+            x.category === "用餐",
+        );
+        if (suggested && !x.loc) {
+          x.loc = suggested.loc;
+          x.match = suggested.address || "请核对高德标点";
+        }
         if (coords(x, t)) continue;
         const city = routeCity(t, x.d);
         if (!city) continue;
@@ -1640,7 +1741,9 @@ export function planningQueue({
       }
       for (const { a, b, d, e, base } of tasks.sort(ordered)) {
         const available =
-          j.network && j.checks - (j.orderChecks || 0) < (j.routeLimit || 12);
+          j.network &&
+          j.checks - (j.orderChecks || 0) - (j.mealChecks || 0) <
+            (j.routeLimit || 12);
         if (e) {
           if (!available || e.key in j.hotelLinks) continue;
           fresh();

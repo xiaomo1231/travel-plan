@@ -108,7 +108,7 @@ export function timingReply(t, text, now = Date.now()) {
     .slice(0, 1150);
 }
 export function makeBridge(db, read, save, monitor, guides) {
-  const personal = memberChats(db, save);
+  const personal = memberChats(db, save, monitor?.dropCaptain);
   const tickets = new Map();
   const scans = new Map();
   let origin = "";
@@ -320,6 +320,41 @@ export function makeBridge(db, read, save, monitor, guides) {
           fresh.length +
           " 条攻略。确认后再读取，发 /trip 攻略进度 可查本会话处理情况。"
         );
+      }
+      const compare = q.match(/^(?:对照|方案对照)\s*(\d+)$/);
+      if (compare) {
+        if (!t.round || t.round.closed) return "暂无开放中的候选。";
+        const d = Number(compare[1]) - 1;
+        if (!(d >= 0 && d < days(t))) return "请填写第几天，例如 /trip 对照 2";
+        return [
+          day(t, d) + " · 第 " + (d + 1) + " 天候选",
+          ...t.plans.map((p, k) => {
+            const v = plan({ ...t, items: p.items }, d);
+            if (!v.items.length) return "方案 " + (k + 1) + " 当天未排";
+            const missing = v.legs.filter((l) => !l.choice).length;
+            const votes = Object.values(t.ballots || {}).filter(
+              (x) => x.days?.[d] === k,
+            ).length;
+            return (
+              "方案 " +
+              (k + 1) +
+              " · " +
+              votes +
+              " 张当天票 · 站间已查 " +
+              v.minutes +
+              " 分钟" +
+              (missing ? "，另有 " + missing + " 段待查" : "") +
+              "\n" +
+              v.items
+                .map((x) => x.time + " " + x.title)
+                .join(" → ")
+                .slice(0, 230)
+            );
+          }),
+          "在认领的私聊发 /trip 选日 " + (d + 1) + " 1 选择这天的方案一。",
+        ]
+          .join("\n")
+          .slice(0, 1250);
       }
       if (/^(方案|投票|规划进度)$/.test(q)) {
         if (!t.round) return "还没有发起候选投票。";
@@ -937,7 +972,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 对照 2 · /trip 分摊名单 · /trip 我的垫付 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
   const receive = api.message;

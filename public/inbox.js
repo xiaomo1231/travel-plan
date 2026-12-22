@@ -72,7 +72,7 @@ export function inboxUI({
       ${v.queue?.length ? `<details><summary>待处理的提醒 · ${v.queue.length}</summary>${v.queue.map((x) => `<p>${{ ready: "等待发送", claimed: "网关处理中", failed: "提交失败", unknown: "未收到回执" }[x.status]} · ${esc(x.send)}</p>${["failed", "unknown"].includes(x.status) ? btn("retryNote", "核对后重发", "refresh-cw", "soft", v.id + ":" + x.seq) : ""}`).join("")}</details>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 对照 2<br>认领后可发 /trip 选日 2 1、/trip 分摊名单、/trip 我垫付 68 晚餐 分给 1,3、/trip 我的垫付<br>/trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(
@@ -114,7 +114,7 @@ export function inboxUI({
       ${row(btn("watches", count ? "监控中 · " + count + " 项" : "酒店与机票", "bed", "link") + (t.captain ? btn("watch", t.weather ? "天气 · " + t.weather.city : "开启天气提醒", "cloud-sun", "link") : ""))}
       ${box.rows.some((x) => x.send) ? btn("shareAlerts", "整理群提醒", "messages-square", "soft") : ""}
       ${box.scheduler && count ? `<small>${!box.scheduler.started ? "后台已启动，等待首轮检查" : box.scheduler.started > box.scheduler.finished ? "正在检查到期任务" : "最近一轮后台检查 " + stamp(box.scheduler.finished)}${box.scheduler.failed && box.now - box.scheduler.failed < 3600000 ? " · 一小时内有任务中断" : ""}</small>` : ""}
-      ${box.scheduler && count ? `<p>${box.scheduler.waiting ? "浏览器占用，" + box.scheduler.waiting + " 项排队 · " : ""}${box.scheduler.cooling ? box.scheduler.cooling + " 项延后 · " : ""}${box.scheduler.busy} 项检查中 · ${box.scheduler.due} 项到期 · ${box.scheduler.blocked} 项需登录${box.scheduler.next ? "<br>下次计划复查 " + stamp(box.scheduler.next) : ""}</p>` : ""}
+      ${box.scheduler && count ? `<p>${box.scheduler.recovering ? box.scheduler.recovering + " 项上次请求未返回，保留间隔后复查 · " : ""}${box.scheduler.waiting ? "浏览器占用，" + box.scheduler.waiting + " 项排队 · " : ""}${box.scheduler.cooling ? box.scheduler.cooling + " 项延后 · " : ""}${box.scheduler.busy} 项检查中 · ${box.scheduler.due} 项到期 · ${box.scheduler.blocked} 项需登录${box.scheduler.next ? "<br>下次计划复查 " + stamp(box.scheduler.next) : ""}</p>` : ""}
       ${box.scheduler?.sources?.length ? `<details class="dispatchHelp"><summary>按平台查看复查情况</summary>${box.scheduler.sources.map((s) => `<div class="dispatchRow"><b>${esc(s.name)} · ${s.total} 项</b><p>${s.review} 待核实　${s.blocked} 需登录　${s.failed} 失败</p><small>${s.success ? "最近读到报价 " + stamp(s.success) : "还未读到报价"}</small>${s.hold ? `<p class="warn">${esc(s.hold.reason)}，${stamp(s.hold.until)} 后恢复调度</p>` : ""}${s.blocked ? btn("accounts", "处理登录", "key-round", "soft") : ""}</div>`).join("")}</details>` : ""}
       ${box.past.length ? `<details class="dispatchHelp"><summary>最近结束的提醒</summary>${box.past.map((x) => `<p>${esc(x.title)}<br><small>${stamp(x.at)} · ${esc(x.detail)}</small></p>`).join("")}</details>` : ""}`,
     );
@@ -201,6 +201,16 @@ export function inboxUI({
           choice("price", "已核实或接口返回的目标价、降幅", on("price")) +
           choice("team", "候选投票与主线变更（不发个人意见）", on("team")) +
           choice("weather", "降雨与高温", on("weather")) +
+          (v.captainChat
+            ? choice(
+                "private",
+                "队长待办 · 验证中断、待核价、规划和收件箱",
+                on("private"),
+              ) +
+              "<small>只发送事项类别，不发价格、账号、备注或链接。发 /trip 队长待办 随时查看。解除个人认领会停订本会话。</small>"
+            : v.kind === "QQ群"
+              ? ""
+              : "<small>队长本人在此私聊认领后，可单独开启队长待办。</small>") +
           `<small>会话可用 /trip 提醒 查看所选内容。更改范围后须重新发送 /trip 订阅。主动推送还需部署者打开 TRIP_CHAT_PUSH。可用 /trip 退订 停止。</small>
        <h3>消费凭证</h3>${state.slips ? choice("slips", "允许用 /trip 晒单 申请一次性链接", v.slips) + "<small>持链接的人可提交一笔草稿，若配置了模型，还能调用一次图片识别。可能产生费用。</small>" : "<small>请先配置可访问的 HTTPS 地址 TRIP_PUBLIC_URL。</small>"}`,
         "chatPrefs",

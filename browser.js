@@ -43,6 +43,57 @@ export function isListing(link) {
     /hotel|flight|airticket|jiudian|住宿|酒店|机票/i.test(route)
   );
 }
+// Short links can only be pinned after their first redirect. Never keep
+// share tokens or search strings in the retry identity.
+export function pageIdentity(target) {
+  const u = new URL(target.safe);
+  const path = u.pathname.replace(/\/$/, "");
+  const { source } = target;
+  const last = path.split("/").pop();
+  if (source === "B站" && /\/video\//.test(path)) {
+    const p = u.searchParams.get("p") || "1";
+    return { source, id: last, part: p };
+  }
+  if (
+    (source === "小红书" && u.hostname !== "xhslink.com") ||
+    (source === "抖音" && u.hostname !== "v.douyin.com") ||
+    source === "抖音直播"
+  )
+    return { source, id: last };
+  if (source === "大众点评") {
+    const type = dianpingPage(u);
+    if (type && type !== "short") return { source, id: type + "/" + last };
+  }
+  if (source === "携程" || source === "美团") {
+    const byPath =
+      source === "携程"
+        ? /^\/hotels\/(\d+)\.html$/i.exec(path)
+        : /^\/(?:awp\/h5\/)?hotel\/(?:(?:poi|detail)\/)?(\d+)(?:\.html)?$/i.exec(
+            path,
+          ) ||
+          (/^hotels?\./.test(u.hostname) && /^\/(\d+)$/.exec(path));
+    const id =
+      byPath?.[1] ||
+      u.searchParams.get("hotelId") ||
+      u.searchParams.get("hotelid");
+    if (id && /^\d+$/.test(id)) return { source, id };
+  }
+  return null;
+}
+export function samePage(request, landing) {
+  if (!request) return true;
+  if (!landing || request.part !== landing.part) return false;
+  if (request.source !== landing.source)
+    return request.source === "抖音" && landing.source === "抖音直播";
+  // The platform redirects legacy numeric av IDs to a BV path.
+  return (
+    request.id === landing.id ||
+    (request.source === "B站" &&
+      /^av\d+$/i.test(request.id) &&
+      /^BV/.test(landing.id))
+  );
+}
+
 export function sourceLink(raw, kind) {
   const text = String(raw || "")
     .trim()
@@ -287,6 +338,9 @@ async function open(code, target, kind, visible, account) {
       account,
       source: target.source,
       safe: target.safe,
+      identity: ["price", "guide", "deal"].includes(kind)
+        ? pageIdentity(target)
+        : null,
       credit: target.credit,
       expires: Date.now() + (kind === "login" ? 600000 : 300000),
       id: randomUUID(),
@@ -588,7 +642,7 @@ export async function browse(code, p, scheduled = false) {
         (guide ? "作品或门店" : "酒店") +
         "详情或列表，再重新读取当前页。";
       if (!searchPage(meta, here)) {
-        if (p.retry) {
+        if (p.retry && !meta.series) {
           const items = candidates(
             [{ url: here, title: await page.title() }],
             meta.mode,
@@ -608,7 +662,13 @@ export async function browse(code, p, scheduled = false) {
         if (n) await page.waitForTimeout(900);
         if (page.url() !== here)
           return fail("页面已跳转，请确认当前页面再读。");
-        const snapshot = await page.evaluate(visibleLinks).catch(() => null);
+        const snapshot = await page
+          .evaluate(visibleLinks, {
+            series: meta.series,
+            mode: meta.mode,
+            source: meta.source,
+          })
+          .catch(() => null);
         if (page.url() !== here)
           return fail("页面已跳转，请确认当前页面再读。");
         if (snapshot?.needsLogin) return denied();
@@ -622,6 +682,8 @@ export async function browse(code, p, scheduled = false) {
         );
         if (items.length) break;
       }
+      if (!items.length && meta.series)
+        return fail("没有读到当前作品的公开分集链接。可直接导入单集分享链接。");
       if (!items.length)
         return fail(
           visible
@@ -645,6 +707,12 @@ export async function browse(code, p, scheduled = false) {
       !(kind === "deal" && target.source === "抖音直播")
     )
       return fail("页面跳到了其他平台，停止读取");
+    const landing = pageIdentity(target);
+    if (!samePage(session.identity, landing))
+      return fail(
+        "页面已切换，当前酒店、作品、分集或直播间与原链接不一致。请回到原详情页再读。",
+      );
+    session.identity = landing;
     if (session.account && kind === "price" && !isListing(target.url))
       return fail("请回到酒店或机票页面再读取");
     if (

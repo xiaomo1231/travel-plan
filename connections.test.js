@@ -237,6 +237,14 @@ for (const kind of ["QQ私聊", "微信私聊"])
     assert.equal(t.ballots.a.days[0], 0);
     assert.equal(t.ballots.a.note, "自己的备注");
     assert.match(q(first), /过期/);
+    assert.match(q("选日 1 2"), /核对日期/);
+    const clearDay = ack(q("选日 1 清除"));
+    assert.match(q(clearDay), /整套投票保持不变/);
+    assert.equal(t.ballots.a.days[0], -1);
+    assert.match(q(ack(q("选日 1 1"))), /已更新/);
+    assert.equal(t.ballots.a.days[0], 0);
+    assert.equal(t.ballots.a.pick, 1);
+    assert.equal(t.ballots.a.note, "自己的备注");
     const stale = ack(q("撤票"));
     vote(t, "a", { round: t.round.id, pick: 0, previous: t.ballots.a.id });
     assert.match(q(stale), /另一台/);
@@ -254,6 +262,23 @@ for (const kind of ["QQ私聊", "微信私聊"])
     assert.doesNotMatch(q("我的账单"), /转给/);
     t.payments[0].status = "已收款";
     assert.match(q("我的账单"), /已平/);
+    assert.match(q("分摊名单"), /小南/);
+    assert.match(
+      chat.incoming(t, { ...link, kind: "QQ群" }, "分摊名单"),
+      /私聊/,
+    );
+    assert.match(q("我垫付 6 饭钱 分给 1,1"), /核对序号/);
+    assert.match(q("我垫付 6 饭钱 分给 1,4"), /核对序号/);
+    const pending = ack(q("我垫付 6 饭钱 分给 2"));
+    t.members.reverse();
+    assert.match(q(pending), /名单已变化/);
+    t.members.reverse();
+    const split = ack(q("我垫付 6 饭钱 分给 2"));
+    assert.match(q(split), /核对/);
+    assert.deepEqual(t.drafts.at(-1).who, ["b"]);
+    assert.equal(t.drafts.at(-1).roster, undefined);
+    assert.match(q("我的垫付"), /饭钱/);
+    t.drafts.pop();
     const other = ack(q("我垫付 12 车费"));
     q("解除认领");
     assert.match(q(other), /请先/);
