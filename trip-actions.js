@@ -1,6 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lockedStop, swapKey } from "./public/outing.js";
 import {
+  rainKey,
+  rainTrial,
   evidence,
   support,
   venueNotes,
@@ -19,6 +21,41 @@ import { mins } from "./public/legs.js";
 import { expense } from "./public/expenses.js";
 import { rooms } from "./public/rooms.js";
 
+export function saveRainVariant(t, d, person, expected, now = Date.now()) {
+  if (!Number.isInteger(d) || d < 0 || d >= days(t))
+    throw Error("请核对行程天数");
+  const trial = rainTrial(t, t.items, d, now);
+  if (!trial || expected !== rainKey(trial))
+    throw Error("预报或行程已变化，请重新查看避雨试排。");
+  const stamp = routeStamp(t, { d });
+  const list = (t.variants ??= []);
+  if (
+    list.some(
+      (x) => x.d === d && x.rain?.stamp === stamp && x.rain?.idea === expected,
+    )
+  )
+    throw Error("已有相同的避雨备选。");
+  if (list.length >= 60) throw Error("备选已满，请先移除不用的方案。");
+  const items = t.items
+    .filter((s) => s.d === d)
+    .map((x) => {
+      const v = trial.shifts.find(
+        (s) => s.title === x.title && s.from === x.time,
+      );
+      return { ...x, id: randomUUID(), time: v?.to || x.time };
+    })
+    .sort((a, b) => a.time.localeCompare(b.time));
+  list.unshift({
+    id: randomUUID(),
+    d,
+    title: "避雨试排 · " + trial.improvements.length + " 站错开降雨高峰",
+    items,
+    by: person,
+    votes: [],
+    at: now,
+    rain: { stamp, idea: expected, checked: trial.checked },
+  });
+}
 export function routeStamp(t, stop) {
   return createHash("sha256").update(swapKey(t, stop.d)).digest("hex");
 }
@@ -458,6 +495,10 @@ export function tripAction(
     }
     case "variant": {
       const d = dateIndex();
+      if (p.rainCheck) {
+        saveRainVariant(t, d, me, p.rainCheck, now);
+        break;
+      }
       check(
         Array.isArray(p.stops) && p.stops.length > 0 && p.stops.length <= 40,
         "请至少选择一站，每天最多 40 站",
@@ -498,6 +539,13 @@ export function tripAction(
     case "useVariant": {
       captain();
       const x = locate(t.variants);
+      if (x.rain) {
+        check(
+          x.rain.stamp === routeStamp(t, x) &&
+            x.rain.idea === rainKey(rainTrial(t, t.items, x.d, now)),
+          "避雨试排的依据已变化，请重新看天气和路程后再排。",
+        );
+      }
       const old = t.items.filter((s) => s.d === x.d && !s.done);
       const done = t.items.filter((s) => s.d === x.d && s.done);
       check(
@@ -511,21 +559,32 @@ export function tripAction(
       );
       backup();
       t.items = t.items.filter((s) => s.d !== x.d || s.done);
-      for (const candidate of x.items) {
-        const matches = old.filter((o) => o.title === candidate.title);
-        const same =
-          matches.find((o) => o.time === candidate.time) ||
-          (matches.length === 1 &&
-          x.items.filter((o) => o.title === candidate.title).length === 1
-            ? matches[0]
-            : null);
-        const next = item(candidate, t);
-        if (same) {
-          next.id = same.id;
-          if (!next.loc) next.loc = same.loc;
+      if (x.rain) {
+        // Only move the clock on the original objects. Keep references,
+        // personal pins, image associations and edits made after the vote.
+        const shifts = JSON.parse(x.rain.idea).shifts;
+        for (const before of old) {
+          const move = shifts.find(
+            (s) => s.title === before.title && s.from === before.time,
+          );
+          t.items.push({ ...before, time: move?.to || before.time });
         }
-        t.items.push(next);
-      }
+      } else
+        for (const candidate of x.items) {
+          const matches = old.filter((o) => o.title === candidate.title);
+          const same =
+            matches.find((o) => o.time === candidate.time) ||
+            (matches.length === 1 &&
+            x.items.filter((o) => o.title === candidate.title).length === 1
+              ? matches[0]
+              : null);
+          const next = item(candidate, t);
+          if (same) {
+            next.id = same.id;
+            if (!next.loc) next.loc = same.loc;
+          }
+          t.items.push(next);
+        }
       t.variants = t.variants.filter((v) => v.id !== x.id);
       if (old.length)
         t.variants.unshift({

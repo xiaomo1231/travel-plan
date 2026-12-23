@@ -530,6 +530,16 @@ try {
   await page.locator(".routeSheet summary").first().click();
   await click("generate", 0);
   await page.check('dialog input[value="深度"]');
+  await page.click('dialog [data-fold="directResearch"] summary');
+  await page.fill("dialog [name=platformTopic]", "重庆 交通茶馆");
+  await page.check("dialog [name=siteRed]");
+  await page.check("dialog [name=useNoteParam]");
+  await page.fill(
+    "dialog [name=researchStore]",
+    "https://www.dianping.com/shop/abcde",
+  );
+  await fits();
+  await page.click('dialog [data-fold="directResearch"] summary');
   await page.check('dialog [name="checkRoutes"]');
   await page.check('dialog [name="mealCheck"]');
   await fits();
@@ -551,6 +561,10 @@ try {
     await page.setViewportSize({ width: 320, height: 740 });
   }
   await submit();
+  await page
+    .locator('[data-a="previewDraft"]:visible')
+    .first()
+    .waitFor({ timeout: 90000 });
   await click("previewDraft");
   await page
     .locator("dialog[open] h2")
@@ -565,6 +579,12 @@ try {
   );
   assert.match(JSON.stringify(modelRequests[1].routeChecks), /超出营业时段/);
   assert.match(JSON.stringify(modelRequests[1].catalog), /02:40/);
+  assert.match(JSON.stringify(modelRequests[0].catalog), /沿小巷步行/);
+  assert.match(JSON.stringify(modelRequests[0].catalog), /茶馆小吃/);
+  assert.doesNotMatch(
+    JSON.stringify(modelRequests),
+    /xsec_token|onlyForFixture/,
+  );
   const draft = await page.locator("dialog").textContent();
   assert.match(draft, /交通茶馆/);
   assert.match(draft, /重庆北站北广场/);
@@ -955,6 +975,56 @@ try {
   ]);
   assert.match(file.suggestedFilename(), /全部照片\.zip$/);
   await close();
+  await click("tab", 1);
+  await click("studioTab", 2);
+  await click("watches");
+  await click("monitorBatch", "机票");
+  await page.fill("dialog [name=from]", "PVG");
+  await page.fill("dialog [name=to]", "CKG");
+  await page.fill("dialog [name=match]", "MU1234");
+  await page.fill("dialog [name=target]", "580");
+  await page.click("dialog [data-fold=otherMatches] summary");
+  await page.fill("dialog [name=otherMatches]", "MU1235｜610");
+  await fits();
+  page.once("dialog", (dialog) => dialog.accept());
+  await submit();
+  await click("pulseWatch");
+  assert.equal(await page.inputValue("dialog [name=number]"), "MU1234");
+  assert.equal(await page.inputValue("dialog [name=from]"), "PVG");
+  assert.equal(await page.inputValue("dialog [name=to]"), "CKG");
+  assert.equal(await page.inputValue("dialog [name=nearArrival]"), "no");
+  await page.selectOption("dialog [name=nearArrival]", "yes");
+  await fits();
+  await submit();
+  await page.locator("dialog [data-a=pulseRemove]").first().waitFor();
+  await close();
+  const tracked = (await app("get")).tracks.find(
+    (x) =>
+      x.number === "MU1234" && x.from === "PVG" && x.to === "CKG" && x.active,
+  );
+  assert.equal(tracked.nearArrival, true);
+  await click("pulse");
+  await click("pulseNear", tracked.id);
+  await page
+    .locator('dialog [data-a="pulseNear"][data-id="' + tracked.id + '"]')
+    .filter({ hasText: "临近到港多查几次" })
+    .first()
+    .waitFor();
+  await fits();
+  await close();
+  assert.equal(
+    (await app("get")).tracks.find((x) => x.id === tracked.id).nearArrival,
+    false,
+  );
+  await click("tab", 2);
+  await click("profile");
+  await page.selectOption("dialog [name=arrivalTrack]", tracked.id);
+  await page.locator("#arrivalPreview").filter({ hasText: /手填/ }).waitFor();
+  await fits();
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal((await app("get")).profile.arrivalTrack, tracked.id);
+  console.log("手机接驳流程通过 · 多航班盯价、带入起降跟踪、个人到场估算");
   const live = await app("webWatch", {
     rev: (await app("get")).rev,
     kind: "优惠",

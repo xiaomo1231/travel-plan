@@ -261,6 +261,35 @@ export function queuePages(t, p) {
     (!hotel && !/^[A-Z0-9]{2}\s*\d{3,4}[A-Z]?$/i.test(proposed.match))
   )
     throw Error("请填写具体房型或航班号");
+  // Each page has the same dates, party and conditions. A second room
+  // type or flight is a separate watch with its own price and history.
+  const products = [{ match: proposed.match, target: proposed.target }];
+  const known = new Set([compact(proposed.match)]);
+  const extras = String(p.otherMatches || "")
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (extras.length > 3) throw Error("每批最多另加 3 个房型或航班");
+  for (const row of extras) {
+    const fields = row.split(/[|｜]/).map((x) => x.trim());
+    const match = fields[0],
+      amount = fields[1];
+    if (
+      fields.length > 2 ||
+      !match ||
+      match.length > 100 ||
+      (!hotel && !/^[A-Z0-9]{2}\s*\d{3,4}[A-Z]?$/i.test(match)) ||
+      (amount != null &&
+        (!/^\d{1,9}(\.\d{1,2})?$/.test(amount) || +amount <= 0))
+    )
+      throw Error("请核对附加房型或航班号，每行一个，可在竖线后填目标金额");
+    if (known.has(compact(match))) throw Error("同一批中有重复的房型或航班号");
+    known.add(compact(match));
+    products.push({
+      match,
+      target: amount == null ? proposed.target : +amount,
+    });
+  }
   const links = String(p.links || "")
     .split(/\r?\n/)
     .map((x) => x.trim())
@@ -278,7 +307,9 @@ export function queuePages(t, p) {
     );
   if (!links.length || links.length > 6)
     throw Error("每批 1 到 6 条链接，酒店也可填携程酒店编号");
-  if ((t.watches?.length || 0) + links.length > 20)
+  if (links.length * products.length > 12)
+    throw Error("页面数乘以房型或航班数，每批最多 12 项");
+  if ((t.watches?.length || 0) + links.length * products.length > 20)
     throw Error("每队最多 20 项监控，请先清理旧任务");
   const draft = { ...t, pageSources: { ...t.pageSources } };
   const identity = (w) =>
@@ -298,7 +329,8 @@ export function queuePages(t, p) {
       .filter((w) => w.page === "price" && !w.reference)
       .map(identity),
   );
-  const list = links.map((text, i) => {
+  const at = Date.now();
+  const list = links.flatMap((text, i) => {
     try {
       const link =
         hotel && /^\d{1,18}$/.test(text)
@@ -321,18 +353,21 @@ export function queuePages(t, p) {
           : /^hotels?\./.test(u.hostname) || /\/hotel/.test(u.pathname)
       )
         throw Error("链接与查价类型不一致");
-      const w = pageWatch(draft, {
-        ...p,
-        link: target.safe,
-        observe: true,
-        reference: false,
-        currency: t.currency,
+      return products.map((product) => {
+        const w = pageWatch(draft, {
+          ...p,
+          ...product,
+          link: target.safe,
+          observe: true,
+          reference: false,
+          currency: t.currency,
+        });
+        const key = identity(w);
+        if (keys.has(key)) throw Error("相同链接与查询条件已经在监控中");
+        keys.add(key);
+        w.next = at + i * 60000;
+        return w;
       });
-      const key = identity(w);
-      if (keys.has(key)) throw Error("相同链接与查询条件已经在监控中");
-      keys.add(key);
-      w.next = Date.now() + i * 60000;
-      return w;
     } catch (e) {
       throw Error("第 " + (i + 1) + " 条 · " + e.message);
     }
@@ -554,6 +589,18 @@ export function filterPage(w, data) {
           (flags.join("、") || "核对使用门店与有效期"),
       });
       continue;
+    }
+    if (!w.hotel) {
+      const pairs = [
+        ...o.snippet.matchAll(
+          /\b([A-Z]{3})\s*(?:→|->|-|至|到)\s*([A-Z]{3})\b/g,
+        ),
+      ];
+      if (
+        /往返|多程/.test(o.snippet) ||
+        pairs.some(([, a, b]) => a !== w.from || b !== w.to)
+      )
+        continue;
     }
     const dates = Array.from(
       o.snippet.matchAll(/(20\d\d)[年./-](\d{1,2})[月./-](\d{1,2})/g),

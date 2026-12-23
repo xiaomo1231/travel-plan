@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { sourceLink } from "./browser.js";
+import { pageIdentity, sourceLink } from "./browser.js";
 import { platformFor } from "./profiles.js";
 import { gate, statusText } from "./availability.js";
 import { listedStops } from "./public/imports.js";
@@ -234,6 +234,58 @@ export function searchNotes() {
     return url;
   }
   return { remember, use };
+}
+// Browser research uses a separate, explicit query. Never send the model
+// prompt, private profiles, arrival addresses or payment data to a website.
+export function browserTasks(p) {
+  if (p.depth !== "深度") return [];
+  const sites = [
+    ["siteRed", "小红书"],
+    ["siteDy", "抖音"],
+    ["siteBili", "B站"],
+  ].filter(([key]) => p[key] === true || p[key] === "on");
+  const query = String(p.platformTopic || "")
+    .trim()
+    .replace(/[ 　]+/g, " ");
+  if (
+    sites.length &&
+    (query.length < 2 ||
+      query.length > 60 ||
+      /[\r\n]|https?:|www\.|[0-9]{7}|@|住址|身份证|手机号|订单号/i.test(query))
+  )
+    throw Error(
+      "请填 2 至 60 字的公开搜索词，例如「重庆 胶片 游玩」，不要填写个人信息",
+    );
+  const tasks = sites.map(([, source]) => ({
+    source,
+    query,
+    keepNote: source === "小红书" && [true, "on"].includes(p.useNoteParam),
+  }));
+  if (String(p.researchStore || "").trim()) {
+    const entries = linksFrom(p.researchStore);
+    if (
+      entries.length !== 1 ||
+      entries[0].source !== "大众点评" ||
+      !/^\/(?:shop|shopshare|hotel)\//i.test(new URL(entries[0].link).pathname)
+    )
+      throw Error("请贴一条大众点评门店详情链接");
+    tasks.push({ source: "大众点评", link: entries[0].link });
+  }
+  return tasks;
+}
+function planningExcerpt(value) {
+  return String(value || "")
+    .replace(/https?:\/\/\S+/gi, "")
+    .replace(/\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/gi, "")
+    .replace(/(?:1[3-9]\d{9}|\d{12,})/g, "")
+    .split(/\r?\n/)
+    .filter(
+      (x) =>
+        !/私信|微信号|加微|手机号|订单号|身份证|xsec_token|授权码/i.test(x),
+    )
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 export function guideQueue({
   db,
@@ -705,6 +757,116 @@ export function guideQueue({
       retryable: issue !== "access",
     };
   }
+  async function readForPlan(code, task, check) {
+    const { source, query, keepNote } = task;
+    let link = task.link,
+      original;
+    const visit = async (params) => {
+      check();
+      const delayed = hold(code, source);
+      if (delayed) return { skip: delayed.reason };
+      let data;
+      try {
+        data = await browse(code, params, true);
+      } catch {
+        return { skip: "网页读取中断，请稍后重试" };
+      }
+      if (data.issue || data.busy || data.loginRequired)
+        return { skip: record(code, { source, attempts: 1 }, data).reason };
+      check();
+      if (data.reason || data.source !== source)
+        return { skip: "没有读到可核对的页面" };
+      return data;
+    };
+    if (!enabled) return { skip: "专用浏览器未启用" };
+    if (!link) {
+      const temp = new Map();
+      const search = await visit({
+        kind: "discover",
+        site: source,
+        mode: "攻略",
+        query,
+        keepNote,
+        onNote: (x) => {
+          const url = noteAccess(x);
+          if (url) temp.set(x.link, url);
+        },
+      });
+      if (search.skip) return search;
+      // Require an actual term in the result. A search page can contain
+      // unrelated trending recommendations, especially after a redirect.
+      const terms = query
+        .toLowerCase()
+        .split(/[\s,，、]+/)
+        .filter((x) => x.length >= 2);
+      if (
+        terms.length === 1 &&
+        terms[0].length > 4 &&
+        /^[\p{Script=Han}]+$/u.test(terms[0])
+      )
+        terms.push(terms[0].slice(0, 2));
+      const weight = (x) =>
+        terms.reduce(
+          (n, k) => n + Number(x.title.toLowerCase().includes(k)),
+          0,
+        );
+      const item = (search.items || [])
+        .filter((x) => x.source === source && !x.promo && weight(x) > 0)
+        .sort((a, b) => weight(b) - weight(a))[0];
+      if (!item) return { skip: "没有找到标题相关且未标推广的作品" };
+      link = item.link;
+      original = temp.get(link);
+    }
+    const safe = credit(link);
+    if (sourceLink(safe, "guide").source !== source)
+      return { skip: "作品来源不匹配" };
+    const page = await visit({ kind: "guide", link: original || safe });
+    if (page.skip) return page;
+    const landed = page.credit && credit(page.credit);
+    if (landed !== safe) {
+      // An /explore link can resolve to /discovery/item on mobile. Accept
+      // only a matching stable platform ID, including Bilibili's part number.
+      const before = pageIdentity(sourceLink(safe, "guide"));
+      const after = landed && pageIdentity(sourceLink(landed, "guide"));
+      if (
+        !before?.id ||
+        !after?.id ||
+        after.source !== before.source ||
+        after.id !== before.id ||
+        after.part !== before.part
+      )
+        return { skip: "页面跳转，未采用其他作品" };
+    }
+    const text = planningExcerpt(page.text);
+    const title = planningExcerpt(page.title).slice(0, 100);
+    if (
+      !text ||
+      text.replace(title, "").trim().length < 10 ||
+      !/(正文|简介|字幕|章节|作品地点|门店|点评|地址|商户)/.test(
+        page.scope || "",
+      )
+    )
+      return { skip: "缺少可用正文或字幕，请从攻略页单独导入" };
+    if (
+      /可能涉及推广|付费推广|品牌合作|赞助播出|团购链接|返佣|广告合作|专属优惠码/.test(
+        text + " " + title,
+      )
+    )
+      return { skip: "含推广线索，未自动采用" };
+    const scope = String(page.scope)
+      .split("、")
+      .filter((x) => !/(画面|配图)/.test(x))
+      .join("、");
+    return {
+      entry: {
+        url: landed,
+        title,
+        text: "平台摘录（" + scope + "） " + text.slice(0, 380),
+        date: new Date(clock()).toISOString(),
+      },
+      scope,
+    };
+  }
   function postpone(row, problem) {
     row.state = "failed";
     row.reason = problem.reason;
@@ -804,6 +966,7 @@ export function guideQueue({
     forget,
     tick,
     cooldown,
+    readForPlan,
     release,
     pause,
   };

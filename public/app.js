@@ -607,7 +607,7 @@ function studio() {
   return bench.view(t, offline);
 }
 function team() {
-  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div>${!d && t.arrivalPlan ? `<p class="fieldAlert">${esc(t.arrivalPlan.summary)}</p>` : ""}<h3>第 ${d + 1} 天集合</h3><p>${esc([meetFor(t, d).time, meetFor(t, d).place].filter(Boolean).join(" ") || "待定")} ${esc(!t.meetChanged && !t.profile?.zone && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
+  return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div>${!d && t.arrivalPlan ? `<p class="fieldAlert">${esc(t.arrivalPlan.until <= Date.now() ? "航班动态已过期，请联网核对到场时间。" : t.arrivalPlan.summary)}</p>` : ""}<h3>第 ${d + 1} 天集合</h3><p>${esc([meetFor(t, d).time, meetFor(t, d).place].filter(Boolean).join(" ") || "待定")} ${esc(!t.meetChanged && !t.profile?.zone && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
 ${kit.departure(t)}${row(btn("gather", "查看集合进度", "users", "soft") + btn("roadPlans", "当天分组", "map", "link"))}
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 ${t.round && !t.round.closed ? btn("goPlans", "路线投票 · " + t.round.count + " 人已选", "layers", "wide") : ""}<h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>

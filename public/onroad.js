@@ -1,7 +1,14 @@
+import { connectionText } from "./arrival.js";
 import { liveTracks } from "./pulse.js";
 import { tripCalendar } from "./calendar.js";
 import { pendingIdeas, lockedStop } from "./outing.js";
-import { venueNotes, venueWarnings } from "./review.js";
+import {
+  rainKey,
+  rainTrial,
+  rainText,
+  venueNotes,
+  venueWarnings,
+} from "./review.js";
 import { wander } from "./wander.js";
 import { forecastFor, timely, weatherWindows } from "./weather.js";
 import { stayStrip } from "./stay-ui.js";
@@ -82,7 +89,7 @@ export function onRoad({
     dialog,
     mutate,
   });
-  let geo, alternate;
+  let geo, alternate, rainPreview;
   function prefer(t) {
     const choice = localStorage[modeKey(t)];
     return choice ? choice === "road" : phone() && tripClock(t).active;
@@ -141,8 +148,11 @@ export function onRoad({
     const sky = forecastFor(t, date),
       f = sky?.forecast.find((w) => w.date === date);
     const stale = f && !timely(t, Date.now(), date);
-    const rain = f && !stale && f.rain >= (t.monitor?.rain ?? 50);
-    const wet = rain && weatherWindows(t, d).affected;
+    const wet = weatherWindows(t, d).affected.filter(
+      (x) => x.exposure !== "小雨照常",
+    );
+    const rain =
+      wet.length || (f && !stale && f.rain >= (t.monitor?.rain ?? 50));
     const soon = booking && accessTime(t, booking, t.me);
     const delay = delaySummary(t, d);
     const prep = preparation(t, d, t.me);
@@ -196,6 +206,7 @@ export function onRoad({
     ${booking ? `<button class="fieldAlert ${soon.risk || (today && local.min >= (soon.leave ?? soon.due)) ? "urgent" : ""}" data-a="booking" data-id="${booking.id}">${icon("clock")}<span>${esc(booking.title)} · ${today && local.min > mins(booking.time) ? "已过预约时间" : (soon.hint && !soon.arrived ? soon.hint + "，" : "") + soon.by + " 前到场"}${soon.risk ? "，" + esc(soon.risk) : ""}</span>${icon("chevron-right")}</button>` : ""}
     <div class="roadList">${party?.meeting ? "" : line("gather", "users", meet.confirmed ? "小队集合" : "集合与报到", meet.place ? meet.time + " " + meet.place : "还未设置", arrived + "/" + t.members.length + " 到达")}
     ${t.amap && !get().offline ? line("poiSearch", "search", "查找附近", "餐厅、咖啡、行李寄存", "高德", next?.id || "") : ""}
+    ${!d && t.profile?.arrivalTrack ? btn("profile", connectionText(t, t.profile), "plane", "fieldAlert") : ""}
     ${watched.length ? line("pulse", "radio", "出行动态", signals.length + " 项有效 · " + watched.length + " 项关注", "查看") : ""}
     ${line("near", "locate-fixed", "我离哪站最近", "只在手机上按直线距离排序", "定位一次")}
     ${line("fieldCost", "wallet", "当天开销", bill + " · " + money(x.spent), "记一笔")}
@@ -244,7 +255,7 @@ export function onRoad({
             btn("shareDay", "分享当天", "send", "link"),
         ) +
         (!d && t.arrivalPlan
-          ? `<div class="fieldAlert">${esc(t.arrivalPlan.summary)}</div>`
+          ? `<div class="fieldAlert">${esc(t.arrivalPlan.until <= Date.now() ? "航班动态已过期，请联网核对到场时间。" : t.arrivalPlan.summary)}</div>`
           : "") +
         `<h3>我的进度</h3><small>报到后全队可见，手机位置不会随报到共享。</small>` +
         row(
@@ -793,16 +804,48 @@ ${current.meeting ? row(btn("gather", "集合详情与预计到达时间", "user
         if (t.ai) proposeDay(t, d, true);
         else await act("roadPlans");
         break;
-      case "roadWeather":
+      case "saveRainTrial": {
+        if (
+          offline ||
+          !rainPreview ||
+          rainPreview.code !== t.code ||
+          rainPreview.d !== d ||
+          rainPreview.rev !== t.rev
+        )
+          throw Error("请联网重新查看天气和备选。");
+        await mutate("variant", { d, rainCheck: rainPreview.check });
+        rainPreview = null;
+        break;
+      }
+      case "roadWeather": {
+        const trial = rainTrial(t, t.items, d);
+        rainPreview = trial
+          ? { code: t.code, rev: t.rev, d, check: rainKey(trial) }
+          : null;
         modal(
           "天气与备选",
           get().forecast(day(t, d)) +
+            (trial
+              ? '<div class="delayNotice"><b>保留原地点，换个时段</b><p>' +
+                esc(rainText(trial)) +
+                "</p><small>按已保存的交通时间试排。提交后由队长决定，预报或路线变化后需重新试排。</small>" +
+                (offline
+                  ? ""
+                  : btn(
+                      "saveRainTrial",
+                      "提交为当天备选",
+                      "git-branch",
+                      "soft",
+                    )) +
+                "</div>"
+              : "") +
             (t.ai && onDay(t, d).next
               ? btn("aiDay", "准备一条备选", "route", "primary")
               : "") +
             btn("changePlan", "看看其他安排", "git-branch", "soft"),
         );
         break;
+      }
       case "personalChat":
       case "chatDisconnect": {
         if (offline) throw Error("请联网后再管理私聊");

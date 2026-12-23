@@ -1,11 +1,11 @@
-import { weatherWindows } from "./weather.js";
+import { weatherWindows, rainDuring, forecastFor } from "./weather.js";
 import { activeStay, stayLine } from "./stay.js";
-import { scheduled, period } from "./nights.js";
+import { scheduled, period, routeCity } from "./nights.js";
 import { lodgingInputs } from "./quotes.js";
 import { day, days } from "./core.js";
 import { plan, mins, clock, names } from "./legs.js";
 import { project, timeLimit, recoverTime } from "./outing.js";
-import { meetFor, bookingWarnings, dueList } from "./field.js";
+import { meetFor, bookingWarnings, dueList, tripClock } from "./field.js";
 
 const split = (s) =>
   (s || "")
@@ -279,7 +279,7 @@ export function venueWarnings(
 }
 // Try a jointly feasible clock for the whole day. These are estimates from
 // the draft legs, never saved route results for a different departure time.
-export function scheduleTrial(t, items, d) {
+export function scheduleTrial(t, items, d, weather) {
   const trip = { ...t, items },
     v = plan(trip, d),
     stops = v.items,
@@ -345,6 +345,9 @@ export function scheduleTrial(t, items, d) {
           ...booked.map((r) => r.approach || 0),
         ) + leg.rest
       : 0;
+    const exposed = weather && ["户外", "室内外都有"].includes(s.exposure);
+    const original = exposed && rainDuring(t, d, weather.sky, n, stay);
+    if (original?.gap) return;
     const times = new Set([n]);
     if (!fixed)
       for (let h = Math.ceil((n - 90) / 5) * 5; h <= n + 90; h += 5)
@@ -355,6 +358,15 @@ export function scheduleTrial(t, items, d) {
     for (const h of [...times].sort((a, b) => a - b)) {
       if (h < low || h > high || !windows.every((x) => fitsLimit(x, h)))
         continue;
+      let penalty = 0;
+      if (exposed) {
+        const peak = rainDuring(t, d, weather.sky, h, stay);
+        if (peak.gap || peak.peak > Math.max(weather.cutoff - 1, original.peak))
+          continue;
+        if (peak.peak >= weather.cutoff) penalty = 10000;
+      }
+      if (weather && h !== n && (!s.exposure || s.exposure === "未标注"))
+        continue;
       while (cursor < column.length && column[cursor].end + travel <= h) {
         const row = column[cursor++];
         if (!best || row.cost < best.cost) best = row;
@@ -363,7 +375,7 @@ export function scheduleTrial(t, items, d) {
       next.push({
         end: h + stay,
         h,
-        cost: best.cost + (h === n ? 0 : 10 + Math.abs(h - n)),
+        cost: best.cost + penalty + (h === n ? 0 : 10 + Math.abs(h - n)),
         prev: best,
       });
     }
@@ -380,6 +392,84 @@ export function scheduleTrial(t, items, d) {
   if (shifts.length) return { d, shifts };
 }
 
+// Try a complete alternate timetable under the same constraints, minimizing
+// affected stops first. Missing forecasts never count as dry intervals.
+export function rainTrial(t, items, d, now = Date.now()) {
+  const trip = { ...t, items },
+    date = day(t, d),
+    sky = forecastFor(t, date);
+  if (!sky?.hourly?.[date]) return;
+  const here = tripClock(t, now),
+    city = routeCity(t, d);
+  const canonical = (s) =>
+    String(s || "")
+      .trim()
+      .replace(/市$/, "")
+      .toLowerCase();
+  if (
+    !city ||
+    !canonical(sky.city) ||
+    canonical(sky.city) !== canonical(city) ||
+    here.date > date ||
+    t.conditions?.some((x) => x.d === d && x.until > now)
+  )
+    return;
+  const z = weatherWindows(trip, d, now);
+  const risky = z.affected.filter((x) =>
+    ["户外", "室内外都有"].includes(x.exposure),
+  );
+  if (!risky.length || !z.valid || z.zone) return;
+  const route = plan(trip, d).items;
+  if (here.date === date && route[0]?.time <= here.time) return;
+  if (new Set(route.map((s) => s.time)).size !== route.length) return;
+  const idea = scheduleTrial(t, items, d, { sky, cutoff: z.cutoff });
+  if (!idea) return;
+  const improvements = [];
+  for (const shift of idea.shifts) {
+    const stop = route.find(
+      (s) => s.time === shift.from && s.title === shift.title,
+    );
+    const before = risky.find((s) => s.time === shift.from);
+    if (!before) continue;
+    const after = rainDuring(trip, d, sky, mins(shift.to), stop.stay ?? 45);
+    if (!after.gap && after.peak < z.cutoff)
+      improvements.push({
+        title: stop.title,
+        from: before.peak,
+        to: after.peak,
+      });
+  }
+  if (!improvements.length) return;
+  return {
+    ...idea,
+    improvements,
+    cutoff: z.cutoff,
+    city: sky.city,
+    checked: sky.date,
+  };
+}
+// A routine forecast refresh alone does not invalidate an otherwise
+// identical suggestion. All time, city, threshold and probability changes do.
+export function rainKey(trial) {
+  if (!trial) return "";
+  const { checked, ...conditions } = trial;
+  return JSON.stringify(conditions);
+}
+export function rainText(v) {
+  if (!v) return "";
+  return (
+    "避雨试排 · " +
+    v.shifts.map((s) => s.title + " " + s.from + " → " + s.to).join("，") +
+    "。" +
+    v.improvements
+      .map(
+        (x) =>
+          x.title + " 停留时段降水概率峰值 " + x.from + "% → " + x.to + "%",
+      )
+      .join("，") +
+    "。请整组核对，改时后需重查交通和营业时间。"
+  );
+}
 // Evaluate the team's actual mode choices against personal limits. Never
 // silently choose a different taxi or count another party's hotel transfer.
 export function personalFit(t, items, d, person, rhythm) {

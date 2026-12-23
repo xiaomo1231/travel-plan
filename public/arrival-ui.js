@@ -1,5 +1,5 @@
 import { meetFor, tripClock } from "./field.js";
-import { arrivalAt } from "./arrival.js";
+import { arrivalAt, connectionText } from "./arrival.js";
 import { dist } from "./legs.js";
 
 export function arrivalFields(t, p, { field, grid, choice, esc, btn }) {
@@ -9,6 +9,25 @@ export function arrivalFields(t, p, { field, grid, choice, esc, btn }) {
     `<label>${title}<input autocomplete="off" data-end="${key}" value="${esc(val)}"></label>`;
   return `<input type="hidden" name="arrivalKey" value="${esc(meet.key)}"><input type="hidden" name="arrivalZone" value="${esc(zone)}">
  ${field("transfer", "抵达到集合处需要几分钟（含取行李和等车）", p.transfer ?? "", "number", 'min="0" max="1440"')}
+ ${
+   t.tracks?.some((w) => w.kind === "air" && w.active) || p.arrivalTrack
+     ? '<label>按航班动态更新到场预计<select name="arrivalTrack"><option value="">仅用手填时间</option>' +
+       (t.tracks || [])
+         .filter((w) => w.kind === "air" && w.active)
+         .map(
+           (w) =>
+             '<option value="' +
+             esc(w.id) +
+             '" ' +
+             (p.arrivalTrack === w.id ? "selected" : "") +
+             ">" +
+             esc(w.date + " " + w.title) +
+             "</option>",
+         )
+         .join("") +
+       "</select></label><small>选择本人搭乘的航班，保留手填时间备用。只更新到场估算，不会推迟出门提醒。未勾选分享时不会计入小队汇总。</small>"
+     : ""
+ }
  <small id="arrivalPreview" role="status"></small>
  ${choice("shareArrival", "向小队、已绑定聊天和规划助手分享首日到场时间汇总", p.shareArrival && p.arrivalKey === meet.key && p.arrivalZone === zone)}
  <small>仅显示人数与最晚到场时间，不附姓名或出发地址。只有一人分享时可能被认出。</small>
@@ -37,15 +56,21 @@ export function setupArrival(t, form, { request, esc, btn, grid }) {
       arrival: f.arrival.value,
       transfer: f.transfer.value,
     });
-    form.querySelector("#arrivalPreview").textContent = eta
-      ? "预计 " +
-        eta.date +
-        " " +
-        eta.time +
-        " 到集合处（" +
-        f.arrivalZone.value +
-        "）"
-      : "抵达时间按 " + f.arrivalZone.value + " 填写，接驳时间可稍后补充。";
+    form.querySelector("#arrivalPreview").textContent = f.arrivalTrack?.value
+      ? connectionText(t, {
+          arrival: f.arrival.value,
+          transfer: f.transfer.value,
+          arrivalTrack: f.arrivalTrack.value,
+        })
+      : eta
+        ? "预计 " +
+          eta.date +
+          " " +
+          eta.time +
+          " 到集合处（" +
+          f.arrivalZone.value +
+          "）"
+        : "抵达时间按 " + f.arrivalZone.value + " 填写，接驳时间可稍后补充。";
     if (!out || !e) return;
     if (e.target === get("leg")) {
       const outbound = e.target.value === "out";

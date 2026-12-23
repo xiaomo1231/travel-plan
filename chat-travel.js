@@ -1,10 +1,15 @@
-import { personalDeparture } from "./public/arrival.js";
-import { personalFit } from "./public/review.js";
+import { personalDeparture, connectionText } from "./public/arrival.js";
+import { personalFit, rainKey, rainTrial, rainText } from "./public/review.js";
 import { rhythm, describe } from "./public/rhythm.js";
 import { randomBytes } from "node:crypto";
 import { pendingIdeas, lockedStop } from "./public/outing.js";
 import { dayList } from "./public/legs.js";
-import { tripAction, makeIdea, routeStamp } from "./trip-actions.js";
+import {
+  saveRainVariant,
+  tripAction,
+  makeIdea,
+  routeStamp,
+} from "./trip-actions.js";
 import {
   stopParty,
   updateParty,
@@ -391,7 +396,7 @@ export function memberChats(db, save, dropCaptain) {
       return "当前私聊没有待确认的操作了。";
     }
     const ack = q.match(
-      /^确认(需求|到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
+      /^确认(避雨|需求|到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)\s+([a-f0-9]{6})$/i,
     );
     if (q.startsWith("确认")) {
       const v = pending.get(link.id);
@@ -406,6 +411,17 @@ export function memberChats(db, save, dropCaptain) {
       )
         return "确认码不匹配、已使用或已过期，请重新发起。";
       pending.delete(link.id);
+      if (v.type === "避雨") {
+        if (routeStamp(t, v.details) !== v.details.route)
+          return "行程已变化，请重新查看避雨试排。";
+        try {
+          saveRainVariant(t, v.details.d, person, v.details.preview);
+        } catch (e) {
+          return e.message;
+        }
+        save(t);
+        return "已提交避雨备选。保留原行程，由队长在网页核对后切换。";
+      }
       if (v.type === "需求") {
         if (
           v.details.version !==
@@ -496,6 +512,22 @@ export function memberChats(db, save, dropCaptain) {
           (r.meeting
             ? "首站和集合点相同，会同步更新集合记录，撤回也会清除本日集合报到。"
             : ""),
+      );
+    }
+    if (q.startsWith("提交避雨")) {
+      const match = q.match(/^提交避雨\s+([1-9]\d?)$/);
+      if (!match || +match[1] > days(t))
+        return "请指定天数，例如 /trip 提交避雨 1";
+      const d = +match[1] - 1,
+        idea = rainTrial(t, t.items, d);
+      if (!idea)
+        return "暂时没有可提交的避雨试排，请核对逐时天气、已知路程和预约。";
+      return confirmable(
+        link,
+        person,
+        "避雨",
+        { d, preview: rainKey(idea), route: routeStamp(t, { d }) },
+        day(t, d) + "\n" + rainText(idea) + "\n将作为小队实名备选，主线不变。",
       );
     }
     if (/^(报告现场|建议换站|匿名换站|赞同换站|撤回赞同)/.test(q))
@@ -702,7 +734,9 @@ export function memberChats(db, save, dropCaptain) {
   }
   function incoming(t, link, q) {
     const decision =
-      /^(?:我的需求|需求|确认需求|通勤\s+(?:AI|队长))(?:\s|$)/i.test(q) ||
+      /^(?:提交避雨|确认避雨|我的需求|需求|确认需求|通勤\s+(?:AI|队长))(?:\s|$)/i.test(
+        q,
+      ) ||
       /^(?:(?:到站|在路上|等我|撤回到站)(?:\s.*)?|适合我(?:\s.*)?|选日(?:\s.*)?|分摊名单|我的垫付|我的投票|我的账单|我该转给谁|撤票|取消操作|投票\s*\d+|我垫付(?:\s.*)?|(?:报告现场|建议换站|匿名换站|赞同换站|撤回赞同).*|确认(?:到站|投票|撤票|垫付|现场|换站|赞同换站|撤回赞同)(?:\s.*)?)$/.test(
         q,
       );
@@ -713,7 +747,7 @@ export function memberChats(db, save, dropCaptain) {
     if (
       !roll &&
       !decision &&
-      !/^(认领|解除认领|我的报到|我的(?:住宿|出发|预约)(?:\s*\d+)?|明天我的(?:住宿|出发|预约)|我的行李)$/.test(
+      !/^(认领|解除认领|我的报到|我的接驳|我的(?:住宿|出发|预约)(?:\s*\d+)?|明天我的(?:住宿|出发|预约)|我的行李)$/.test(
         q,
       )
     )
@@ -745,6 +779,7 @@ export function memberChats(db, save, dropCaptain) {
     }
     if (!person || !t.members.some((m) => m.id === person))
       return "请先发送 /trip 认领，并在本人旅行页确认。";
+    if (q === "我的接驳") return connectionText(t, t.profiles?.[person]);
     if (decision) {
       try {
         return decide(t, link, person, q);

@@ -107,11 +107,15 @@ export async function readDocument(kind) {
   const flightHeader = () => {
     const rows = new Set();
     for (const el of document.querySelectorAll(
-      '[data-testid="flight-search-summary"],.flight-search-summary,.flight-search-info,.search-condition,.search-form-summary',
+      '[data-testid="flight-search-summary"],.flight-search-summary,.flight-search-info,.search-condition,.search-form-summary,[data-e2e="flight-search-info"],[data-testid="flight-query"],[class*="flightSearchSummary" i],[class*="flight-search-bar" i]',
     )) {
       if (!articleNode(el) || !el.checkVisibility?.({ opacityProperty: true }))
         continue;
-      const s = el.innerText.trim();
+      const inputDates = [...el.querySelectorAll('input[type="date"]')]
+        .filter(visible)
+        .map((x) => x.value)
+        .filter((x) => /^20\d\d-\d\d-\d\d$/.test(x));
+      const s = [el.innerText.trim(), ...inputDates].join(" ").trim();
       if (!s) continue;
       if (
         s.length > 190 ||
@@ -120,7 +124,9 @@ export async function readDocument(kind) {
       )
         return "";
       const airports = s.match(/\b[A-Z]{3}\b/g) || [],
-        route = s.match(/\b([A-Z]{3})\s*(?:→|->|-|至|到)\s*([A-Z]{3})\b/),
+        route = s.match(
+          /\b([A-Z]{3})\b[)）]?\s*(?:→|->|-|至|到)\s*[\u3400-\u9fff]{0,18}\s*[(（]?\b([A-Z]{3})\b/,
+        ),
         days = s.match(/20\d\d[年./-]\d\d?[月./-]\d\d?日?/g) || [],
         adults = s.match(/\d+\s*(?:位|名|个)?\s*成人/g) || [];
       if (
@@ -167,7 +173,7 @@ export async function readDocument(kind) {
       if (
         !s ||
         s.length > 520 ||
-        !row.getClientRects().length ||
+        !articleNode(row) ||
         /售罄|停售|暂不可|取消航班|已取消|售完|票已购|订单|乘机人|联系方式|1[3-9]\d{9}/.test(
           s,
         )
@@ -227,11 +233,23 @@ export async function readDocument(kind) {
         !card
       )
         continue;
+      if (!articleNode(card) || !visible(price)) continue;
+      const livePrices = [
+        ...card.querySelectorAll(".flight-operate .price"),
+      ].filter(
+        (x) =>
+          visible(x) &&
+          !x.closest(
+            's,del,strike,[class*="oldPrice" i],[class*="origin-price" i]',
+          ) &&
+          !getComputedStyle(x).textDecorationLine.includes("line-through"),
+      );
+      if (livePrices.length !== 1 || livePrices[0] !== price) continue;
       const info = card.innerText;
       const amount = price.innerText.replace(/\s+/g, "");
       if (
         !/^[￥¥][\d,]+(?:\.\d{1,2})?$/.test(amount) ||
-        !info.includes("订票") ||
+        !/订票|预订|选购|选舱|订购/.test(info) ||
         /售罄|暂无余票|停售|已取消|已售完/.test(info)
       )
         continue;

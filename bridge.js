@@ -1,3 +1,4 @@
+import { rainKey, rainTrial, rainText } from "./public/review.js";
 import { arrivalPlan } from "./public/arrival.js";
 import { trackReply } from "./public/pulse.js";
 import { submitListings } from "./prices.js";
@@ -669,12 +670,24 @@ export function makeBridge(db, read, save, monitor, guides) {
       ) {
         if (number < 0 || number >= days(t)) return "请核对行程天数";
         if (q.startsWith("雨天方案")) {
-          const suggestions = (t.variants || []).filter((v) => v.d === number);
+          const trial = rainTrial(t, t.items, number);
+          const suggestions = (t.variants || []).filter(
+            (v) =>
+              v.d === number && (!v.rain || v.rain.idea === rainKey(trial)),
+          );
           return [
             day(t, number) + " · 保留原行程",
             timely(t, Date.now(), day(t, number))
               ? weatherSummary(t, number)
               : "没有近期天气预报，请核对现场天气。",
+            ...(trial
+              ? [
+                  rainText(trial),
+                  "在已认领私聊发 /trip 提交避雨 " +
+                    (number + 1) +
+                    " 可保存为备选。",
+                ]
+              : []),
             suggestions.length
               ? "以下是小队备选，出发前请核对是否适合避雨。"
               : "还没保存备选，可在旅行页的改安排里提出换站。",
@@ -1049,7 +1062,7 @@ export function makeBridge(db, read, save, monitor, guides) {
         save(t);
         return `已送交队长核对 ${t.currency} ${m[1]}，尚未入账。`;
       }
-      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的报到 · /trip 我的行李 · /trip 需求进度 · /trip 我的需求 · /trip 适合我 2 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 收集 多条链接 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 对照 2 · /trip 分摊名单 · /trip 我的垫付 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
+      return "/trip 会话编号 · /trip 到站情况 · /trip 路书 · /trip 接下来吃什么 · /trip 明天下雨去哪 · /trip 还剩几站 · /trip 认领 · /trip 我的住宿 · /trip 我的出发 · /trip 我的接驳 · /trip 我的报到 · /trip 我的行李 · /trip 需求进度 · /trip 我的需求 · /trip 适合我 2 · /trip 我的投票 · /trip 我的账单 · /trip 我垫付 68 午餐 · /trip 简报 · /trip 备选 · /trip 提醒 · /trip 订阅状态 · /trip 订阅 · /trip 退订 · /trip 晒单 · /trip 收集 多条链接 · /trip 攻略 链接 · /trip 攻略进度 · /trip 方案 · /trip 对照 2 · /trip 分摊名单 · /trip 我的垫付 · /trip 监控 · /trip 动态 · /trip 比价 · /trip 住宿 2 · /trip 查价 · /trip 送查价 酒店 链接 · /trip 晚15分钟出发 · /trip 今日站点 · /trip 报告现场 2 排队 35 · /trip 建议换站 2 交通茶馆 避雨 · /trip 换站 · /trip 通勤 2 · /trip 交通 · /trip 行李 · /trip 集合 · /trip 下一站 · /trip 行程 2 · /trip 记账 68 午餐";
     },
   };
   const receive = api.message;

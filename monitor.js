@@ -1,3 +1,4 @@
+import { rainTrial, rainText } from "./public/review.js";
 import { arrivalPlan, personalDeparture } from "./public/arrival.js";
 import { liveTracks, trackWindow } from "./public/pulse.js";
 import { statusText, gate, challenged, source } from "./availability.js";
@@ -182,8 +183,8 @@ function collect(t, now, job, batch) {
       "下一站 · " + group.stop.title + "。" + note,
     );
   }
-  const arrivals = t.start && t.members && t.items ? arrivalPlan(t) : null;
-  if (arrivals?.late && here.date <= t.start)
+  const arrivals = t.start && t.members && t.items ? arrivalPlan(t, now) : null;
+  if ((arrivals?.late || arrivals?.blocked) && here.date <= t.start)
     put(
       "meet:late",
       "journey",
@@ -191,7 +192,7 @@ function collect(t, now, job, batch) {
       arrivals.summary,
       "gather",
       "0",
-      24 * hour,
+      Math.min(24 * hour, (arrivals.until || Infinity) - now),
       arrivals.summary,
       "首日可能无法按时到齐。" +
         arrivals.summary +
@@ -523,21 +524,29 @@ function collect(t, now, job, batch) {
       )
         continue;
       const d = (Date.parse(f.date) - Date.parse(t.start)) / 86400000;
-      const rain = f.rain >= (cfg?.rain ?? 50),
+      const wet = weatherWindows(t, d, now).affected.filter(
+        (x) => x.exposure !== "小雨照常",
+      );
+      const peak = Math.max(...wet.map((x) => x.peak));
+      const rain = wet.length > 0 || f.rain >= (cfg?.rain ?? 50),
         hot = cfg?.heat && f.high >= 35;
       if (!rain && !hot) continue;
       const text =
         f.date +
         " · " +
         [
-          rain ? "降水概率 " + f.rain + "%" : "",
+          rain
+            ? (peak > (f.rain ?? -1)
+                ? "停留时段降水概率最高 " + peak
+                : "降水概率 " + f.rain) + "%"
+            : "",
           hot ? "最高 " + f.high + "°C" : "",
         ]
           .filter(Boolean)
           .join("，");
       const options = (t.variants || []).filter((x) => x.d === d).length;
       const byTime = rain ? weatherSummary(t, d, now) : "";
-      const wet = rain ? weatherWindows(t, d, now).affected : [];
+      const trial = wet.length ? rainTrial(t, t.items, d, now) : null;
       put(
         "weather:" + f.date,
         "weather",
@@ -547,17 +556,21 @@ function collect(t, now, job, batch) {
           (byTime ||
             (options
               ? "当天已有 " + options + " 条备选"
-              : "可提前准备室内备选")),
+              : "可提前准备室内备选")) +
+          (trial ? " · " + rainText(trial) : ""),
         "forecastDay",
         String(d),
-        12 * hour,
-        [rain, hot, sky.city].join("-"),
+        sky.date + 3 * hour - now,
+        [rain, hot, sky.city, wet.map((x) => x.id).join(","), !!trial].join(
+          "-",
+        ),
         sky.place +
           " · " +
           text +
           (wet.length
             ? "，有 " + wet.length + " 站可能受影响。"
-            : "，请留意当天安排。"),
+            : "，请留意当天安排。") +
+          (trial ? "有整天避雨试排，可查看雨天方案。" : ""),
       );
     }
   }
@@ -1047,6 +1060,8 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           x.ref !== row.ref ||
           x.send !== row.send ||
           row.expires < now ||
+          (row.tag === "meet:late" && row.expires > x.expires) ||
+          (row.tag.startsWith("weather:") && row.expires !== x.expires) ||
           Math.abs(row.expires - x.expires) > 1800000
         )
           run(
@@ -1339,10 +1354,11 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     }
     if (p.op === "ack") {
       const accepted = run(
-        "UPDATE pushq SET status=? WHERE link=? AND claim=? AND status='claimed'",
+        "UPDATE pushq SET status=? WHERE link=? AND claim=? AND (status='claimed' OR (status='unknown' AND ?=1))",
         p.ok === true ? "sent" : p.ok === null ? "unknown" : "failed",
         link.id,
         String(p.claim || ""),
+        Number(typeof p.ok === "boolean"),
       ).changes;
       if (accepted)
         run(

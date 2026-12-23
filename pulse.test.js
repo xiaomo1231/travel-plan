@@ -11,7 +11,7 @@ import {
   venueResult,
 } from "./pulse.js";
 import { trackReply, liveTracks, trackWindow } from "./public/pulse.js";
-import { arrivalPlan, arrivalAt } from "./public/arrival.js";
+import { connectionText, arrivalPlan, arrivalAt } from "./public/arrival.js";
 import { meetFor } from "./public/field.js";
 import { normalizeQuestion } from "./chat-travel.js";
 import { transferService, decodeTransit } from "./transfer.js";
@@ -355,7 +355,7 @@ test("接驳汇总处理跨日与夏令时歧义，只含主动分享者，改�
   assert.equal(normalizeQuestion("今天几点能到齐？"), "集合");
   assert.equal(normalizeQuestion("明天有什么变化？"), "动态 明天");
 });
-test("海外接驳只向指定服务发地址，发车减预留与落地换乘分别使用抵达、出发时刻", async (ctx) => {
+test("海外接驳只向指定服务发地址，发车减预留与到港换乘分别使用抵达、出发时刻", async (ctx) => {
   const seen = [],
     fake = ctx.mock.method(globalThis, "fetch", async (url, opts) => {
       assert.equal(new URL(url).hostname, "routes.googleapis.com");
@@ -455,6 +455,96 @@ test("下次偏好候选只取自己的收藏和手记", () => {
     recallChoices(t).map((x) => x.title),
     [spot.title, "胶片"],
   );
+});
+test("临近到港加查需主动选择，重启与持续延误不重置六次上限", async (ctx) => {
+  const h = harness(ctx, { airKey: "local-test-key" });
+  const t = h.read();
+  t.tracks = [];
+  let calls = 0;
+  ctx.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return Response.json({
+      data: [
+        {
+          flight: { iata: flight.number },
+          flight_date: date,
+          flight_status: "active",
+          departure: { iata: "CKG" },
+          arrival: {
+            iata: "PVG",
+            estimated: new Date(now + (calls * hour) / 4).toISOString(),
+          },
+        },
+      ],
+    });
+  });
+  editTrack(t, flight, features, now);
+  h.save(t);
+  await h.queue.tick();
+  const latest = h.read(),
+    w = latest.tracks[0];
+  assert.equal(w.next, now + hour);
+  const enable = (enabled) =>
+    editTrack(latest, { id: w.id, op: "nearArrival", enabled }, features, now);
+  enable(true);
+  assert.equal(w.next, now + hour / 4);
+  enable(false);
+  assert.equal(w.next, now + hour);
+  enable(true);
+  h.save(latest);
+  for (let i = 1; i <= 6; i++) {
+    h.advance(hour / 4);
+    await h.restart().tick();
+    assert.equal(h.read().tracks[0].extraUsed, i);
+  }
+  const current = h.read().tracks[0];
+  assert.equal(current.next, current.checked + hour);
+  assert.throws(
+    () =>
+      editTrack(
+        h.read(),
+        { id: current.id, op: "nearArrival", enabled: true },
+        features,
+        current.checked,
+      ),
+    /已用完/,
+  );
+  h.advance(hour / 4);
+  await h.queue.tick();
+  assert.equal(calls, 7);
+});
+test("到港临时加查错过窗口不补跑，没有到港预估时继续按小时更新", async (ctx) => {
+  const h = harness(ctx, { airKey: "test" });
+  const t = h.read();
+  t.tracks = [];
+  let calls = 0;
+  ctx.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      data: [
+        {
+          flight: { iata: flight.number },
+          flight_date: date,
+          flight_status: "active",
+          departure: { iata: "CKG" },
+          arrival: {
+            iata: "PVG",
+            estimated: ++calls === 1 ? new Date(now).toISOString() : null,
+          },
+        },
+      ],
+    }),
+  );
+  editTrack(t, { ...flight, nearArrival: "yes" }, features, now);
+  h.save(t);
+  await h.queue.tick();
+  assert.equal(h.read().tracks[0].next, now + hour / 4);
+  h.advance(40 * 60000);
+  await h.restart().tick();
+  assert.equal(calls, 1);
+  h.advance(20 * 60000);
+  await h.queue.tick();
+  assert.equal(calls, 2);
+  assert.equal(h.read().tracks[0].next, now + hour * 2);
 });
 test("起飞机场时区决定查询窗口，模拟航班暂无结果时不在起飞前停查，服务密钥不入库", async (ctx) => {
   let n = 0;
@@ -596,4 +686,75 @@ test("深度规划收到搜索限流会停止发请求，继续用已有依据�
   assert.equal(attempts, 1);
   assert.match(j.notes.join(), /限流/);
   assert.doesNotMatch(JSON.stringify(j), /token=secret/);
+});
+test("航班动态估计接驳，带时差到港、取消、断线、未授权和过期各自处理", () => {
+  const t = team();
+  t.meet = "码头";
+  t.meetings = [{ date, place: "码头", time: "11:30" }];
+  const p = (t.profiles.a = {
+    arrival: date + "T10:00",
+    transfer: 45,
+    arrivalTrack: "flight1",
+    arrivalKey: meetFor(t, 0).key,
+    arrivalZone: "Asia/Shanghai",
+    shareArrival: false,
+  });
+  const row = {
+    flight_date: date,
+    flight: { iata: flight.number },
+    departure: { iata: "CKG" },
+    arrival: {
+      iata: "PVG",
+      estimated: date + "T03:20:00Z",
+      delay: 80,
+      terminal: "2",
+      gate: "D12",
+      baggage: "09",
+    },
+    flight_status: "active",
+  };
+  const w = {
+    ...flight,
+    id: p.arrivalTrack,
+    active: true,
+    validUntil: now + hour,
+  };
+  t.tracks = [w];
+  const change = () => (w.result = airResult(w, { data: [row] }));
+  change();
+  assert.equal(arrivalPlan(t, now), null);
+  assert.match(connectionText(t, p, now), /预计到港.*12:05.*晚 35 分钟/);
+  assert.match(
+    connectionText(t, p, now),
+    /到达航站楼 2.*到达口 D12.*行李转盘 09/,
+  );
+  p.shareArrival = true;
+  assert.equal(arrivalPlan(t, now).late, 35);
+  assert.doesNotMatch(
+    JSON.stringify(arrivalPlan(t, now)),
+    /MU1537|flight1|PVG|转盘|D12/,
+  );
+  assert.equal(arrivalPlan(t, now).until, w.validUntil);
+  assert.match(arrivalPlan(t, now + hour).summary, /手填/);
+  assert.equal(arrivalPlan(t, now + hour).time, "10:45");
+  row.flight_status = "cancelled";
+  change();
+  assert.doesNotMatch(w.result.detail, /行李转盘|到达口|航站楼/);
+  assert.equal(arrivalPlan(t, now).blocked, 1);
+  assert.equal(arrivalPlan(t, now).time, undefined);
+  row.flight_status = "landed";
+  row.arrival.actual = date + "T10:53:00+08:00";
+  row.arrival.baggage = "unknown";
+  row.arrival.gate = ["D12"];
+  change();
+  assert.match(connectionText(t, p, now), /实际到港.*11:38/);
+  assert.doesNotMatch(connectionText(t, p, now), /行李转盘|到达口/);
+  row.arrival.actual = date + "T09:00:00";
+  change();
+  assert.match(connectionText(t, p, now), /手填/);
+  w.error = "timeout";
+  assert.match(connectionText(t, p, now), /暂不可用/);
+  t.meet = "新码头";
+  assert.equal(arrivalPlan(t, now), null);
+  assert.match(connectionText(t, p, now), /重新核对/);
 });

@@ -44,6 +44,20 @@ export function timely(t, now = Date.now(), date) {
   const w = forecastFor(t, date);
   return !!(w && !w.error && w.date <= now && now - w.date < 3 * 3600000);
 }
+export function rainDuring(t, d, w, time, duration) {
+  let peak = null,
+    gap = false;
+  for (
+    let i = Math.floor(time / 60);
+    i < Math.ceil((time + Math.max(1, duration)) / 60);
+    i++
+  ) {
+    const p = w?.hourly?.[day(t, d + Math.floor(i / 24))]?.[i % 24];
+    if (!Number.isFinite(p) || p < 0 || p > 100) gap = true;
+    else peak = Math.max(peak ?? 0, p);
+  }
+  return { peak, gap };
+}
 export function weatherWindows(t, d, now = Date.now()) {
   const date = day(t, d),
     w = forecastFor(t, date);
@@ -53,26 +67,7 @@ export function weatherWindows(t, d, now = Date.now()) {
   const cutoff = t.monitor?.rain ?? 50;
   const hourly = valid && !zone && w.hourly?.[date];
   const rows = [];
-  const sample = (time, duration) => {
-    let max = 0,
-      gap = false,
-      hits = 0;
-    for (
-      let i = Math.floor(time / 60);
-      i < Math.ceil((time + duration) / 60);
-      i++
-    ) {
-      const row = i >= 24 ? w.hourly?.[day(t, d + 1)] : hourly;
-      const v = row?.[i % 24];
-      if (v == null || v < 0) {
-        gap = true;
-        continue;
-      }
-      hits++;
-      max = Math.max(max, v);
-    }
-    return { peak: hits ? max : null, gap };
-  };
+  const sample = (time, duration) => rainDuring(t, d, w, time, duration);
   if (hourly)
     for (const s of dayList(t, d)) {
       if (s.done) continue;

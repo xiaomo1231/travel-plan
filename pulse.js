@@ -22,9 +22,48 @@ const seats = {
   RW: "软卧",
   WZ: "无座",
 };
+// Faster checks are opt-in and limited per track, even when the ETA
+// keeps slipping. Never shorten a failure, quota or in-flight lease timer.
+function arrivalSchedule(w, now) {
+  if (
+    !w.active ||
+    w.lease ||
+    w.error ||
+    w.deferred ||
+    !w.checked ||
+    w.validUntil <= now
+  )
+    return;
+  const regular = w.checked + hour;
+  if (w.next > regular) return;
+  w.next = regular;
+  delete w.extraDue;
+  if (
+    !w.nearArrival ||
+    (w.extraUsed || 0) >= 6 ||
+    !Number.isFinite(w.result?.arrivalMs)
+  )
+    return;
+  const at = w.result.arrivalMs;
+  const earlier = Math.max(now, w.checked + hour / 4, at - hour);
+  if (earlier < regular && earlier <= at + hour / 2) {
+    w.next = earlier;
+    w.extraDue = true;
+  }
+}
 export function editTrack(t, p, features, now = Date.now()) {
   const list = (t.tracks ??= []);
   const w = list.find((x) => x.id === p.id);
+  if (p.op === "nearArrival") {
+    guard(
+      w?.kind === "air" && typeof p.enabled === "boolean",
+      "请重新选择航班",
+    );
+    guard(!p.enabled || (w.extraUsed || 0) < 6, "本次航班的额外查询次数已用完");
+    w.nearArrival = p.enabled;
+    arrivalSchedule(w, now);
+    return;
+  }
   if (p.op === "remove" || p.op === "toggle") {
     guard(w, "动态已移除，请刷新");
     if (p.op === "remove") {
@@ -32,6 +71,7 @@ export function editTrack(t, p, features, now = Date.now()) {
       return;
     }
     delete w.deferred;
+    delete w.extraDue;
     if (w.active) {
       w.active = false;
       delete w.lease;
@@ -110,6 +150,8 @@ export function editTrack(t, p, features, now = Date.now()) {
       }
       guard(valid, "请填写起飞机场的时区，例如 America/Vancouver");
       entry.zone = zone;
+      if (p.nearArrival === "yes" || p.nearArrival === true)
+        entry.nearArrival = true;
       guard(
         /^[A-Z0-9]{2}\d{1,4}$/.test(number) &&
           [from, to].every((x) => /^[A-Z]{3}$/.test(x)),
@@ -218,8 +260,14 @@ export function airResult(w, data) {
         );
     }
   };
-  const code = (x) =>
-    /^[0-9A-Z-]{1,8}$/i.test(String(x ?? "")) ? String(x) : "";
+  const code = (x) => {
+    if (typeof x !== "string" && !Number.isInteger(x)) return "";
+    const s = String(x).trim();
+    return /^[0-9A-Z][0-9A-Z-]{0,7}$/i.test(s) &&
+      !/^(?:unknown|null|none|na|tbd|pending)$/i.test(s)
+      ? s
+      : "";
+  };
   const late = Math.max(
     ...[a, b].map((o) =>
       Number.isFinite(+o.delay) && +o.delay >= 0 && +o.delay <= 2880
@@ -227,19 +275,55 @@ export function airResult(w, data) {
         : 0,
     ),
   );
+  // ETA calculations require an absolute instant. A local wall time or a
+  // provider's delay on its own is not enough to move a member's arrival.
+  const estimate = {};
+  const disrupted = ["cancelled", "diverted", "incident"].includes(state);
+  if (!disrupted) {
+    const field = state === "landed" ? "actual" : "estimated";
+    const raw = b[field];
+    if (
+      typeof raw === "string" &&
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(
+        raw,
+      )
+    ) {
+      const at = Date.parse(raw);
+      if (
+        Number.isFinite(at) &&
+        Math.abs(at - Date.parse(w.date)) < 4 * 86400000
+      ) {
+        estimate.arrivalMs = at;
+        estimate.actual = field === "actual";
+      }
+    }
+  }
+  const arrivalInfo = disrupted
+    ? ""
+    : [
+        code(b.terminal) && "到达航站楼 " + code(b.terminal),
+        code(b.gate) && "到达口 " + code(b.gate),
+        code(b.baggage) && "行李转盘 " + code(b.baggage),
+      ]
+        .filter(Boolean)
+        .join(" · ");
   const detail = [
     flightStates[state],
-    local(a, "起飞"),
+    local(a, "离港"),
     local(b, "抵达"),
     late && "延误 " + late + " 分钟",
-    code(a.terminal) && "出发航站楼 " + a.terminal,
-    code(a.gate) && "登机口 " + a.gate,
+    !disrupted && code(a.terminal) && "出发航站楼 " + code(a.terminal),
+    !disrupted && code(a.gate) && "登机口 " + code(a.gate),
+    arrivalInfo,
   ]
     .filter(Boolean)
     .join(" · ");
   return {
     detail,
-    alert: late >= 15 || ["cancelled", "diverted", "incident"].includes(state),
+    alert: late >= 15 || disrupted,
+    disrupted,
+    ...(arrivalInfo ? { arrivalInfo } : {}),
+    ...estimate,
     source: "Aviationstack",
   };
 }
@@ -371,6 +455,16 @@ export function pulseQueue({
       w = t?.tracks?.find((v) => v.id === id),
       start = clock();
     if (!w || !due(t, w, start)) return false;
+    if (
+      w.extraDue &&
+      start < w.checked + hour &&
+      (!w.nearArrival || start > w.result.arrivalMs + hour / 2)
+    ) {
+      delete w.extraDue;
+      w.next = w.checked + hour;
+      save(t);
+      return false;
+    }
     const source = service(t, w);
     const retryAt = source && getHold.get(source)?.until;
     if (retryAt > start) {
@@ -385,6 +479,9 @@ export function pulseQueue({
     // Persist the claim before making a metered request. A process restart will
     // wait for the normal cadence, and edits can invalidate this attempt.
     w.lease = lease;
+    if (w.extraDue && start < w.checked + hour)
+      w.extraUsed = (w.extraUsed || 0) + 1;
+    delete w.extraDue;
     w.lastTry = start;
     w.next = start + interval[w.kind];
     save(t);
@@ -495,6 +592,7 @@ export function pulseQueue({
       });
       delete target.error;
       delete target.blocked;
+      if (target.kind === "air") arrivalSchedule(target, now);
     }
     save(fresh);
     return true;

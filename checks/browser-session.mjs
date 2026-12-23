@@ -397,6 +397,14 @@ try {
     ["MF1234"],
   );
   assert.match(flights[0].snippet, /23:00.*02:05.*\+1天/);
+  await air.setContent(`<div data-testid="flight-query">单程 上海浦东（PVG）→ 重庆江北（CKG）<input type="date" value="2031-03-02">2名成人</div>
+    <div class="flight-box">MU1234 10:20 13:50<div class="flight-operate">含税总价 <span class="price">¥780</span> 选舱</div></div>
+    <div class="flight-box">MU1235 10:20 13:50<div class="flight-operate"><span class="price">¥980</span><span class="price">¥510</span> 订票</div></div>
+    <aside class="recommend"><div class="flight-box">MU1236 10:20 13:50<div class="flight-operate"><span class="price">¥90</span> 订票</div></div></aside>`);
+  const one = (await air.evaluate(readDocument, "price")).cards;
+  assert.equal(one.length, 1);
+  assert.match(one[0].detail, /单程 PVG → CKG 2031-03-02 2名成人/);
+  assert.equal(one[0].taxTotal, true);
   console.log("航班样例通过 · 机票券、日历、售罄航班及划线价不计入报价");
 } finally {
   await gallery.close();

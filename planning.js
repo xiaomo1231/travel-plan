@@ -1,3 +1,4 @@
+import { browserTasks } from "./guide-queue.js";
 import { mealWindows, mealCandidate, compareMeal } from "./meal-trial.js";
 import { scheduled, period, routeCity } from "./public/nights.js";
 import { stayEdges } from "./public/stay.js";
@@ -9,6 +10,7 @@ import {
   audit,
   visitChecks,
   scheduleTrial,
+  rainTrial,
   personalFit,
   datedHours,
   evidence,
@@ -695,6 +697,7 @@ export function planningQueue({
   read,
   ask,
   search,
+  readForPlan,
   places,
   around,
   lookup,
@@ -793,6 +796,10 @@ export function planningQueue({
       data.legs = j.legs;
       data.mealIdeas = j.mealIdeas;
       data.scheduleIdeas = j.scheduleIdeas;
+      data.rainIdeas = j.rainIdeas;
+      data.platformSources = (j.platforms || []).flatMap((x) =>
+        x.url ? [x.url] : [],
+      );
       data.hotelLinks = j.hotelLinks;
       data.sources = j.found;
       data.catalog = j.catalog;
@@ -864,7 +871,10 @@ export function planningQueue({
           ? topics(t, depth, scope)
           : [];
       const round = results(t);
+      const platforms = browserTasks(p);
+      if (platforms.length && !readForPlan) throw Error("请先启用平台浏览器");
       j = {
+        platforms,
         previous: j ? { ...j, previous: undefined } : null,
         id: randomUUID(),
         code,
@@ -1052,6 +1062,38 @@ export function planningQueue({
       j.queriesDone[q] = true;
       step();
     };
+    // Persist an attempt marker before navigation. Pausing or restarting
+    // cannot silently repeat a search or use a rotated login.
+    for (const task of j.platforms || []) {
+      if (task.finished) continue;
+      if (task.started) {
+        task.finished = true;
+        j.notes.push(task.source + " · 上次读取中断，本次跳过。");
+        step();
+        continue;
+      }
+      task.started = true;
+      step("查平台攻略 · " + task.source);
+      let result;
+      try {
+        result = await readForPlan(j.code, task, fresh);
+      } catch {
+        fresh();
+        result = { skip: "读取未完成，请到攻略页单独核对" };
+      }
+      fresh();
+      task.finished = true;
+      if (result.entry) {
+        j.found.push(result.entry);
+        task.url = result.entry.url;
+      }
+      j.notes.push(
+        task.source +
+          " · " +
+          (result.skip || "已读" + result.scope + "，只参考可见文字。"),
+      );
+      step();
+    }
     for (const q of j.queries)
       await collect(
         q,
@@ -1070,12 +1112,22 @@ export function planningQueue({
           ...t.sources,
           ...(j.previous?.found || []),
           ...balanced.reverse(),
+          ...j.found.filter((x) => !x.q),
         ],
       });
-      // Leave room for both the team's guides and live searches.
+      // Reserve space for the pages explicitly selected this run. An old
+      // note for the same URL may still carry useful time-coded cues.
+      const requested = new Set(
+        (j.platforms || []).map((x) => x.url).filter(Boolean),
+      );
+      const excerpts = evidence({
+        sources: j.found.filter((x) => requested.has(x.url)),
+      });
+      const other = all.filter((x) => !requested.has(x.url) || x.spots.length);
       j.catalog = [
-        ...all.filter((x) => x.spots.length).slice(0, 12),
-        ...all.filter((x) => !x.spots.length).slice(0, 24),
+        ...other.filter((x) => x.spots.length).slice(0, 12),
+        ...excerpts,
+        ...other.filter((x) => !x.spots.length).slice(0, 24 - excerpts.length),
       ].map((x, i) => ({ ...x, id: i + 1 }));
       if (j.scope) keepOtherDays(j);
       if (j.errors)
@@ -1301,8 +1353,25 @@ export function planningQueue({
         const items = original.items.filter(within);
         try {
           if (j.reviewBlocked) throw Error("skip-request");
+          const current = fresh();
+          const skyTrip = {
+            ...planningTrip,
+            weather: current.weather,
+            skies: current.skies,
+            monitor: current.monitor,
+            conditions: current.conditions,
+          };
+          const rainIdeas = checkedDays
+            .filter(within)
+            .map((x) => rainTrial(skyTrip, original.items, x.d))
+            .filter(Boolean);
+          j.rainIdeas = [
+            ...(j.rainIdeas || []).filter((x) => !within(x)),
+            ...rainIdeas,
+          ];
           const [v] = await call({
             range: [start, end],
+            rainIdeas,
             prior: j.revised
               .flatMap((p) => p.items.map((x) => x.title))
               .slice(-100),
@@ -1446,6 +1515,11 @@ export function planningQueue({
           if (loss(alt, z.d) < loss(original, z.d))
             risks.push(label + "有非推广同名资料的站点减少");
           const prior = before.daily[z.d];
+          if (
+            z.warnings.filter((x) => x.includes("停留时段降水概率")).length >
+            prior.warnings.filter((x) => x.includes("停留时段降水概率")).length
+          )
+            risks.push(label + "有更多站点遇到降雨高峰");
           if (!z.unknown && !prior.unknown && z.minutes > prior.minutes + 20)
             risks.push(
               label + "通勤增加 " + (z.minutes - prior.minutes) + " 分钟",

@@ -1,3 +1,4 @@
+import { liveTracks } from "./pulse.js";
 import { tripClock, meetFor, rolls } from "./field.js";
 import { instant, depart, localTime } from "./companion.js";
 
@@ -58,22 +59,89 @@ export function arrivalAt(t, p) {
   const { date, time } = tripClock(t, ms);
   return { ms, date, time };
 }
-export function arrivalPlan(t) {
+export function connection(t, p, now = Date.now()) {
+  const manual = arrivalAt(t, p);
+  if (!manual) return null;
+  const original = { ...manual, basis: "手填" };
+  if (!p.arrivalTrack) return original;
+  const w = liveTracks(t, now).find(
+    (x) => x.kind === "air" && x.id === p.arrivalTrack,
+  );
+  if (!w) return { ...original, issue: "航班动态暂不可用，仅按手填时间参考" };
+  if (w.result.disrupted)
+    return {
+      issue: "航班取消、备降或异常，请重新安排接驳",
+      blocked: true,
+      until: w.validUntil,
+    };
+  const arrival = w.result.arrivalMs;
+  if (
+    !Number.isFinite(arrival) ||
+    Math.abs(arrival - (manual.ms - Number(p.transfer) * 60000)) > 36 * 3600000
+  )
+    return { ...original, issue: "未获得可核对的到港时间，仅按手填时间参考" };
+  const ms = arrival + Number(p.transfer) * 60000;
+  const { date, time } = tripClock(t, ms);
+  return {
+    ms,
+    date,
+    time,
+    basis: w.result.actual ? "实际到港" : "预计到港",
+    until: w.validUntil,
+    arrivalInfo: w.result.arrivalInfo,
+  };
+}
+export function connectionText(t, p, now = Date.now()) {
+  if (
+    (p?.arrivalZone && p.arrivalZone !== tripClock(t, now).zone) ||
+    (p?.arrivalKey && p.arrivalKey !== meetFor(t, 0).key)
+  )
+    return "集合或时区已变，请在网页重新核对接驳。";
+  const eta = p && connection(t, p, now);
+  if (!eta) return "请在网页填写抵达时间和接驳分钟数。";
+  if (eta.blocked) return eta.issue + "。";
+  const zone = tripClock(t, now).zone;
+  const target = instant(t.start + "T" + meetFor(t, 0).time, zone);
+  const late = target == null ? 0 : Math.ceil((eta.ms - target) / 60000);
+  return [
+    eta.issue,
+    eta.arrivalInfo && eta.arrivalInfo + "（以机场屏显为准）",
+    eta.basis + " + 接驳 " + p.transfer + " 分钟",
+    "预计 " + eta.date + " " + eta.time + " 到集合处（" + zone + "）",
+    late > 0 ? "比集合晚 " + late + " 分钟，请联系同行" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+export function arrivalPlan(t, now = Date.now()) {
   const meet = meetFor(t, 0),
     zone = tripClock(t).zone;
   const values = t.members.flatMap((m) => {
     const p = t.profiles?.[m.id];
     if (!p?.shareArrival || p.arrivalKey !== meet.key || p.arrivalZone !== zone)
       return [];
-    const v = arrivalAt(t, p);
+    const v = connection(t, p, now);
     return v ? [v] : [];
   });
   if (!values.length) return null;
-  const last = values.sort((a, b) => b.ms - a.ms)[0];
+  const usable = values.filter((x) => !x.blocked);
+  const blocked = values.length - usable.length;
+  const until = Math.min(...values.map((x) => x.until || Infinity));
+  const tracking = {
+    ...(Number.isFinite(until) ? { until } : {}),
+    ...(blocked ? { blocked } : {}),
+  };
+  if (!usable.length)
+    return {
+      ...tracking,
+      count: 0,
+      summary: "有同行航班异常，到场时间待重新确认。",
+    };
+  const last = usable.sort((a, b) => b.ms - a.ms)[0];
   const target = instant(t.start + "T" + meet.time, zone);
   const late =
     target != null ? Math.max(0, Math.round((last.ms - target) / 60000)) : null;
-  const count = values.length;
+  const count = usable.length;
   const summary =
     count +
     "/" +
@@ -87,6 +155,16 @@ export function arrivalPlan(t) {
       : target == null
         ? "，集合时间待核对"
         : "") +
-    (count < t.size ? "。还有人未分享" : "");
-  return { count, summary, late, date: last.date, time: last.time };
+    (values.length < t.size ? "。还有人未分享" : "") +
+    (blocked ? "。另有同行航班异常，暂未计入" : "") +
+    (usable.some((x) => x.until) ? "。已计入近期航班动态" : "") +
+    (usable.some((x) => x.issue) ? "。部分航班待查，暂按手填时间" : "");
+  return {
+    ...tracking,
+    count,
+    summary,
+    late,
+    date: last.date,
+    time: last.time,
+  };
 }

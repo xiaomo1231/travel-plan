@@ -52,6 +52,26 @@ function group(ctx) {
   };
   return { db, t, monitor, id, send, bridge, report };
 }
+test("手动重发后旧网关回执不能误确认新消息", (ctx) => {
+  const { db, t, id, monitor, send, report } = group(ctx);
+  monitor.update(t, { id, journey: true });
+  send("订阅");
+  report();
+  const packet = send("", { op: "claim" });
+  assert.ok(packet.claim);
+  db.exec("UPDATE pushq SET claimed=0");
+  monitor.tick();
+  const item = monitor.inbox(t, "a", true).links[0].queue[0];
+  monitor.retry(t, { id, seq: item.seq, content: item.send });
+  const second = send("", { op: "claim" });
+  assert.ok(second.claim);
+  assert.notEqual(second.claim, packet.claim);
+  assert.equal(
+    send("", { op: "ack", claim: packet.claim, ok: true }).ok,
+    false,
+  );
+  assert.equal(send("", { op: "ack", claim: second.claim, ok: true }).ok, true);
+});
 test("同一提醒只计一次，个人已读独立，普通队员看不到待核对消费", (ctx) => {
   const { t, monitor, report } = group(ctx);
   report();

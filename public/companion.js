@@ -1,3 +1,4 @@
+import { rainKey, rainTrial } from "./review.js";
 import { albumTools } from "./album.js";
 import { progressChecks } from "./field.js";
 import { forecastFor, timely } from "./weather.js";
@@ -282,6 +283,9 @@ export function companion({
 
   function schedule(t, d) {
     const variants = (t.variants || []).filter((x) => x.d === d);
+    const currentRain = variants.some((v) => v.rain)
+      ? rainKey(rainTrial(t, t.items, d))
+      : "";
     const groups = (t.groups || []).filter((x) => x.d === d);
     const rain = forecastFor(t, day(t, d))?.forecast?.find(
       (f) => f.date === day(t, d),
@@ -310,10 +314,12 @@ export function companion({
   )}
   ${join(variants, (v) => {
     const route = variantReview(t, d, v.items);
+    const outdated = v.rain && v.rain.idea !== currentRain;
     return `<section class="entry"><b>${esc(v.title)}</b> <small>${name(v.by)} 提出</small>
+    ${outdated ? '<p class="warn">避雨依据已变化，请回到天气页重新试排。</p>' : v.rain ? "<small>切换前将再核对预报与原路程，切换后请重新查路。</small>" : ""}
     ${join(v.items, (x) => `<p>${x.time}　${esc(x.title)} ${x.cost ? money(x.cost * 100) + "/人" : ""}</p>`)}
     <small>已知交通 ${route.minutes} 分钟${t.stayId || t.lodging?.some((x) => x.block) ? " · 含计划住处" : ""}　${esc(route.warnings.join(" · "))}</small>
-    ${row(btn("support", "赞同 " + v.votes.length, "thumbs-up", v.votes.includes(t.me) ? "soft" : "link", v.id) + cap(btn("useVariant", "换到当天主线", "", "primary", v.id)) + (v.by === t.me || t.captain ? btn("removeVariant", "移除", "", "link", v.id) : ""))}</section>`;
+    ${row(btn("support", "赞同 " + v.votes.length, "thumbs-up", v.votes.includes(t.me) ? "soft" : "link", v.id) + (outdated ? btn("roadWeather", "查看天气", "cloud-rain", "soft") : cap(btn("useVariant", "换到当天主线", "", "primary", v.id))) + (v.by === t.me || t.captain ? btn("removeVariant", "移除", "", "link", v.id) : ""))}</section>`;
   })}
   </details>`;
   }

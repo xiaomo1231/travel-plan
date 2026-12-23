@@ -68,7 +68,7 @@ export function deliveryEvent(chat, ctx, q) {
   ))
     return;
   if (
-    !/^(?:到站|等我|在路上|撤回到站|记账|收集\s|https?:\/\/|攻略\s|送查价|确认|需求\s|通勤\s+(?:AI|队长)|我垫付|我?到了|出发|迟到|投票|选日|撤票|报告现场|建议换站|匿名换站|赞同换站|撤回赞同|解除认领|取消操作)/i.test(
+    !/^(?:提交避雨|到站|等我|在路上|撤回到站|记账|收集\s|https?:\/\/|攻略\s|送查价|确认|需求\s|通勤\s+(?:AI|队长)|我垫付|我?到了|出发|迟到|投票|选日|撤票|报告现场|建议换站|匿名换站|赞同换站|撤回赞同|解除认领|取消操作)/i.test(
       q,
     )
   )
@@ -115,7 +115,7 @@ export async function command(chat, ctx, send = call) {
     if (!event || !["TimeoutError", "AbortError"].includes(e.name)) throw e;
     text = await send(request);
   }
-  if (file && q === "退订") await rm(file, { force: true });
+  if (file && q === "退订") await forgetDestination(file);
   return text;
 }
 async function stillAllowed(r) {
@@ -179,6 +179,51 @@ export function deliveryStatus(out) {
     return true;
   return null;
 }
+async function forgetDestination(file) {
+  await Promise.all([file, file + ".ack"].map((f) => rm(f, { force: true })));
+}
+// An interrupted return path is not permission to send the chat message again.
+// Journal only the opaque delivery id and its outcome, never text or tokens.
+async function confirmDelivery(file, chat, next) {
+  const path = file + ".ack";
+  let receipt = next;
+  if (!receipt) {
+    try {
+      receipt = JSON.parse(await readFile(path, "utf8"));
+    } catch (e) {
+      if (e.code === "ENOENT") return;
+      throw e;
+    }
+  }
+  if (
+    !/^[a-f0-9-]{36}$/.test(receipt.claim) ||
+    ![true, false, null].includes(receipt.ok)
+  )
+    throw Error("无法核对上次回执");
+  if (next) {
+    const temp = join(dir, randomUUID() + ".tmp");
+    try {
+      await writeFile(temp, JSON.stringify(receipt), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      await rename(temp, path);
+    } catch {
+      // Even if disk space is exhausted, attempt the live acknowledgement.
+      await rm(temp, { force: true }).catch(() => {});
+    }
+  }
+  const response = await call({
+    ...chat,
+    op: "ack",
+    claim: receipt.claim,
+    ok: receipt.ok,
+  });
+  if (!response || (!response.forget && typeof response.ok !== "boolean"))
+    throw Error("回执未确认");
+  await rm(path, { force: true });
+  return response;
+}
 export function service(api, resolveChat) {
   if (!channel || !process.env.TRIP_GATEWAY_KEY || !dir) return;
   let timer,
@@ -206,17 +251,26 @@ export function service(api, resolveChat) {
           if (!chat || chat.room + ".json" !== path.name) continue;
           if (!(await stillAllowed(r))) {
             await call({ ...chat, q: "退订" });
-            await rm(file, { force: true });
+            await forgetDestination(file);
             continue;
           }
+          if ((await confirmDelivery(file, chat))?.forget) {
+            await forgetDestination(file);
+            continue;
+          }
+          if (!timer) return;
           const item = await call({ ...chat, op: "claim" });
           if (item.forget) {
-            await rm(file, { force: true });
+            await forgetDestination(file);
             continue;
           }
           if (!item.claim || !item.text || !timer) continue;
           const ok = await deliver(r, item.text).catch(() => null);
-          await call({ ...chat, op: "ack", claim: item.claim, ok });
+          if (
+            (await confirmDelivery(file, chat, { claim: item.claim, ok }))
+              ?.forget
+          )
+            await forgetDestination(file);
         } catch {
           api.logger?.warn?.("暂时无法处理一条旅行订阅");
         }

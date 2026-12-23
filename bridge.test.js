@@ -217,6 +217,8 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
     assert.ok(!claim.error, claim.error);
   }
   const books = await call("get", demo);
+  assert.match(await chat("我的接驳"), /私聊/);
+  assert.match(await chat("我的接驳", weixin), /抵达|接驳|集合/);
   const roomId = books.links.find((x) => x.kind === "微信私聊").id;
   const scope = { ...demo, d: 0, rev: books.rev, chats: [roomId] };
   assert.ok((await call("shareDay", { ...scope, chats: ["fake"] })).error);

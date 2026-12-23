@@ -916,6 +916,7 @@ export function imports(
        ${hotel ? field("query", "酒店全名（含分店）", stay?.product || stay?.title || "", "text", "required maxlength=100") : grid(field("from", "出发三字码", "", "text", "required maxlength=3") + field("to", "到达三字码", "", "text", "required maxlength=3"))}
        ${grid(field("match", hotel ? "房型关键词" : "航班号", "", "text", "required") + field("adults", hotel ? "每间成人" : "成人", hotel ? Math.min(9, stay?.block?.capacity || 2) : Math.min(9, t.size), "number", "required min=1 max=9"))}
        ${grid(field("dateIn", hotel ? "入住" : "出发", start, "date", "required") + (hotel ? field("dateOut", "离店", end, "date", "required") : ""))}
+       <details data-fold="otherMatches"><summary>${hotel ? "再盯其他房型" : "再盯同航线的其他航班"}</summary>${area("otherMatches", hotel ? "每行一个房型，可单独定价" : "每行一个航班，可单独定价", "", "maxlength=390")}<small>例　${hotel ? "江景大床房｜480" : "MU1234｜800"}。最多再加 3 行。不填竖线与金额时沿用下方目标。每个页面分别跟踪所有条件，最多 12 项。</small></details>
        ${hotel ? rateTerms() : choice("ctrip", "按三字码自动添加携程单程搜索", true)}
        ${hotel ? btn("findForMonitor", "从平台找这家酒店", "search", "link", stay?.id || "") : ""}
        ${area("links", hotel ? "每行一条酒店详情链接或携程酒店编号" : "其他航班列表链接 · 每行一条")}
@@ -1276,6 +1277,23 @@ export function imports(
         return true;
       }
       if (a === "queuePages") {
+        const lines = (v) =>
+          String(v || "")
+            .split(/\r?\n/)
+            .filter((s) => s.trim()).length;
+        const count =
+          (lines(p.links) + Number(!!p.ctrip)) * (lines(p.otherMatches) + 1);
+        if (
+          lines(p.otherMatches) &&
+          count > 1 &&
+          count <= 12 &&
+          !confirm(
+            "将创建 " +
+              count +
+              " 项独立监控，日期、人数和筛选条件相同。确认后分批查价。",
+          )
+        )
+          return true;
         await mutate("queuePages", p);
         if (!document.querySelector("dialog[open]")) actions.watches(get().t);
         return true;

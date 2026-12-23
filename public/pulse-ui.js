@@ -79,6 +79,13 @@ export function pulseUI({
  ${current ? `<p class="${r.alert ? "warn" : ""}">${esc(r.detail)}</p><small>${esc(r.source)} · ${stamp(w.checked)} 更新</small>` : ""}
  ${w.error && !state ? `<p>${esc(w.error)}</p>` : w.deferred && w.active && !state ? "<p>同一服务要求延后，将按下方时间复查。</p>" : ""}
  ${next ? `<small>${offline ? "离线副本" : next}</small>` : ""}
+ ${
+   w.kind === "air" && state !== "已过期"
+     ? `
+ ${w.nearArrival || w.extraUsed ? `<small>临近到港加查 · ${w.extraUsed || 0}/6 次${w.extraUsed >= 6 ? "，已恢复每小时查询" : !w.nearArrival ? "，已关闭" : w.extraDue ? "，已安排" : ""}</small>` : ""}
+ ${admin && (w.extraUsed || 0) < 6 ? btn("pulseNear", w.nearArrival ? "关闭到港加查" : "临近到港多查几次", "plane", "link", w.id) : ""}`
+     : ""
+ }
  ${refs.length ? `<p>${refs.map(link).join("　")}</p>` : ""}
  ${current && w.stop && r.alert ? btn("pulseChange", "看替代方案", "route", "soft", w.id) : ""}
  ${w.history.length ? `<details><summary>查看记录 · ${w.history.length}</summary>${w.history.map((h) => `<p>${stamp(h.at)}　${esc(h.detail)}</p>`).join("")}</details>` : ""}
@@ -105,7 +112,7 @@ export function pulseUI({
         " 显示。查询结果供全队参考，请以官方通知为准。不会自动改行程或购票。</small>",
     );
   }
-  function add(kind, stopId) {
+  function add(kind, stopId, flight) {
     const { t, d } = get();
     const date = day(t, d),
       rail = kind === "rail";
@@ -113,7 +120,7 @@ export function pulseUI({
       .filter((x) => !x.done && x.category === "游玩")
       .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
     const info = {
-      air: "按出发地当地日期填写。出发前一天至次日，每小时向 Aviationstack 查询一次航班号和机场。起降时间各按当地显示。",
+      air: "按出发地当地日期填写。出发前一天至次日，每小时向 Aviationstack 查询一次航班号和机场。离港和到港时间各按当地显示。",
       rail: "出发前 14 天至当天，每 3 小时尝试读取铁路 12306 公开查询页。填写具体站名，不加「站」。需要验证时暂停。",
       spot: "从游玩前 3 天起每 6 小时查一次。仅将城市、日期和所选公开景点名发给 Tavily。结果是检索线索，不能代替实时客流。",
     };
@@ -139,7 +146,7 @@ export function pulseUI({
     const fields =
       kind === "spot"
         ? `<label>要关注的景点<select name="stop">${stops.map((x) => `<option value="${esc(x.id)}" ${(stopId ? x.id === stopId : x.d === d && stops.find((y) => y.d === d) === x) ? "selected" : ""}>第 ${x.d + 1} 天 · ${esc(x.title)}</option>`).join("")}</select></label>`
-        : field("date", "出发日期", date, "date", "required") +
+        : field("date", "出发日期", flight?.date || date, "date", "required") +
           (rail
             ? ""
             : field(
@@ -152,7 +159,7 @@ export function pulseUI({
           field(
             "number",
             rail ? "车次" : "航班号",
-            "",
+            flight?.number || "",
             "text",
             rail
               ? 'required placeholder="G1234"'
@@ -162,7 +169,7 @@ export function pulseUI({
             field(
               "from",
               rail ? "上车站" : "出发机场",
-              "",
+              flight?.from || "",
               "text",
               rail
                 ? 'required placeholder="重庆北"'
@@ -171,7 +178,7 @@ export function pulseUI({
               field(
                 "to",
                 rail ? "下车站" : "到达机场",
-                "",
+                flight?.to || "",
                 "text",
                 rail
                   ? 'required placeholder="成都东"'
@@ -187,7 +194,13 @@ export function pulseUI({
         '<input type="hidden" name="kind" value="' +
         kind +
         '">' +
+        (flight
+          ? "<p>已从查价条件填入。请核对具体机场代码与起飞地时区，城市代码可能涵盖多个机场。</p>"
+          : "") +
         fields +
+        (kind === "air"
+          ? '<label>临近到港时<select name="nearArrival"><option value="no">保持每小时一次</option><option value="yes">约每 15 分钟，最多加查 6 次</option></select></label><small>加查可能额外计费。获得预计到港时间后，在到港前一小时至到港后半小时内跟踪。</small>'
+          : "") +
         "<small>动态对全队可见，订阅后也可能发往已绑定的群聊。数据服务可能按次计费。</small>",
       "editTrack",
       "开启跟踪",
@@ -208,6 +221,23 @@ export function pulseUI({
         else show();
         break;
       }
+      case "pulseWatch": {
+        const t = get().t,
+          w = t.watches?.find((x) => x.id === id);
+        if (!w || w.hotel || !t.captain) throw Error("请重新打开机票监控");
+        const number = w.match.replace(/\s/g, "").toUpperCase();
+        const found = t.tracks?.find(
+          (x) =>
+            x.kind === "air" &&
+            x.date === w.date &&
+            x.number === number &&
+            x.from === w.from &&
+            x.to === w.to,
+        );
+        if (found) show(found.id);
+        else add("air", null, { ...w, number });
+        break;
+      }
       case "pulseAdd":
         add(id);
         break;
@@ -215,6 +245,24 @@ export function pulseUI({
         await refresh(true);
         show();
         break;
+      case "pulseNear": {
+        const w = get().t.tracks?.find((x) => x.id === id && x.kind === "air");
+        if (!w || !get().t.captain) return show();
+        if (
+          w.nearArrival ||
+          confirm(
+            "在到港前一小时至到港后半小时内，约每 15 分钟查一次。还可加查 " +
+              (6 - (w.extraUsed || 0)) +
+              " 次，数据服务可能额外计费。开启吗？",
+          )
+        )
+          await mutate("editTrack", {
+            id,
+            op: "nearArrival",
+            enabled: !w.nearArrival,
+          });
+        break;
+      }
       case "pulseToggle":
         await mutate("editTrack", { id, op: "toggle" });
         break;
