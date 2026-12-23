@@ -14,6 +14,7 @@ const labels = {
   price: "价格",
   private: "队长待办",
   depart: "本人出门",
+  arrival: "本人接驳",
 };
 export function inboxUI({
   get,
@@ -203,7 +204,12 @@ export function inboxUI({
           choice("team", "候选投票与主线变更（不发个人意见）", on("team")) +
           choice("weather", "降雨与高温", on("weather")) +
           (v.personalChat
-            ? choice("depart", "本人出门前 30 分钟", on("depart")) +
+            ? choice(
+                "arrival",
+                "本人接驳 · 可能迟到、到港或航班异常（含到场时间及行李转盘）",
+                on("arrival"),
+              ) +
+              choice("depart", "本人出门前 30 分钟", on("depart")) +
               "<small>按本人在出行需求填写的时区、发车或集合时间、路程和预留计算。仅本人私聊收到，不含起点。取消认领会停订该会话。</small>"
             : "") +
           (v.captainChat
@@ -212,7 +218,7 @@ export function inboxUI({
                 "队长待办 · 验证中断、待核价、规划和收件箱",
                 on("private"),
               ) +
-              "<small>只发送事项类别，不发价格、账号、备注或链接。发 /trip 队长待办 随时查看。解除个人认领会停订本会话。</small>"
+              "<small>只发送事项类别，不发价格、账号、备注或链接。发 /trip 队长待办 或 /trip 规划进度 查看事项和核价进度。解除个人认领会停订本会话。</small>"
             : v.kind === "QQ群"
               ? ""
               : "<small>队长本人在此私聊认领后，可单独开启队长待办。</small>") +

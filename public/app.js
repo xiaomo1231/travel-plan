@@ -2382,7 +2382,14 @@ async function mutate(a, p) {
         .remove(t, p.entry)
         .catch(() => toast("账单已同步，截图需在票夹中手动删除"));
     dialog.close();
-    if (["startPlan", "sharePlan", "generate", "ballot"].includes(a)) {
+    if (
+      ["startPlan", "resumePlan", "sharePlan", "generate", "ballot"].includes(
+        a,
+      ) ||
+      (a === "confirmPrice" &&
+        t.planning?.waitingPrices &&
+        t.planning.priceChecks?.some((x) => x.id === p.id))
+    ) {
       bench.select(0);
       page = 1;
     }

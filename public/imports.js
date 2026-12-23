@@ -1460,7 +1460,16 @@ export function imports(
           });
         if (result.retry)
           await request("closePage", { retry: result.retry }).catch(() => {});
-        if (!document.querySelector("dialog[open]")) actions.watches(get().t);
+        const current = get().t;
+        if (
+          !document.querySelector("dialog[open]") &&
+          !(
+            a === "updateWeb" &&
+            current.planning?.waitingPrices &&
+            current.planning.priceChecks?.some((x) => x.id === result.watch.id)
+          )
+        )
+          actions.watches(current);
         return true;
       }
       if (a === "organize") {

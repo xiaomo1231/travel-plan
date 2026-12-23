@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { listTarget } from "./discovery.js";
+import { dianpingPage } from "./dianping.js";
 import { pageIdentity, sourceLink } from "./browser.js";
 import { platformFor } from "./profiles.js";
 import { gate, statusText } from "./availability.js";
@@ -148,6 +150,10 @@ export function guideProgress(t, receipt, queue) {
   for (const x of t.guideInbox || []) {
     if (x.receipt !== receipt) continue;
     const entry = queue.find((r) => r.original === x.url || r.link === x.url);
+    if (!entry && x.inPlanAt) {
+      count("已收录到候选资料");
+      continue;
+    }
     count(
       {
         ready: "等待核对",
@@ -237,7 +243,7 @@ export function searchNotes() {
 }
 // Browser research uses a separate, explicit query. Never send the model
 // prompt, private profiles, arrival addresses or payment data to a website.
-export function browserTasks(p) {
+export function browserTasks(p, t = {}, temp = new Map()) {
   if (p.depth !== "深度") return [];
   const sites = [
     ["siteRed", "小红书"],
@@ -247,8 +253,13 @@ export function browserTasks(p) {
   const query = String(p.platformTopic || "")
     .trim()
     .replace(/[ 　]+/g, " ");
+  const store = String(p.researchStore || "").trim();
+  const isList =
+    /^https:\/\/(?:www|m)\.dianping\.com\/(?:search|shoplist|hotel\/list)\//i.test(
+      store,
+    );
   if (
-    sites.length &&
+    (sites.length || isList) &&
     (query.length < 2 ||
       query.length > 60 ||
       /[\r\n]|https?:|www\.|[0-9]{7}|@|住址|身份证|手机号|订单号/i.test(query))
@@ -261,7 +272,17 @@ export function browserTasks(p) {
     query,
     keepNote: source === "小红书" && [true, "on"].includes(p.useNoteParam),
   }));
-  if (String(p.researchStore || "").trim()) {
+  if (isList) {
+    const target = listTarget("攻略", store, query);
+    if (
+      target.source !== "大众点评" ||
+      /[0-9]{9}|手机号|住址|身份证|订单号/.test(
+        decodeURIComponent(new URL(target.url).pathname),
+      )
+    )
+      throw Error("请粘贴不含个人信息的点评公开搜索页");
+    tasks.push({ source: "大众点评", query, list: target.url });
+  } else if (store) {
     const entries = linksFrom(p.researchStore);
     if (
       entries.length !== 1 ||
@@ -271,7 +292,47 @@ export function browserTasks(p) {
       throw Error("请贴一条大众点评门店详情链接");
     tasks.push({ source: "大众点评", link: entries[0].link });
   }
-  return tasks;
+  // Only public URLs and opaque inbox IDs go into the resumable job. Note
+  // parameters live exclusively in a short-lived Map for this job.
+  const selected = new Map();
+  const on = (v) => v === true || v === "on";
+  const take = (entry, inboxId) => {
+    if (tasks.some((x) => x.link === entry.link)) return;
+    if (!selected.has(entry.link))
+      selected.set(entry.link, {
+        source: entry.source,
+        link: entry.link,
+        direct: true,
+      });
+    const task = selected.get(entry.link);
+    if (inboxId) task.inboxId = inboxId;
+    if (entry.source === "小红书" && on(p.useNoteParam)) {
+      task.keepNote = true;
+      const url = noteAccess(entry);
+      if (url) temp.set(task.link, url);
+    }
+    if (on(p.planAudio) && entry.source !== "大众点评") {
+      task.audio = true;
+      task.revision = t.guideRevision || "";
+    }
+  };
+  const pasted = String(p.platformLinks || "").trim();
+  if (pasted.length > 8192) throw Error("指定链接过长，请只保留分享链接");
+  if (pasted) for (const entry of linksFrom(pasted)) take(entry);
+  for (const key of Object.keys(p).filter(
+    (k) => k.startsWith("guidePick_") && on(p[k]),
+  )) {
+    const row = t.guideInbox?.find((x) => "guidePick_" + x.id === key);
+    if (!row) throw Error("选中的攻略已从收件箱移除，请刷新后再选");
+    const [entry] = linksFrom(row.url);
+    if (entry.link !== row.url || entry.source !== row.source)
+      throw Error("收件箱链接有变化，请重新选择");
+    take(entry, row.id);
+  }
+  if (selected.size > 3) throw Error("指定链接和收件箱合计最多选 3 篇");
+  if (on(p.planAudio) && ![...selected.values()].some((x) => x.audio))
+    throw Error("转写只用于你指定的作品，请粘贴或选择一条视频链接");
+  return [...selected.values(), ...tasks];
 }
 function planningExcerpt(value) {
   return String(value || "")
@@ -757,7 +818,7 @@ export function guideQueue({
       retryable: issue !== "access",
     };
   }
-  async function readForPlan(code, task, check) {
+  async function readForPlan(code, task, check, temporary) {
     const { source, query, keepNote } = task;
     let link = task.link,
       original;
@@ -779,11 +840,24 @@ export function guideQueue({
       return data;
     };
     if (!enabled) return { skip: "专用浏览器未启用" };
+    const selected = () =>
+      !task.inboxId ||
+      read(code)?.guideInbox?.some(
+        (x) => x.id === task.inboxId && x.url === task.link,
+      );
+    const unavailable = { skip: "已从攻略收件箱移除" };
+    if (!selected()) return unavailable;
+    if (task.direct && keepNote && source === "小红书") {
+      const note =
+        temporary || (task.inboxId && sharedURL(code, { id: task.inboxId }));
+      if (note) original = noteAccess({ source, link, url: note });
+    }
     if (!link) {
       const temp = new Map();
       const search = await visit({
         kind: "discover",
         site: source,
+        link: task.list,
         mode: "攻略",
         query,
         keepNote,
@@ -800,6 +874,7 @@ export function guideQueue({
         .split(/[\s,，、]+/)
         .filter((x) => x.length >= 2);
       if (
+        !task.list &&
         terms.length === 1 &&
         terms[0].length > 4 &&
         /^[\p{Script=Han}]+$/u.test(terms[0])
@@ -811,16 +886,57 @@ export function guideQueue({
           0,
         );
       const item = (search.items || [])
-        .filter((x) => x.source === source && !x.promo && weight(x) > 0)
+        .filter(
+          (x) =>
+            x.source === source &&
+            !x.promo &&
+            weight(x) > 0 &&
+            (!task.list || dianpingPage(new URL(x.link)) === "shop"),
+        )
         .sort((a, b) => weight(b) - weight(a))[0];
-      if (!item) return { skip: "没有找到标题相关且未标推广的作品" };
+      if (!item)
+        return {
+          skip: task.list
+            ? "点评列表里没有名称匹配的非推广门店，请指定分店"
+            : "没有找到标题相关且未标推广的作品",
+        };
+      if (
+        task.list &&
+        search.items.some(
+          (x) =>
+            x.link !== item.link &&
+            !x.promo &&
+            x.source === source &&
+            dianpingPage(new URL(x.link)) === "shop" &&
+            weight(x) === weight(item),
+        )
+      )
+        return { skip: "有多家点评门店同样匹配，请指定分店链接" };
       link = item.link;
       original = temp.get(link);
     }
     const safe = credit(link);
     if (sourceLink(safe, "guide").source !== source)
       return { skip: "作品来源不匹配" };
-    const page = await visit({ kind: "guide", link: original || safe });
+    const voiceOK = () => {
+      const t = read(code);
+      return (
+        task.direct &&
+        task.audio &&
+        source !== "大众点评" &&
+        listen &&
+        t &&
+        (t.voiceKey || t.key) &&
+        (t.guideRevision || "") === task.revision
+      );
+    };
+    const audio = !!voiceOK();
+    const page = await visit({
+      kind: "guide",
+      link: original || safe,
+      ...(audio ? { audio: true, start: 0, seconds: 45 } : {}),
+    });
+    if (!selected()) return unavailable;
     if (page.skip) return page;
     const landed = page.credit && credit(page.credit);
     if (landed !== safe) {
@@ -828,43 +944,95 @@ export function guideQueue({
       // only a matching stable platform ID, including Bilibili's part number.
       const before = pageIdentity(sourceLink(safe, "guide"));
       const after = landed && pageIdentity(sourceLink(landed, "guide"));
+      const short =
+        task.direct &&
+        (["xhslink.com", "v.douyin.com", "b23.tv"].includes(
+          new URL(safe).hostname,
+        ) ||
+          dianpingPage(new URL(safe)) === "short");
       if (
-        !before?.id ||
         !after?.id ||
-        after.source !== before.source ||
-        after.id !== before.id ||
-        after.part !== before.part
+        after.source !== source ||
+        (!short &&
+          (!before?.id || after.id !== before.id || after.part !== before.part))
       )
         return { skip: "页面跳转，未采用其他作品" };
     }
     const text = planningExcerpt(page.text);
     const title = planningExcerpt(page.title).slice(0, 100);
-    if (
-      !text ||
-      text.replace(title, "").trim().length < 10 ||
-      !/(正文|简介|字幕|章节|作品地点|门店|点评|地址|商户)/.test(
+    const ad =
+      /可能涉及推广|付费推广|品牌合作|赞助播出|团购链接|返佣|广告合作|专属优惠码|购物车下单|直播间下单/;
+    if (ad.test(text + " " + title)) return { skip: "含推广线索，未自动采用" };
+    const hasText =
+      text.replace(title, "").trim().length >= 10 &&
+      /(正文|简介|字幕|章节|作品地点|门店|点评|地址|商户)/.test(
         page.scope || "",
+      );
+    const labels = hasText
+      ? String(page.scope)
+          .split("、")
+          .filter((x) => x && !/(画面|配图)/.test(x))
+      : [];
+    let heard = "",
+      notice = "";
+    if (task.audio) {
+      const clip = page.clip;
+      if (!voiceOK() || !audio) notice = "语音服务未配置或设置已改变";
+      else if (
+        !clip ||
+        !Number.isInteger(clip.from) ||
+        !Number.isInteger(clip.to) ||
+        clip.from !== 0 ||
+        clip.to <= 0 ||
+        clip.to > 46
       )
-    )
-      return { skip: "缺少可用正文或字幕，请从攻略页单独导入" };
-    if (
-      /可能涉及推广|付费推广|品牌合作|赞助播出|团购链接|返佣|广告合作|专属优惠码/.test(
-        text + " " + title,
-      )
-    )
-      return { skip: "含推广线索，未自动采用" };
-    const scope = String(page.scope)
-      .split("、")
-      .filter((x) => !/(画面|配图)/.test(x))
-      .join("、");
+        notice = "没有取得开头的可用音轨";
+      else {
+        check();
+        let raw;
+        try {
+          raw = (await listen(read(code), clip))?.text;
+        } catch {
+          notice = "转写中断，请核对语音服务";
+        }
+        check();
+        if (!selected()) return unavailable;
+        if (!voiceOK()) notice = "语音服务设置已改变，已丢弃转写";
+        else if (raw) heard = planningExcerpt(raw);
+        if (ad.test(heard)) return { skip: "讲解含推广线索，未自动采用" };
+        if (heard.length >= 8)
+          labels.push("口播 0–" + clip.to + " 秒，片段转写");
+        else {
+          heard = "";
+          notice ||= "未取得足够讲解";
+        }
+      }
+    }
+    if (!hasText && !heard)
+      return {
+        skip:
+          (notice ? notice + "，" : "") +
+          "缺少可用正文或字幕，请从攻略页单独导入",
+      };
+    const scope = labels.join("、");
     return {
       entry: {
         url: landed,
         title,
-        text: "平台摘录（" + scope + "） " + text.slice(0, 380),
+        text:
+          "平台摘录（" +
+          scope +
+          "） " +
+          [
+            heard && "讲解片段 " + heard.slice(0, hasText ? 205 : 345),
+            hasText && text.slice(0, heard ? 135 : 355),
+          ]
+            .filter(Boolean)
+            .join(" · "),
         date: new Date(clock()).toISOString(),
       },
       scope,
+      notice,
     };
   }
   function postpone(row, problem) {

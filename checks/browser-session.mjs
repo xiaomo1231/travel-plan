@@ -9,7 +9,8 @@ process.env.TRAVEL_BROWSER = process.env.TRAVEL_BROWSER || "chrome";
 process.env.BROWSER_PROFILE_DIR = mkdtempSync(join(tmpdir(), "travel-check-"));
 const launch = chromium.launchPersistentContext.bind(chromium);
 let starts = 0;
-let expired = false;
+let expired = false,
+  limitPage = "";
 let fixtureContext;
 chromium.launchPersistentContext = async (dir, options) => {
   const context = await launch(dir, { ...options, headless: true });
@@ -28,6 +29,8 @@ chromium.launchPersistentContext = async (dir, options) => {
     } else if (url.pathname === "/") {
       body =
         '<script>localStorage.setItem("fixture","local-only")</script>测试首页';
+    } else if (limitPage) {
+      body = limitPage;
     } else if (expired) {
       body = "验证后继续";
     } else {
@@ -199,6 +202,27 @@ try {
     '<div data-aweme-id="1234567890123456"><div data-e2e="video-desc">重庆散步</div></div>',
   );
   assert.equal(dy[0].link, "https://www.douyin.com/video/1234567890123456");
+  const xhs = await listFixture(
+    { source: "小红书", mode: "攻略" },
+    `
+    <section data-note-id="abcdef0123456789abcdef01"><span class="note-title">山城机位</span></section>
+    <section data-note-id="abc"><h3>无效作品</h3></section>
+    <section data-note-id="abcdef0123456789abcdef02" data-noteid="abcdef0123456789abcdef03"><h3>两条作品</h3></section>
+    <aside><section data-note-id="abcdef0123456789abcdef04"><h3>推荐</h3></section></aside>`,
+  );
+  assert.deepEqual(
+    xhs.map((x) => x.link),
+    ["https://www.xiaohongshu.com/explore/abcdef0123456789abcdef01"],
+  );
+  const { visibleBarrier } = await import("../browser.js");
+  await listed.setContent("<div>请求过于频繁，请完成安全验证</div>");
+  assert.equal((await listed.evaluate(visibleBarrier)).login, true);
+  await listed.setContent(
+    "<article>" +
+      "茶馆".repeat(300) +
+      "</article><div hidden role=alert>请求频繁</div>",
+  );
+  assert.equal(await listed.evaluate(visibleBarrier), null);
   await listed.close();
   console.log(
     "列表接入通过 · 同作品分集、携程和美团酒店卡、点评商户、抖音作品",
@@ -424,6 +448,14 @@ try {
   assert.equal(price.personal, true);
   assert.equal(price.offers[0].price, 260);
   assert.equal(starts, 1);
+  limitPage =
+    '<p>双床房 ¥260</p><div role="alert">访问过于频繁，请在 45 分钟后再试。</div>';
+  const limited = await browse(trip, link, true);
+  assert.equal(limited.issue, "limit");
+  assert.equal(limited.retryAfterMs, 45 * 60000);
+  assert.equal(limited.offers, undefined);
+  assert.ok(!logins(trip).find((x) => x.id === "meituan").blocked);
+  limitPage = "";
   expired = true;
   assert.ok((await browse(trip, link, true)).loginRequired);
   assert.ok(logins(trip).find((x) => x.id === "meituan").blocked);

@@ -23,6 +23,7 @@
 !push.js
 !media.js
 !prices.js
+!plan-prices.js
 !routes.js
 !public/
 !public/**

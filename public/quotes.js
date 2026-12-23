@@ -1,4 +1,21 @@
 const hour = 3600000;
+export function canPlanWith(w) {
+  return (
+    w.active && !w.reference && !w.coupon && (!w.page || w.page === "price")
+  );
+}
+export function watchTitle(w) {
+  return [
+    w.platform || "SerpApi",
+    w.hotel ? w.query : w.from + " → " + w.to,
+    w.match,
+    w.date + (w.hotel ? " 至 " + w.end : ""),
+    w.adults + " 成人",
+    ...(w.terms || []),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
 export function quoteState(w, now = Date.now()) {
   const q = w.history?.[0];
   if (w.reference || w.coupon) return "仅作参考";

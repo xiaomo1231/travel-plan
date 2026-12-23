@@ -13,9 +13,16 @@ import {
 import { personalDeparture } from "./public/arrival.js";
 import { legKey } from "./public/legs.js";
 import { teamPace, planningQueue } from "./planning.js";
-import { guideQueue, browserTasks } from "./guide-queue.js";
+import {
+  guideProgress,
+  inboxGuides,
+  linksFrom,
+  guideQueue,
+  browserTasks,
+} from "./guide-queue.js";
 import { narrationWindows } from "./browser.js";
 import {
+  confirmPrice,
   filterPage,
   pageWatch,
   queuePages,
@@ -615,6 +622,402 @@ test("平台检索服从限流，登录要求与口播广告不会成为规划�
   assert.ok((await run()).skip);
   assert.ok((await run()).skip);
   assert.equal(hits, 3);
+});
+test("大众点评搜索页只读名称最匹配的一家，同名门店不猜分店，短链按实际商户归档", async (ctx) => {
+  const db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  const t = team();
+  const requested = {
+    depth: "深度",
+    researchStore:
+      "https://www.dianping.com/search/keyword/9/0_茶馆?session=secret&keyword=茶馆",
+    platformTopic: "茶馆 黄桷坪",
+  };
+  const [task] = browserTasks(requested, t);
+  assert.doesNotMatch(task.list, /session|secret/);
+  assert.throws(
+    () => browserTasks({ ...requested, platformTopic: "" }, t),
+    /公开搜索词/,
+  );
+  const base = "https://www.dianping.com/shop/";
+  const cards = ["茶馆", "茶馆 黄桷坪", "茶馆 黄桷坪二店"].map((title, i) => ({
+    title,
+    source: "大众点评",
+    link: base + "store" + i,
+  }));
+  const calls = [];
+  const g = guideQueue({
+    db,
+    read: () => t,
+    browse: async (_c, p) => {
+      calls.push(p.link);
+      if (p.kind === "discover") return { source: "大众点评", items: cards };
+      return {
+        source: "大众点评",
+        credit: base + "store1",
+        title: "茶馆 黄桷坪",
+        scope: "门店资料",
+        text: "门店在黄桷坪，步行从西边进店。",
+      };
+    },
+  });
+  const run = (x) => g.readForPlan(t.code, x, () => {});
+  assert.match((await run(task)).skip, /多家/);
+  assert.deepEqual(calls, [task.list]);
+  assert.match(
+    (await run({ ...task, query: "茶馆完全不相关" })).skip,
+    /没有名称匹配/,
+  );
+  cards[2].promo = true;
+  assert.equal((await run(task)).entry.url, base + "store1");
+  assert.equal(calls.at(-1), base + "store1");
+  const [short] = browserTasks({
+    depth: "深度",
+    platformLinks: "https://dpurl.cn/abc123?share=private",
+  });
+  assert.equal((await run(short)).entry.url, base + "store1");
+  assert.equal(calls.at(-1), "https://dpurl.cn/abc123");
+});
+function testedJob(ctx, t, services = {}) {
+  const db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  let done, queue;
+  const requests = [];
+  function restart() {
+    queue = planningQueue({
+      db,
+      read: () => t,
+      ask: async (_t, p) => {
+        requests.push(p.work);
+        return [{ name: "测算", items: structuredClone(t.items) }];
+      },
+      ...services,
+      notify: () => {
+        if (queue.status(t)?.state !== "running") done?.resolve();
+      },
+    });
+  }
+  restart();
+  return {
+    db,
+    requests,
+    restart,
+    get q() {
+      return queue;
+    },
+    async start(p) {
+      done = Promise.withResolvers();
+      queue.start(t, p);
+      await done.promise;
+      return queue.status(t, true);
+    },
+  };
+}
+test(
+  "深度规划先核价再读队友分享，核价重启后继续，摘录和回执随发布生效",
+  { timeout: 5000 },
+  async (ctx) => {
+    const t = team();
+    const entries = linksFrom(
+      "https://www.xiaohongshu.com/explore/abcdef0123456789abcdef01?xsec_token=ephemeral&extra=secret",
+    );
+    const [sent] = inboxGuides(t, entries, "private-qq", "QQ私聊");
+    const db = new DatabaseSync(":memory:");
+    ctx.after(() => db.close());
+    const w = pageWatch(t, {
+      kind: "机票",
+      from: "CKG",
+      to: "PVG",
+      match: "MU1234",
+      dateIn: t.start,
+      adults: 2,
+      hours: 3,
+      target: 800,
+      observe: true,
+      link: "https://flights.ctrip.com/online/list/oneway-ckg-pvg",
+    });
+    t.watches = [w];
+    let reads = 0,
+      transcriptions = 0,
+      lookups = 0;
+    const read = () => t;
+    const runPrice = attachPrices(
+      db,
+      read,
+      () => {},
+      async () => {
+        lookups++;
+        return {
+          offers: [
+            {
+              flightNumber: "MU1234",
+              currency: "CNY",
+              price: 599,
+              label: "含税总价",
+              snippet: t.start + " CKG → PVG MU1234 2 成人 含税总价 ¥599",
+            },
+          ],
+        };
+      },
+    );
+    const g = guideQueue({
+      db,
+      read,
+      browse: async (code, p, background) => {
+        assert.equal(background, true);
+        assert.equal(p.link, entries[0].link + "?xsec_token=ephemeral");
+        assert.equal(p.audio, true);
+        reads++;
+        return {
+          credit: p.link,
+          source: "小红书",
+          title: "山城小巷",
+          scope: "画面",
+          text: "",
+          clip: { from: 0, to: 28, data: "private-audio" },
+        };
+      },
+      listen: async (t, clip) => {
+        transcriptions++;
+        assert.equal(clip.data, "private-audio");
+        return {
+          text: "街心花园里的茶馆适合躲雨，从南门进去。\n微信号 private-id",
+        };
+      },
+    });
+    g.remember(t.code, [sent], entries);
+    const j = testedJob(ctx, t, { runPrice, readForPlan: g.readForPlan });
+    const first = await j.start({
+      depth: "深度",
+      planAudio: "on",
+      useNoteParam: "on",
+      ["guidePick_" + sent.id]: "on",
+      ["pricePick_" + w.id]: "on",
+    });
+    assert.equal(first.state, "paused");
+    assert.equal(first.waitingPrices, true);
+    assert.equal(first.priceChecks[0].review, true);
+    assert.deepEqual([lookups, reads, j.requests.length], [1, 0, 0]);
+    assert.doesNotMatch(JSON.stringify(first), /599|private-qq/);
+    j.restart();
+    const resume = { id: first.id, action: "resumePlan" };
+    assert.equal((await j.start(resume)).waitingPrices, true);
+    assert.equal(lookups, 1);
+    confirmPrice(t, w, { checkedPrice: true, amount: 701, detail: "两人含税" });
+    const ready = await j.start(resume);
+    assert.equal(ready.state, "ready", ready.message);
+    assert.deepEqual(
+      [lookups, reads, transcriptions, j.requests.length],
+      [1, 1, 1, 2],
+    );
+    for (const work of j.requests) {
+      assert.equal(work.focusPrices[0].price, 701);
+      assert.match(work.catalog[0].text, /口播 0–28 秒.*南门/);
+    }
+    const saved = j.db.prepare("SELECT json FROM planning").get().json;
+    assert.doesNotMatch(
+      JSON.stringify([saved, j.requests]),
+      /private-id|private-audio|private-qq|xsec_token|ephemeral|extra=secret/,
+    );
+    assert.doesNotMatch(guideProgress(t, "private-qq", []), /候选资料/);
+    j.q.share(t, ready.id, [0]);
+    assert.match(guideProgress(t, "private-qq", []), /候选资料/);
+    assert.doesNotMatch(guideProgress(t, "another", []), /候选资料/);
+    assert.equal(t.guideInbox.length, 1);
+  },
+);
+test("核价暂停只在本任务内临时保留授权的笔记参数，服务重启清除", async (ctx) => {
+  for (const restart of [false, true]) {
+    const t = team();
+    t.watches = [
+      {
+        id: "w",
+        active: true,
+        page: "price",
+        hotel: true,
+        date: t.start,
+        history: [],
+        hours: 3,
+      },
+    ];
+    const link = "https://www.xiaohongshu.com/explore/abcdef0123456789abcdef01";
+    const seen = [];
+    const j = testedJob(ctx, t, {
+      readForPlan: async (_c, task, _check, url) => {
+        seen.push([task.link, url]);
+        return { skip: "无正文" };
+      },
+    });
+    const paused = await j.start({
+      depth: "深度",
+      pricePick_w: true,
+      platformLinks: link + "?xsec_token=ephemeral&other=private",
+      useNoteParam: "on",
+    });
+    assert.equal(paused.waitingPrices, true);
+    assert.doesNotMatch(
+      j.db.prepare("SELECT json FROM planning").get().json,
+      /xsec_token|ephemeral|other=private/,
+    );
+    if (restart) j.restart();
+    const result = await j.start({
+      id: paused.id,
+      stamp: paused.stamp,
+      action: "resumePlan",
+      skipPrices: true,
+      skipIds: ["w"],
+    });
+    assert.equal(result.state, "ready");
+    assert.deepEqual(seen, [
+      [link, restart ? undefined : link + "?xsec_token=ephemeral"],
+    ]);
+  }
+});
+test("跳过一笔缺价不会取消其他重点报价的复核，其他项过期仍暂停", async (ctx) => {
+  const t = team();
+  const w = {
+    id: "active",
+    active: true,
+    hotel: true,
+    date: t.start,
+    hours: 2,
+    history: [{ name: "甲", price: 208, at: Date.now() }],
+  };
+  const missing = { ...w, id: "missing", history: [] };
+  t.watches = [w, missing];
+  let calls = 0;
+  const j = testedJob(ctx, t, {
+    ask: async (trip, p) => {
+      calls++;
+      assert.equal(trip.watches.length, 1);
+      assert.equal(p.work.focusPrices.length, 1);
+      w.history[0].at -= 3 * 3600000;
+      return [{ name: "路线", items: structuredClone(t.items) }];
+    },
+  });
+  const first = await j.start({
+    depth: "深度",
+    pricePick_active: "on",
+    pricePick_missing: "on",
+  });
+  assert.equal(first.waitingPrices, true);
+  const review = await j.start({
+    id: first.id,
+    stamp: first.stamp,
+    action: "resumePlan",
+    skipPrices: true,
+    skipIds: ["missing"],
+  });
+  assert.equal(calls, 1);
+  assert.equal(review.waitingPrices, true);
+  assert.deepEqual(
+    review.priceChecks.map((x) => [x.id, x.reason]),
+    [["active", "报价已过期"]],
+  );
+});
+test(
+  "重点报价在二次复核前失效，队长才可显式跳过，旧价格不送第二次请求",
+  { timeout: 5000 },
+  async (ctx) => {
+    const t = team();
+    const w = {
+      id: "w",
+      active: true,
+      platform: "美团",
+      page: "price",
+      hotel: true,
+      query: "山城",
+      match: "双床",
+      currency: "CNY",
+      hours: 3,
+      date: t.start,
+      end: "2099-07-02",
+      adults: 2,
+      history: [{ name: "山城", price: 505, at: Date.now() }],
+    };
+    t.watches = [w];
+    const seen = [];
+    const j = testedJob(ctx, t, {
+      ask: async (_t, p) => {
+        seen.push(p.work.focusPrices);
+        w.candidates = [{ price: 399 }];
+        return [{ name: "山城", items: structuredClone(t.items) }];
+      },
+    });
+    const initial = await j.start({ depth: "深度", pricePick_w: true });
+    assert.equal(initial.waitingPrices, true);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][0].price, 505);
+    const next = {
+      id: initial.id,
+      action: "resumePlan",
+      skipPrices: true,
+      skipIds: ["w"],
+    };
+    assert.throws(
+      () => j.q.start(t, { ...next, stamp: initial.stamp, skipIds: ["other"] }),
+      /已变化/,
+    );
+    assert.throws(() => j.q.start(t, next), /刷新/);
+    const final = await j.start({ ...next, stamp: initial.stamp });
+    assert.equal(final.state, "ready");
+    assert.deepEqual(seen[1], []);
+    assert.match(final.priceWarning, /失效/);
+  },
+);
+test("音轨只转写勾选的指定作品，未勾选不发送，遇到推广、设置变化或撤回均停止", async (ctx) => {
+  const t = team(),
+    db = new DatabaseSync(":memory:");
+  ctx.after(() => db.close());
+  const link = "https://v.douyin.com/abc1234/";
+  const credit = "https://www.douyin.com/video/1234567890123456";
+  const p = { depth: "深度", platformLinks: link };
+  let audio,
+    voice = 0,
+    body = "原文提到在小巷看展览，周日留半天拍照。";
+  const g = guideQueue({
+    db,
+    read: () => t,
+    browse: async (code, params) => {
+      audio = params.audio;
+      return {
+        source: "抖音",
+        credit,
+        scope: "正文与简介",
+        text: body,
+        clip: { from: 0, to: 21, data: "x" },
+      };
+    },
+    listen: async () => {
+      voice++;
+      return { text: "广告合作，欢迎使用专属优惠码" };
+    },
+  });
+  const run = (task) => g.readForPlan(t.code, task, () => {});
+  assert.equal((await run(browserTasks(p, t)[0])).entry.url, credit);
+  assert.equal(audio, undefined);
+  assert.equal(voice, 0);
+  const task = browserTasks({ ...p, planAudio: true }, t)[0];
+  assert.match((await run(task)).skip, /推广/);
+  assert.equal(voice, 1);
+  t.guideRevision = "v2";
+  assert.match((await run(task)).notice, /设置/);
+  assert.equal(audio, undefined);
+  assert.equal(voice, 1);
+  assert.match((await run({ ...task, inboxId: "gone" })).skip, /移除/);
+  assert.throws(
+    () => browserTasks({ ...p, guidePick_missing: true }, t),
+    /移除/,
+  );
+  assert.throws(
+    () =>
+      browserTasks(
+        { depth: "深度", siteDy: true, platformTopic: "山城", planAudio: true },
+        t,
+      ),
+    /指定/,
+  );
+  assert.equal(browserTasks({ ...p, depth: "快速" }, t).length, 0);
 });
 test("同一批页面分开盯多个房型和航班，错航线不报低价，重复或非法条件整批不录", async (ctx) => {
   const t = team(),

@@ -513,6 +513,52 @@ export async function stableRates(first, readAgain) {
   }
   return { reason: "页面报价仍在变化，请等日期、人数和价格稳定后重读" };
 }
+// Some sites serve their busy screen as HTTP 200, including stale cards
+// underneath a modal. Report only status and delay, never the page text.
+export function visibleBarrier() {
+  const top = (document.body?.innerText || "").trim();
+  const blocks = [
+    document.title,
+    ...(top.length < 480 ? [top] : []),
+    ...Array.from(
+      document.querySelectorAll(
+        "dialog[open],[role=alert],[role=dialog],.error-page,.error-message,[data-testid=error-message]",
+      ),
+    )
+      .filter(
+        (el) =>
+          el.getClientRects().length &&
+          getComputedStyle(el).visibility !== "hidden" &&
+          (!el.checkVisibility ||
+            el.checkVisibility({ opacityProperty: true })),
+      )
+      .slice(0, 12)
+      .map((el) => el.innerText?.slice(0, 500)),
+  ].filter(Boolean);
+  const match = blocks.find((s) =>
+    /(?:请求|访问|操作|查询)(?:过于|太|过)?频繁|请求次数已达上限|too many requests|rate limit exceeded/i.test(
+      s,
+    ),
+  );
+  if (!match) return null;
+  if (
+    /验证|验证码|滑块|请先登录|重新登录|captcha|verify/i.test(blocks.join(" "))
+  )
+    return { login: true };
+  const wait = match.match(
+    /(\d{1,5})\s*(秒钟?|分钟|小时|seconds?|minutes?|hours?)\s*(?:后|再|重试|$|[.。])/i,
+  );
+  return {
+    seconds: wait
+      ? Number(wait[1]) *
+        (/小时|hour/i.test(wait[2])
+          ? 3600
+          : /分钟|minute/i.test(wait[2])
+            ? 60
+            : 1)
+      : 0,
+  };
+}
 export async function browse(code, p, scheduled = false) {
   const visible =
     headed && !scheduled && (!virtual || !!p.interactive || !!p.retry);
@@ -622,6 +668,17 @@ export async function browse(code, p, scheduled = false) {
           : null;
       return { ...out, reason, loginRequired, ...(issue ? { issue } : {}) };
     };
+    const barrier = await page.evaluate(visibleBarrier).catch(() => null);
+    if (barrier?.login) return fail("平台要求登录或验证");
+    if (barrier) {
+      const problem = serviceError(429, String(barrier.seconds));
+      return {
+        ...out,
+        reason: problem.reason,
+        issue: problem.issue,
+        retryAfterMs: problem.retry,
+      };
+    }
     function success(result) {
       if (session.account)
         session.account.change({

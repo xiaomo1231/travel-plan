@@ -320,7 +320,8 @@ export function visibleLinks(options = {}) {
       携程: ["data-hotel-id", "data-hotelid"],
       美团: ["data-hotel-id", "data-hotelid", "data-poi-id"],
       大众点评: ["data-shop-id", "data-shopid"],
-      抖音: ["data-aweme-id"],
+      抖音: ["data-aweme-id", "data-video-id"],
+      小红书: ["data-note-id", "data-noteid"],
       B站: ["data-bvid"],
     }[options.source];
     if (ids)
@@ -335,7 +336,7 @@ export function visibleLinks(options = {}) {
           continue;
         const titles = [
           ...card.querySelectorAll(
-            "h2,h3,[class*=hotel-name i],[class*=hotelName i],[class*=shop-name i],[data-testid=hotel-name],[data-e2e=video-desc],[class*=video-title]",
+            "h2,h3,[class*=hotel-name i],[class*=hotelName i],[class*=shop-name i],[data-testid=hotel-name],[data-e2e=video-desc],[class*=video-title],[data-testid=note-title],.note-title",
           ),
         ].filter(visible);
         const title = titles.length === 1 && titles[0].innerText.trim();
@@ -363,6 +364,8 @@ export function visibleLinks(options = {}) {
           url = "https://www.dianping.com/shop/" + key;
         if (options.source === "抖音" && /^\d{12,24}$/.test(key))
           url = "https://www.douyin.com/video/" + key;
+        if (options.source === "小红书" && /^[a-f0-9]{16,32}$/i.test(key))
+          url = "https://www.xiaohongshu.com/explore/" + key;
         if (options.source === "B站" && /^BV[a-zA-Z0-9]{10}$/.test(key))
           url = "https://www.bilibili.com/video/" + key + "/";
         if (url) rows.push({ url, title });

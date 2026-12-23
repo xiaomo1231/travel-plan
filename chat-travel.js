@@ -962,6 +962,13 @@ export function normalizeQuestion(value) {
   const when = q.match(/^(明天|今天|第\s*(\d+)\s*天)/);
   const tail = when?.[1] === "明天" ? " 明天" : when?.[2] ? " " + when[2] : "";
   const body = q.slice(when?.[0].length || 0).trim();
+  if (
+    !when &&
+    /^(?:我的接驳|我(?:的航班)?(?:赶得上集合吗|来得及集合吗|几点能到集合点)|我的行李转盘(?:在哪|是几号)?|我在哪取行李)$/.test(
+      body,
+    )
+  )
+    return "我的接驳";
   const meal = body.match(
     /^(?:我们)?(早饭|早餐|午饭|中饭|午餐|晚饭|晚餐|夜宵|下一顿|下顿|接下来|中午|晚上)?(?:吃什么|吃啥|吃什么好|去哪[里儿]?吃|在哪[里儿]?吃|吃饭去哪[里儿]?|吃饭|吃啥好)?(?:呢|啊)?$/,
   );

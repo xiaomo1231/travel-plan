@@ -85,6 +85,28 @@
 .studio summary::marker {
   color: var(--pine);
 }
+.networkOptions
+  :is([data-fold="guidePicks"], [data-fold="requiredPrices"])
+  .choice {
+  align-items: flex-start;
+  min-height: 44px;
+  padding-block: 8px;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.networkOptions .choice span {
+  min-width: 0;
+}
+.networkOptions :is(.choice, summary) small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 3px;
+}
+.networkOptions summary {
+  min-height: 44px;
+}
 .crewBrief {
   align-items: flex-start;
 }

@@ -1,3 +1,9 @@
+import {
+  selectPrices,
+  priceChecklist,
+  checkDuePrices,
+  focusPrices,
+} from "./plan-prices.js";
 import { browserTasks } from "./guide-queue.js";
 import { mealWindows, mealCandidate, compareMeal } from "./meal-trial.js";
 import { scheduled, period, routeCity } from "./public/nights.js";
@@ -698,6 +704,7 @@ export function planningQueue({
   ask,
   search,
   readForPlan,
+  runPrice,
   places,
   around,
   lookup,
@@ -707,6 +714,25 @@ export function planningQueue({
     "CREATE TABLE IF NOT EXISTS planning(code TEXT PRIMARY KEY,stamp TEXT NOT NULL,json TEXT NOT NULL)",
   );
   const controllers = new Map();
+  // A price review may interrupt the run before its first browser task.
+  // Keep opted-in note parameters only within the original job's 30 min window.
+  const noteWindows = new Map();
+  function forgetNotes(id) {
+    const entry = noteWindows.get(id);
+    if (!entry) return;
+    entry.links.clear();
+    clearTimeout(entry.timer);
+    noteWindows.delete(id);
+  }
+  function holdNotes(id, links) {
+    if (!links.size) return;
+    const ttl = 30 * 60000;
+    noteWindows.set(id, {
+      links,
+      expires: Date.now() + ttl,
+      timer: setTimeout(() => forgetNotes(id), ttl).unref(),
+    });
+  }
   const load = (code) =>
     JSON.parse(
       db.prepare("SELECT json FROM planning WHERE code=?").get(code)?.json ||
@@ -765,7 +791,12 @@ export function planningQueue({
       stamp,
       depth,
       recoverable: !!j.previous,
-      shorter: state === "paused" ? splitRange(j) : undefined,
+      waitingPrices: !!j.waitingPrices,
+      priceChecks: j.requiredPrices?.length
+        ? priceChecklist(t, j.requiredPrices)
+        : undefined,
+      shorter:
+        state === "paused" && !j.waitingPrices ? splitRange(j) : undefined,
       message,
       stage,
       updated,
@@ -790,6 +821,15 @@ export function planningQueue({
       priceWarning: priceWarning(t, j.prices),
       changed: j.basis !== basis(t),
     };
+    if (
+      data.waitingPrices &&
+      !data.changed &&
+      data.priceChecks?.length &&
+      !data.priceChecks.some((x) => x.reason)
+    ) {
+      data.pricesReady = true;
+      data.message = "重点报价已齐。核对后继续规划，过期会再提示。";
+    }
     if (detail && state === "ready") {
       data.q = j.q;
       data.plans = j.plans;
@@ -811,6 +851,7 @@ export function planningQueue({
     if (!j || j.id !== id) throw Error("任务已更新，请刷新");
     controllers.get(t.code)?.abort();
     if (discard) {
+      forgetNotes(id);
       db.prepare("DELETE FROM planning WHERE code=?").run(t.code);
     } else {
       if (j.state !== active) throw Error("任务已结束，请刷新");
@@ -824,18 +865,41 @@ export function planningQueue({
     const j = load(t.code);
     if (!j || j.id !== id || !j.previous || j.state === active)
       throw Error("请先暂停当前规划，或刷新查看可用草稿");
+    forgetNotes(id);
     write(j.previous);
     notify(t);
   }
   function start(t, p) {
     if (!t.key) throw Error("请先配置 AI 模型和密钥");
     const code = t.code,
-      depth = p.depth;
+      depth = p.depth,
+      temporary = new Map();
     let j = load(code);
     if (controllers.has(code)) throw Error("上一次请求正在收尾，请稍后继续");
     if (p.action === "resumePlan") {
       if (!j || j.id !== p.id || j.state !== "paused" || j.basis !== basis(t))
         throw Error("任务或队伍要求已变化，请重新规划");
+      if (p.skipPrices === true) {
+        if (!j.waitingPrices || p.stamp !== j.stamp)
+          throw Error("报价检查已变化，请刷新");
+        const missing = priceChecklist(t, j.requiredPrices)
+          .filter((x) => x.reason)
+          .map((x) => x.id);
+        if (
+          !Array.isArray(p.skipIds) ||
+          !missing.length ||
+          missing.length !== p.skipIds.length ||
+          missing.some((id) => !p.skipIds.includes(id))
+        )
+          throw Error("待核对的报价已变化，请刷新后重新选择");
+        j.skippedPrices = [...(j.skippedPrices || []), ...missing];
+        j.requiredPrices = j.requiredPrices.filter(
+          (x) => !missing.includes(x.id),
+        );
+        j.notes.push(
+          "已跳过 " + missing.length + " 项未确认报价，未计入后续实价。",
+        );
+      }
       if (p.shorten === true) {
         const range = splitRange(j);
         if (!range || p.stamp !== j.stamp)
@@ -871,10 +935,11 @@ export function planningQueue({
           ? topics(t, depth, scope)
           : [];
       const round = results(t);
-      const platforms = browserTasks(p);
+      const platforms = browserTasks(p, t, temporary);
       if (platforms.length && !readForPlan) throw Error("请先启用平台浏览器");
       j = {
         platforms,
+        requiredPrices: selectPrices(t, p),
         previous: j ? { ...j, previous: undefined } : null,
         id: randomUUID(),
         code,
@@ -950,6 +1015,8 @@ export function planningQueue({
         stages: [],
       };
     }
+    holdNotes(j.id, temporary);
+    j.waitingPrices = false;
     j.state = active;
     j.stage = "整理小队要求";
     j.message = "";
@@ -973,6 +1040,12 @@ export function planningQueue({
                 : e.message === "changed"
                   ? "队伍要求或行程有变动，请放弃旧稿后重新规划。"
                   : "本步未完成。请检查模型、额度与 JSON 输出后继续。";
+          if (e.message === "quotes-needed") {
+            j.waitingPrices = true;
+            j.stage = "等待核对总价";
+            j.message =
+              "重点报价还没齐。请在下方核价后继续，也可跳过未确认项。";
+          }
           const problems = {
             "model-length":
               "模型输出达到长度上限。可拆短日期或在模型服务中提高输出上限。",
@@ -988,6 +1061,7 @@ export function planningQueue({
           write(j);
         }
       } finally {
+        if (!j.waitingPrices) forgetNotes(j.id);
         controllers.delete(code);
         if (!controller.signal.aborted) notify(read(code));
       }
@@ -1008,6 +1082,17 @@ export function planningQueue({
       }
       write(j);
     };
+    const checkQuotes = (current) => {
+      if (
+        j.requiredPrices?.length &&
+        priceChecklist(current, j.requiredPrices).some((x) => x.reason)
+      )
+        throw Error("quotes-needed");
+    };
+    if (j.requiredPrices?.length) {
+      await checkDuePrices(j, fresh, runPrice, step);
+      checkQuotes(fresh());
+    }
     const t = fresh();
     const collect = async (q, label) => {
       if (j.queriesDone[q]) return;
@@ -1076,13 +1161,22 @@ export function planningQueue({
       step("查平台攻略 · " + task.source);
       let result;
       try {
-        result = await readForPlan(j.code, task, fresh);
+        const notes = noteWindows.get(j.id);
+        const original =
+          notes?.expires > Date.now() ? notes.links.get(task.link) : undefined;
+        notes?.links.delete(task.link);
+        result = await readForPlan(j.code, task, fresh, original);
       } catch {
         fresh();
         result = { skip: "读取未完成，请到攻略页单独核对" };
       }
       fresh();
       task.finished = true;
+      if (result.entry && j.platforms.some((x) => x.url === result.entry.url)) {
+        j.notes.push(task.source + " · 之前已读取同一作品，仅保留一份。");
+        step();
+        continue;
+      }
       if (result.entry) {
         j.found.push(result.entry);
         task.url = result.entry.url;
@@ -1090,7 +1184,11 @@ export function planningQueue({
       j.notes.push(
         task.source +
           " · " +
-          (result.skip || "已读" + result.scope + "，只参考可见文字。"),
+          (result.skip ||
+            "已读" +
+              result.scope +
+              (result.notice ? "，" + result.notice : "") +
+              "。"),
       );
       step();
     }
@@ -1141,7 +1239,16 @@ export function planningQueue({
       })),
     };
     const call = async (payload) => {
-      const current = fresh();
+      const latest = fresh();
+      const current = j.skippedPrices?.length
+        ? {
+            ...latest,
+            watches: (latest.watches || []).filter(
+              (w) => !j.skippedPrices.includes(w.id),
+            ),
+          }
+        : latest;
+      checkQuotes(current);
       // Preserve the first version used for each quote, including watches
       // that become available between the draft and its review.
       j.prices ??= [];
@@ -1157,6 +1264,10 @@ export function planningQueue({
           q: j.q,
           depth: j.depth,
           work: {
+            focusPrices:
+              j.requiredPrices?.length || j.skippedPrices?.length
+                ? focusPrices(current, j.requiredPrices)
+                : undefined,
             constraintsToResolve: preflight(publicTrip),
             seed: j.seed,
             reviseOnly: j.scope ? [j.scope.from, j.scope.to] : undefined,
@@ -1420,6 +1531,7 @@ export function planningQueue({
           j.revised.push(v);
         } catch (e) {
           fresh();
+          if (e.message === "quotes-needed") throw e;
           if (
             ["model-limit", "model-auth", "model-outage"].includes(e.message)
           ) {
@@ -1973,6 +2085,15 @@ export function planningQueue({
       }
     }
     t.sources = [...urls.values()];
+    // Reveal only the fact that an excerpt was shared, never a captain's
+    // draft, skipped URLs or another chat's receipt.
+    for (const task of j.platforms || []) {
+      const row =
+        task.inboxId &&
+        t.guideInbox?.find((x) => x.id === task.inboxId && x.url === task.link);
+      if (row && task.url && j.catalog.some((x) => x.url === task.url))
+        row.inPlanAt = Date.now();
+    }
     const hotelLinks = {};
     if (j.hotelLinks)
       for (const base of scheduled(t))

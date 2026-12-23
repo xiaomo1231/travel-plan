@@ -1,5 +1,9 @@
 import { rainTrial, rainText } from "./public/review.js";
-import { arrivalPlan, personalDeparture } from "./public/arrival.js";
+import {
+  arrivalPlan,
+  personalDeparture,
+  personalConnection,
+} from "./public/arrival.js";
 import { liveTracks, trackWindow } from "./public/pulse.js";
 import { statusText, gate, challenged, source } from "./availability.js";
 import { scheduled, period, nightSheet, changeover } from "./public/nights.js";
@@ -32,6 +36,7 @@ const topicNames = {
   brief: "每日简报",
   private: "队长待办",
   depart: "本人出门",
+  arrival: "本人接驳",
 };
 const types = Object.keys(topicNames);
 // Allowlist only fixed, non-identifying messages. Private notice titles and
@@ -47,6 +52,8 @@ const privateHints = {
   guideVerify: "有攻略需要本人验证。",
   guideBatch: "有攻略读取结果待检查。",
   planning: "路线规划有更新，请检查草稿。",
+  priceCheck: "深度规划正在等你核对报价，请打开路线工坊。",
+  pricesReady: "重点报价已齐，可在路线工坊继续深度规划。",
   "forecast-error": "天气更新中断，请核对预报时间。",
   "pulse-error": "出行动态需要核对。",
   draft: "有消费草稿待核对。",
@@ -263,14 +270,30 @@ function collect(t, now, job, batch) {
     );
   if (job && job.state !== "running")
     put(
-      "planning",
+      job.pricesReady
+        ? "pricesReady"
+        : job.waitingPrices && !job.changed
+          ? "priceCheck"
+          : "planning",
       "private",
-      job.state === "ready" ? "路线草稿可以审阅了" : "规划已暂停",
-      job.message || "队员暂时看不到草稿，请先核对再发起讨论。",
+      job.changed
+        ? "原规划依据已变，请重新核对"
+        : job.pricesReady
+          ? "重点报价已齐"
+          : job.waitingPrices
+            ? "深度规划等待核价"
+            : job.state === "ready"
+              ? "路线草稿可以审阅了"
+              : "规划已暂停",
+      job.changed
+        ? "小队要求或行程已经改动，旧稿仅供参考。"
+        : job.message || "队员暂时看不到草稿，请先核对再发起讨论。",
       "goPlans",
       "",
-      48 * hour,
-      job.id + job.state,
+      job.pricesReady
+        ? Math.min(...job.priceChecks.map((x) => x.expires)) - now
+        : 48 * hour,
+      job.id + job.state + Boolean(job.changed),
     );
   const round = t.round;
   if (round && now - (round.closed || round.at) < 7 * 24 * hour) {
@@ -921,6 +944,19 @@ function collect(t, now, job, batch) {
     }
   }
   for (const person of t.members || []) {
+    const alert = personalConnection(t, person.id, now);
+    if (alert)
+      put(
+        "arrival:" + person.id,
+        "arrival",
+        alert.title,
+        alert.detail,
+        "profile",
+        "",
+        alert.until - now,
+        alert.stamp,
+        "个人提醒 · " + alert.title + "。" + alert.detail,
+      );
     const trip = personalDeparture(t, person.id, now);
     if (
       !trip ||
@@ -999,18 +1035,22 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
   function revoked(t, id, topics) {
     return (
       (topics.includes("private") && !claimed(t, id)) ||
-      (topics.includes("depart") && !recipient(t, id))
+      ((topics.includes("depart") || topics.includes("arrival")) &&
+        !recipient(t, id))
     );
   }
   function dropCaptain(id) {
     const prior =
       get("SELECT topics FROM prefs WHERE link=?", id)?.topics?.split(",") ||
       [];
-    if (!prior.some((x) => ["private", "depart"].includes(x))) return;
+    if (!prior.some((x) => ["private", "depart", "arrival"].includes(x)))
+      return;
     clearPoll(id);
     run(
       "UPDATE prefs SET topics=?,subscribed=0 WHERE link=?",
-      prior.filter((x) => x !== "private").join(","),
+      prior
+        .filter((x) => !["private", "depart", "arrival"].includes(x))
+        .join(","),
       id,
     );
     run("DELETE FROM pushq WHERE link=?", id);
@@ -1060,8 +1100,10 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           x.ref !== row.ref ||
           x.send !== row.send ||
           row.expires < now ||
-          (row.tag === "meet:late" && row.expires > x.expires) ||
-          (row.tag.startsWith("weather:") && row.expires !== x.expires) ||
+          (["meet:late", "pricesReady"].includes(row.tag) &&
+            row.expires > x.expires) ||
+          ((row.tag.startsWith("weather:") || row.tag.startsWith("arrival:")) &&
+            row.expires !== x.expires) ||
           Math.abs(row.expires - x.expires) > 1800000
         )
           run(
@@ -1100,7 +1142,8 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
           if (
             row.topics.split(",").includes(x.topic) &&
             (x.topic !== "private" || claimed(t, row.id)) &&
-            (x.topic !== "depart" || x.key === "depart:" + recipient(t, row.id))
+            (!["depart", "arrival"].includes(x.topic) ||
+              x.key === x.topic + ":" + recipient(t, row.id))
           )
             run(
               "INSERT OR IGNORE INTO pushq(link,seq,status) VALUES(?,?,'ready')",
@@ -1121,12 +1164,12 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       get("SELECT seq FROM seen WHERE code=? AND person=?", t.code, person)
         ?.seq || 0;
     const rows = all(
-      "SELECT seq,topic,title,detail,action,ref,at,expires,live,send,(seq>? AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.seq=notices.seq AND r.person=?)) AS unread FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic!='depart' OR tag=?) AND live=1 AND expires>? ORDER BY seq DESC",
+      "SELECT seq,topic,title,detail,action,ref,at,expires,live,send,(seq>? AND NOT EXISTS(SELECT 1 FROM notice_reads r WHERE r.seq=notices.seq AND r.person=?)) AS unread FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic NOT IN ('depart','arrival') OR tag=topic||':'||?) AND live=1 AND expires>? ORDER BY seq DESC",
       last,
       person,
       t.code,
       +captain,
-      "depart:" + person,
+      person,
       Date.now(),
     );
     const result = {
@@ -1137,13 +1180,15 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     if (full) {
       // The web "整理群提醒" action may only pick public text.
       result.rows = rows.map((x) =>
-        ["private", "depart"].includes(x.topic) ? { ...x, send: "" } : x,
+        ["private", "depart", "arrival"].includes(x.topic)
+          ? { ...x, send: "" }
+          : x,
       );
       result.past = all(
-        "SELECT seq,title,detail,at FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic!='depart' OR tag=?) AND live=0 ORDER BY seq DESC LIMIT 20",
+        "SELECT seq,title,detail,at FROM notices WHERE code=? AND (topic!='private' OR ?=1) AND (topic NOT IN ('depart','arrival') OR tag=topic||':'||?) AND live=0 ORDER BY seq DESC LIMIT 20",
         t.code,
         +captain,
-        "depart:" + person,
+        person,
       );
       if (captain) {
         result.links = all(
@@ -1160,7 +1205,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
         }
         for (const link of result.links)
           link.queue = all(
-            "SELECT q.seq,q.status,n.send FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND n.live=1 AND n.expires>? AND n.topic!='depart' AND q.status!='sent' ORDER BY q.seq DESC LIMIT 30",
+            "SELECT q.seq,q.status,n.send FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND n.live=1 AND n.expires>? AND n.topic NOT IN ('depart','arrival') AND q.status!='sent' ORDER BY q.seq DESC LIMIT 30",
             link.id,
             t.code,
             Date.now(),
@@ -1193,6 +1238,8 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     );
     if (!link) throw Error("会话已解除");
     const prior = get("SELECT topics FROM prefs WHERE link=?", link.id)?.topics;
+    if (p.arrival && !recipient(t, link.id))
+      throw Error("个人接驳提醒只支持已认领的私聊");
     if (p.depart && !recipient(t, link.id))
       throw Error("个人出门提醒只支持已认领的私聊");
     if (p.private && !claimed(t, link.id))
@@ -1226,7 +1273,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       dropCaptain(link.id);
       p.topics = p.topics
         .split(",")
-        .filter((k) => !["private", "depart"].includes(k))
+        .filter((k) => !["private", "depart", "arrival"].includes(k))
         .join(",");
       p.subscribed = 0;
     }
@@ -1282,15 +1329,57 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
       run("DELETE FROM pushq WHERE link=?", link.id);
       return "已关闭本会话的主动提醒。";
     }
+    if (/^(?:规划进度|规划好了吗|核价进度)[?？]?$/.test(q)) {
+      const team = read(link.code);
+      if (!claimed(team, link.id) || !p.topics.split(",").includes("private"))
+        return "请在队长本人认领的私聊开启队长待办。";
+      const current = job(team);
+      if (!current) return "目前没有待处理的后台规划。";
+      if (current.changed) return "小队要求或行程有变动，请在网页重新规划。";
+      const ready = current.priceChecks?.filter((x) => !x.reason).length || 0;
+      const counts = current.priceChecks?.length;
+      return [
+        current.state === "ready"
+          ? "路线草稿可以审阅了"
+          : current.pricesReady
+            ? "重点报价已齐，请回到网页继续规划"
+            : current.waitingPrices
+              ? "深度规划等待核价"
+              : current.state === "running"
+                ? "正在规划"
+                : "规划已暂停，请回到网页核对",
+        counts
+          ? "重点报价 " +
+            ready +
+            "/" +
+            counts +
+            " 项可用，" +
+            current.priceChecks.filter((x) => x.review).length +
+            " 项待核实，" +
+            current.priceChecks.filter((x) => x.login).length +
+            " 项待验证"
+          : "",
+        "已请求模型 " +
+          (current.calls || 0) +
+          " 次，检索 " +
+          (current.lookups || 0) +
+          " 次，查路 " +
+          (current.checks || 0) +
+          " 段。",
+        current.priceWarning ? "此前采用的报价已有变化，请重新核实。" : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    }
     if (q === "队长待办" && !p.topics.split(",").includes("private"))
       return "请在队长本人认领的私聊开启队长待办。";
     if (q === "提醒" || q === "队长待办") {
       const notes = all(
-        "SELECT topic,send FROM notices WHERE code=? AND live=1 AND expires>? AND send<>'' AND (?=0 OR topic='private') AND (topic!='depart' OR tag=?) ORDER BY seq DESC LIMIT 50",
+        "SELECT topic,send FROM notices WHERE code=? AND live=1 AND expires>? AND send<>'' AND (?=0 OR topic='private') AND (topic NOT IN ('depart','arrival') OR tag=topic||':'||?) ORDER BY seq DESC LIMIT 50",
         link.code,
         Date.now(),
         +(q === "队长待办"),
-        "depart:" + recipient(read(link.code), link.id),
+        recipient(read(link.code), link.id) || "",
       );
       return (
         notes
@@ -1317,7 +1406,7 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     );
     if (
       !item?.subscribed ||
-      item.topic === "depart" ||
+      ["depart", "arrival"].includes(item.topic) ||
       (item.topic === "private" && !claimed(t, p.id)) ||
       !item.topics.split(",").includes(item.topic) ||
       !item.send ||
@@ -1375,11 +1464,11 @@ export function createMonitor(db, read, job = () => null, batches = () => []) {
     if (muted(read(link.code).monitor, now)) return {};
     sync(read(link.code), now);
     const rows = all(
-      "SELECT q.seq,n.send,n.topic FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND q.status='ready' AND n.live=1 AND n.expires>? AND (n.topic!='depart' OR n.tag=?) ORDER BY q.seq LIMIT 5",
+      "SELECT q.seq,n.send,n.topic FROM pushq q JOIN notices n ON n.seq=q.seq WHERE q.link=? AND n.code=? AND q.status='ready' AND n.live=1 AND n.expires>? AND (n.topic NOT IN ('depart','arrival') OR n.tag=n.topic||':'||?) ORDER BY q.seq LIMIT 5",
       link.id,
       link.code,
       now,
-      "depart:" + recipient(read(link.code), link.id),
+      recipient(read(link.code), link.id) || "",
     ).filter((x) => link.topics.split(",").includes(x.topic));
     if (!rows.length) return {};
     const claim = randomUUID();

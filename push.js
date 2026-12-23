@@ -64,6 +64,7 @@ const labels = {
   price: "价格",
   private: "队长待办",
   depart: "本人出门",
+  arrival: "本人接驳",
 };
 export function phoneNotices({
   db,
@@ -201,7 +202,9 @@ export function phoneNotices({
                 ...list.map((x) => Math.floor((x.expires - now) / 1000)),
               ),
             ),
-        urgency: list.some((x) => ["journey", "depart"].includes(x.topic))
+        urgency: list.some((x) =>
+          ["journey", "depart", "arrival"].includes(x.topic),
+        )
           ? "high"
           : "normal",
       });

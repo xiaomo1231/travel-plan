@@ -113,6 +113,52 @@ export function connectionText(t, p, now = Date.now()) {
     .filter(Boolean)
     .join(" · ");
 }
+// A private alert is independent of the opt-in team rollup. A changed
+// meeting or a completed check-in makes queued connection messages stale.
+export function personalConnection(t, person, now = Date.now()) {
+  const p = t.profiles?.[person];
+  if (!p?.arrivalTrack || !p.arrivalKey || !p.arrivalZone) return;
+  const meet = meetFor(t, 0);
+  if (
+    p.arrivalKey !== meet.key ||
+    p.arrivalZone !== tripClock(t, now).zone ||
+    rolls(t, 0, now)[person]?.state === "已到达" ||
+    meet.stop?.done
+  )
+    return;
+  const target = instant(t.start + "T" + meet.time, p.arrivalZone);
+  const eta = connection(t, p, now);
+  if (!eta?.until || (eta.issue && !eta.blocked) || target == null) return;
+  const until = Math.min(
+    eta.until,
+    Math.max(target, eta.ms || target) + 30 * 60000,
+  );
+  if (now >= until || now < target - 36 * 3600000) return;
+  const late = eta.blocked ? 0 : Math.ceil((eta.ms - target) / 60000);
+  const actual = eta.basis === "实际到港";
+  if (!eta.blocked && !actual && late <= 0) return;
+  const title = eta.blocked
+    ? "我的航班异常，请另排接驳"
+    : late > 0
+      ? "我可能赶不上集合"
+      : "已到港，核对接驳时间";
+  const detail = connectionText(t, p, now);
+  const bucket =
+    late <= 0 ? 0 : late < 15 ? 1 : late < 30 ? 15 : late < 60 ? 30 : 60;
+  return {
+    title,
+    detail,
+    until,
+    stamp: JSON.stringify([
+      p.arrivalTrack,
+      meet.key,
+      !!eta.blocked,
+      actual,
+      bucket,
+      eta.arrivalInfo || "",
+    ]),
+  };
+}
 export function arrivalPlan(t, now = Date.now()) {
   const meet = meetFor(t, 0),
     zone = tripClock(t).zone;

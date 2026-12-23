@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { meetFor } from "./public/field.js";
 import { DatabaseSync } from "node:sqlite";
 import { createMonitor, settings } from "./monitor.js";
 import { makeBridge } from "./bridge.js";
 import { attachPrices, pageWatch } from "./prices.js";
 import { sourceLink } from "./browser.js";
 
-function group(ctx) {
+function group(ctx, job) {
   const db = new DatabaseSync(":memory:");
   ctx.after(() => db.close());
   db.exec("CREATE TABLE trips(code TEXT PRIMARY KEY,json TEXT)");
@@ -20,7 +21,7 @@ function group(ctx) {
     drafts: [{ id: "d1" }],
   };
   const read = () => t;
-  const monitor = createMonitor(db, read);
+  const monitor = createMonitor(db, read, job);
   const old = process.env.TRIP_GATEWAY_KEY,
     origin = process.env.TRIP_PUBLIC_URL;
   process.env.TRIP_GATEWAY_KEY = "fake-test-key-123456789012345";
@@ -123,7 +124,8 @@ test("双向订阅、同一消息仅领取一次、变更权限需要重订、�
 });
 for (const kind of ["微信私聊", "QQ私聊"])
   test(kind + " · 仅队长本人可订阅待办，解绑后清除待投递和订阅", (ctx) => {
-    const { db, t, monitor, id, send, bridge } = group(ctx);
+    let job;
+    const { db, t, monitor, id, send, bridge } = group(ctx, () => job);
     const ch = {
       kind,
       room: "c".repeat(64),
@@ -174,6 +176,28 @@ for (const kind of ["微信私聊", "QQ私聊"])
         .every((x) => !x.send),
     );
     assert.equal(pull().claim, undefined);
+    job = {
+      id: "j",
+      state: "paused",
+      waitingPrices: true,
+      priceChecks: [
+        {
+          label: "机密酒店",
+          value: "CNY 655",
+          reason: "待人工核实",
+          review: true,
+        },
+      ],
+    };
+    assert.match(command("规划进度"), /等待核价.*\n.*0\/1.*1 项待核实/);
+    assert.doesNotMatch(command("规划进度"), /机密|655/);
+    assert.doesNotMatch(send("规划进度"), /等待核价/);
+    assert.match(pull().text, /等你核对报价/);
+    job.priceChecks = [{ reason: "", expires: Date.now() + 3600000 }];
+    job.pricesReady = true;
+    assert.match(pull().text, /重点报价已齐/);
+    assert.match(command("核价进度"), /重点报价已齐/);
+    assert.equal(pull().claim, undefined);
     command("解除认领");
     assert.equal(pull().forget, true);
     assert.equal(
@@ -183,6 +207,102 @@ for (const kind of ["微信私聊", "QQ私聊"])
     claim("b");
     assert.doesNotMatch(command("提醒"), /本人验证/);
   });
+for (const kind of ["微信私聊", "QQ私聊"])
+  test(
+    kind + " · 接驳只给本人，更新到港和行李转盘、过期与报到后撤回",
+    (ctx) => {
+      const now = Date.parse("2099-01-01T01:00:00Z");
+      ctx.mock.timers.enable({ apis: ["Date"], now });
+      const { db, t, monitor, id, send, bridge } = group(ctx);
+      const ch = {
+        kind,
+        room: "c".repeat(64),
+        channel: kind === "微信私聊" ? "openclaw-weixin" : "qqbot",
+      };
+      const command = (q, p = {}) => send(q, { ...ch, ...p });
+      bridge.bind(t, { pin: command("绑定").match(/[A-F0-9]{12}/)[0] });
+      const link = bridge.list(t.code).find((x) => x.kind === kind).id;
+      for (const target of [id, link])
+        assert.throws(
+          () => monitor.update(t, { id: target, arrival: true }),
+          /已认领/,
+        );
+      const claim = (me) =>
+        bridge.personal(t, me, {
+          action: "chatConnect",
+          pin: command("认领").match(/[A-F0-9]{12}/)[0],
+        });
+      claim("b");
+      monitor.update(t, { id: link, arrival: true });
+      assert.match(command("订阅"), /^已订阅/);
+      const w = {
+        id: "tracking",
+        kind: "air",
+        active: true,
+        date: t.start,
+        validUntil: now + 3600000,
+        result: { arrivalMs: now + 50 * 60000, actual: false },
+      };
+      t.items[0].time = "10:00";
+      t.tracks = [w];
+      t.profiles = {
+        b: {
+          arrivalTrack: w.id,
+          arrivalKey: meetFor(t, 0).key,
+          arrivalZone: "Asia/Shanghai",
+          arrival: "2099-01-01T09:30",
+          transfer: 30,
+          shareArrival: false,
+        },
+      };
+      monitor.sync(t);
+      const pull = () => command("", { op: "claim" });
+      const notes = (person) =>
+        monitor
+          .inbox(t, person, true)
+          .rows.filter((x) => x.topic === "arrival");
+      assert.equal(notes("a").length, 0);
+      assert.equal(notes("b").length, 1);
+      assert.equal(notes("b")[0].send, "");
+      assert.match(command("我赶得上集合吗？"), /晚 20 分钟/);
+      assert.doesNotMatch(send("我赶得上集合吗？"), /晚 20 分钟/);
+      assert.match(pull().text, /晚 20 分钟/);
+      w.result.arrivalMs += 60000;
+      assert.equal(pull().text, undefined);
+      assert.match(notes("b")[0].detail, /晚 21 分钟/);
+      w.result.actual = true;
+      w.result.arrivalInfo = "行李转盘 07";
+      assert.match(pull().text, /行李转盘 07/);
+      assert.match(command("我的行李转盘在哪？"), /转盘 07/);
+      assert.doesNotMatch(
+        JSON.stringify(monitor.inbox(t, "a", true)),
+        /转盘 07|晚 21 分钟/,
+      );
+      const row = db
+        .prepare("SELECT seq FROM pushq WHERE link=? ORDER BY seq DESC")
+        .get(link);
+      assert.throws(
+        () => monitor.retry(t, { id: link, seq: row.seq }),
+        /提醒已变更/,
+      );
+      t.roll = { b: { d: 0, meet: "会合处", state: "已到达", at: now } };
+      monitor.sync(t);
+      assert.equal(notes("b").length, 0);
+      assert.doesNotMatch(
+        JSON.stringify(monitor.inbox(t, "a", true)),
+        /转盘 07/,
+      );
+      delete t.roll;
+      w.result = { disrupted: true };
+      assert.match(pull().text, /航班异常/);
+      w.validUntil = now;
+      monitor.sync(t);
+      assert.equal(notes("b").length, 0);
+      command("解除认领");
+      claim("a");
+      assert.doesNotMatch(command("订阅状态"), /本人接驳/);
+    },
+  );
 test("关闭网页后监控订阅会话，区分网关掉线、关闭推送和单个会话漏取", (ctx) => {
   ctx.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const { db, t, id, monitor, send } = group(ctx);

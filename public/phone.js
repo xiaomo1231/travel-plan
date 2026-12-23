@@ -6,6 +6,7 @@ const options = {
   price: "降价和目标价",
   private: "仅队长可见的待办",
   depart: "本人出门前 30 分钟（按个人需求里的出发地时区）",
+  arrival: "本人接驳（可能迟到、到港或航班异常）",
 };
 function problem(state) {
   if (!state.enabled)
@@ -75,7 +76,7 @@ export function phoneUI({
           v,
           data.topics
             ? data.topics.includes(k)
-            : !["private", "depart"].includes(k),
+            : !["private", "depart", "arrival"].includes(k),
         ),
       )
       .join("")}</fieldset>

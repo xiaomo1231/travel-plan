@@ -148,7 +148,7 @@ export function timingReply(t, text, now = Date.now()) {
     .join("\n")
     .slice(0, 1150);
 }
-export function makeBridge(db, read, save, monitor, guides) {
+export function makeBridge(db, read, save, monitor, guides, priceStatus) {
   const personal = memberChats(db, save, monitor?.dropCaptain);
   const tickets = new Map();
   const scans = new Map();
@@ -349,6 +349,7 @@ export function makeBridge(db, read, save, monitor, guides) {
       const own = personal.incoming(t, link, q);
       if (own) return own;
       q = normalizeQuestion(q);
+      if (q === "我的接驳") return personal.incoming(t, link, q);
       if (q === "绑定") return "已绑定 " + t.title;
       if (q === "需求进度")
         return (
@@ -465,9 +466,17 @@ export function makeBridge(db, read, save, monitor, guides) {
           (w) => w.error || blocked(w) || gate(t, w),
         ).length;
         const cooling = running.filter((w) => !blocked(w) && gate(t, w)).length;
+        const stats = priceStatus?.(t.code);
         const next = running
           .filter((w) => !blocked(w) && w.next)
           .map((w) => Math.max(w.next, gate(t, w)?.until || 0));
+        const earliest = stats
+          ? stats.due
+            ? Date.now()
+            : stats.next
+          : next.length
+            ? Math.min(...next)
+            : null;
         return !running.length
           ? "目前没有进行中的价格监控。"
           : [
@@ -480,10 +489,17 @@ export function makeBridge(db, read, save, monitor, guides) {
               cooling
                 ? cooling + " 项因平台限制或连接异常延后，恢复后自动复查。"
                 : "",
-              next.length
+              stats?.busy ? "正在复查 " + stats.busy + " 项。" : "",
+              stats?.recovering
+                ? "重启后保留 " + stats.recovering + " 项复查间隔。"
+                : "",
+              stats?.waiting
+                ? "浏览器占用，" + stats.waiting + " 项等候。"
+                : "",
+              earliest
                 ? "下一轮计划复查 · " +
-                  (Math.min(...next) > Date.now()
-                    ? new Date(Math.min(...next)).toLocaleString("zh-CN", {
+                  (earliest > Date.now()
+                    ? new Date(earliest).toLocaleString("zh-CN", {
                         timeZone: tripClock(t).zone,
                       })
                     : "已到期，等待调度")
@@ -525,15 +541,17 @@ export function makeBridge(db, read, save, monitor, guides) {
                   ? "人工核实"
                   : "接口查询";
               const stamp = new Date(v.at).toLocaleString("zh-CN", {
-                timeZone: "Asia/Shanghai",
+                timeZone: tripClock(t).zone,
                 hour12: false,
               });
               return [
                 w.hotel ? w.query : w.from + " → " + w.to,
                 w.date + (w.hotel ? " 至 " + w.end : ""),
                 w.adults + " 成人",
-                t.currency + " " + v.price,
-                stamp + " 北京时间 · " + state,
+                state === "待复核"
+                  ? "旧金额已停用"
+                  : (w.currency || t.currency) + " " + v.price,
+                stamp + " " + tripClock(t).zone + " · " + state,
               ].join("　");
             })
             .join("\n")

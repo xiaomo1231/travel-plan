@@ -10,6 +10,7 @@ import {
   venueNotes,
   preflight,
 } from "./review.js";
+import { canPlanWith, watchTitle, quoteState } from "./quotes.js";
 import { day, days } from "./core.js";
 import { describe } from "./rhythm.js";
 const stamp = (n) =>
@@ -70,6 +71,47 @@ export function workshop({
   function stages(j) {
     return `${j.priceWarning ? `<p class="warn">${esc(j.priceWarning)}</p>` : ""}<small>模型请求 ${j.calls || 0} 次${j.usage ? "（其中 " + j.usage.count + " 次报告共 " + Number(j.usage.tokens).toLocaleString("zh-CN") + " token）" : ""} · ${j.lookups || 0} 次检索${j.budget ? "（追加上限 " + j.budget + " 次）" : ""} · 复用 ${j.hits || 0} 组资料 · 请求 ${j.checks || 0} 段交通</small>${changes(j)}${j.findings?.length ? `<details><summary>待核对的地点 · ${j.findings.length}</summary><small>按同名原文去重，已排除疑似推广。编号可在审阅草稿或共享路线的资料目录中核对。</small>${join(j.findings, (x) => `<p><b>第 ${x.d + 1} 天 · ${esc(x.title)}</b><br>${esc(x.problems.join("，"))}<br><small>${x.refs.map((n) => "#" + n).join(" ") || "暂缺原文"}</small></p>`)}</details>` : ""}${join(j.notes || [], (s) => `<p>${esc(s)}</p>`)}`;
   }
+  function priceChecks(j) {
+    if (!j.priceChecks?.length) return "";
+    const pending = j.priceChecks.filter((x) => x.reason);
+    const waiting = j.waitingPrices && !j.changed;
+    return details(
+      "priceChecks",
+      "重点报价 · " +
+        (j.priceChecks.length - pending.length) +
+        " / " +
+        j.priceChecks.length +
+        " 项可用",
+      join(
+        j.priceChecks,
+        (x) =>
+          '<div class="entry"><strong>' +
+          esc(x.label) +
+          "</strong><p>" +
+          esc(x.reason || x.value + " · " + stamp(x.expires) + " 后待更新") +
+          "</p>" +
+          (waiting && x.review
+            ? btn("reviewPage", "核对网页总价", "check", "soft", x.id)
+            : waiting && x.login
+              ? btn("accounts", "处理验证", "key-round", "soft")
+              : "") +
+          "</div>",
+      ) +
+        (waiting && pending.length
+          ? row(
+              btn("watches", "查看监控", "bed", "link") +
+                btn(
+                  "continueWithoutPrices",
+                  "跳过未确认项",
+                  "play",
+                  "link",
+                  j.id,
+                ),
+            )
+          : ""),
+      waiting,
+    );
+  }
   function job(t) {
     const j = t.planning;
     if (!j) return "";
@@ -77,8 +119,8 @@ export function workshop({
       ready = j.state === "ready";
     return `<section class="draftStatus" aria-live="polite"><div class="line"><strong>${running ? "正在规划" : ready ? "草稿已完成" : "规划已暂停"} · ${esc(j.depth)}</strong><small>${stamp(j.updated)}</small></div>
    <p>${esc(j.message || j.stage)}${running ? "，可以离开页面。" : ""}</p>
-   ${stages(j)}${j.changed ? '<p class="warn">队伍要求、收藏或主线有变化，旧稿只能查看，请重新规划。</p>' : ""}
-   ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed ? btn("resumePlan", "从断点继续", "play", "soft", j.id) : "") + (j.shorter && !j.changed ? btn("shortenPlan", "拆短这一段再试", "split", "link", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
+   ${priceChecks(j)}${stages(j)}${j.changed ? '<p class="warn">队伍要求、收藏或主线有变化，旧稿只能查看，请重新规划。</p>' : ""}
+   ${row((ready ? btn("previewDraft", "审阅草稿", "book-open", "primary", j.id) : running ? btn("pausePlan", "暂停", "pause", "soft", j.id) : !j.changed && (!j.waitingPrices || j.pricesReady) ? btn("resumePlan", j.waitingPrices ? "继续深度规划" : "从断点继续", "play", "soft", j.id) : "") + (j.shorter && !j.changed ? btn("shortenPlan", "拆短这一段再试", "split", "link", j.id) : "") + (j.recoverable && !running ? btn("recoverDraft", "恢复上一稿", "history", "link", j.id) : "") + btn("discardPlan", "放弃草稿", "", "link", j.id))}</section>`;
   }
   function itinerary(t, p, k, catalog, privateView = false) {
     const a = audit({ ...t, reviewCatalog: catalog }, p.items),
@@ -254,6 +296,7 @@ export function workshop({
 
   function generate(t, id, parent) {
     const selected = id !== "" && id != null;
+    const watches = (t.watches || []).filter(canPlanWith);
     const local = !parent && t.notes.some((x) => x.spots?.length);
     const dates = (key, label, d) =>
       `<label>${label}<select name="${key}">${join(indices(t), (n) => `<option value="${n}" ${n === d ? "selected" : ""}>${n + 1} · ${day(t, n).slice(5)}</option>`)}</select></label>`;
@@ -295,16 +338,70 @@ export function workshop({
        ? details(
            "directResearch",
            "直接查平台攻略（可选）",
-           '<label>公开搜索词<input name="platformTopic" maxlength="60" placeholder="例如 重庆 胶片 茶馆"></label>' +
+           area(
+             "platformLinks",
+             "指定攻略链接（可直接粘贴分享文案）",
+             "",
+             "maxlength=8192 placeholder='小红书、抖音、B 站或大众点评'",
+           ) +
+             (t.guideInbox?.length
+               ? details(
+                   "guidePicks",
+                   "从队友发来的 " + t.guideInbox.length + " 条里选",
+                   join(t.guideInbox, (x) =>
+                     choice(
+                       "guidePick_" + esc(x.id),
+                       "<span>" +
+                         esc(
+                           x.source +
+                             " · " +
+                             stamp(x.at) +
+                             " · " +
+                             (x.kind || "分享") +
+                             (x.inPlanAt ? " · 已收录" : ""),
+                         ) +
+                         "<small>" +
+                         esc(x.url) +
+                         "</small></span>",
+                     ),
+                   ),
+                 )
+               : "") +
+             "<small>链接和收件箱合计最多 3 篇。读取后仍保留在收件箱。</small>" +
+             choice("planAudio", "转写指定视频开头最多 45 秒") +
+             "<small>仅针对上方指定作品。每篇最多发送一段音频到语音服务，可能额外计费。搜到的视频只读页面文字。</small>" +
+             '<label>公开搜索词<input name="platformTopic" maxlength="60" placeholder="例如 重庆 胶片 茶馆"></label>' +
              choice("siteRed", "小红书") +
              choice("siteDy", "抖音") +
              choice("siteBili", "B 站") +
              choice(
                "useNoteParam",
-               "允许临时使用搜索页提供的小红书笔记访问参数",
+               "临时使用小红书笔记访问参数（粘贴的参数可跨核价等待保留最多 30 分钟）",
              ) +
-             '<label>大众点评门店链接<input name="researchStore" maxlength="4096" placeholder="粘贴一家门店的详情链接"></label>' +
-             "<small>各平台最多搜索一次，打开一篇相关作品。点评只读指定门店。会使用你允许后台使用的登录状态。仅将可见文字摘录交给模型，分享候选时队友可见。需要验证时先跳过该平台。</small>",
+             '<label>大众点评门店或搜索结果页<input name="researchStore" maxlength="4096" placeholder="门店详情或公开列表"></label><small>使用点评列表时，公开搜索词里请写店名和分店关键词。多家同样匹配时会跳过。</small>' +
+             "<small>每个勾选的平台另搜一次，打开一篇相关作品。只使用获准后台使用的登录状态。文字摘录和选中的转写片段会提交模型，分享候选后队友可见。遇到验证先跳过。</small>",
+         )
+       : ""
+   }
+   ${
+     watches.length
+       ? details(
+           "requiredPrices",
+           "先核对酒店和机票（可选）",
+           "<small>最多选 4 项。已到复查时间的监控先按原设置查询，可能消耗接口额度。缺少有效总价时先暂停，由你核实或跳过后再规划。</small>" +
+             join(watches, (w) =>
+               choice(
+                 "pricePick_" + esc(w.id),
+                 "<span>" +
+                   esc(watchTitle(w)) +
+                   "<small>" +
+                   esc(
+                     quoteState(w) ||
+                       (w.currency || t.currency) + " " + w.history[0].price,
+                   ) +
+                   "</small></span>",
+               ),
+             ),
          )
        : ""
    }
@@ -356,6 +453,8 @@ export function workshop({
         }
         const direct = dialog.querySelector('[data-fold="directResearch"]');
         if (direct) direct.hidden = depth !== "深度";
+        const prices = dialog.querySelector('[data-fold="requiredPrices"]');
+        if (prices) prices.hidden = depth !== "深度";
         const order = dialog.querySelector(".orderCheck");
         const budget = dialog.querySelector(".routeBudget");
         if (budget)
@@ -373,6 +472,54 @@ export function workshop({
             !dialog.querySelector("[name=research]").checked;
       }
     };
+    const network = dialog.querySelector(".networkOptions");
+    if (network) {
+      const direct = network.querySelector(
+        '[data-fold="directResearch"] > summary',
+      );
+      const prices = network.querySelector(
+        '[data-fold="requiredPrices"] > summary',
+      );
+      const reflect = () => {
+        if (direct) {
+          const picked = network.querySelectorAll(
+            '[name^="guidePick_"]:checked',
+          ).length;
+          const pasted = new Set(
+            network
+              .querySelector("[name=platformLinks]")
+              .value.match(/https?:\/\/[^\s，。！？、]+/gi),
+          ).size;
+          const sites = network.querySelectorAll(
+            ":is([name=siteRed],[name=siteDy],[name=siteBili]):checked",
+          ).length;
+          const summary = [
+            picked && "收件箱 " + picked + " 篇",
+            pasted && "粘贴 " + pasted + " 条",
+            sites && "另搜 " + sites + " 站",
+            network.querySelector("[name=researchStore]").value.trim() &&
+              "点评",
+            network.querySelector("[name=planAudio]").checked &&
+              "转写开头（可能计费）",
+          ].filter(Boolean);
+          direct.innerHTML =
+            "直接查平台攻略" +
+            (summary.length
+              ? "<small>" + summary.join(" · ") + "</small>"
+              : "（可选）");
+        }
+        if (prices) {
+          const n = network.querySelectorAll(
+            '[name^="pricePick_"]:checked',
+          ).length;
+          prices.innerHTML =
+            "先核对酒店和机票" +
+            (n ? "<small>已选 " + n + " / 4 项</small>" : "（可选）");
+        }
+      };
+      network.addEventListener("input", reflect);
+      reflect();
+    }
     dialog.querySelector(".depthChoice").onchange = update;
     dialog.querySelector(".refineDates")?.addEventListener("change", (e) => {
       if (e.target.name === "firstDay")
@@ -610,6 +757,22 @@ export function workshop({
           await mutate("resumePlan", { id, shorten: true, stamp: j.stamp });
         return true;
       }
+      case "continueWithoutPrices":
+        if (
+          t.planning?.waitingPrices &&
+          confirm(
+            "跳过缺少有效总价的项目并继续规划？后续模型和检索可能产生费用。",
+          )
+        )
+          await mutate("resumePlan", {
+            id,
+            stamp: t.planning.stamp,
+            skipPrices: true,
+            skipIds: t.planning.priceChecks
+              .filter((x) => x.reason)
+              .map((x) => x.id),
+          });
+        return true;
       case "pausePlan":
       case "resumePlan":
       case "discardPlan":

@@ -58,6 +58,10 @@ chromium.launch = async (opts) => {
         return serve(
           '<h1>山城半日</h1><div data-e2e="video-desc">下午从李子坝步行去鹅岭二厂，留足拍照时间。</div>',
         );
+      if (u.hostname === "www.dianping.com" && u.pathname === "/hotel/56788")
+        return serve(`<h1>山城旅馆</h1><input placeholder="入住时间" value="${u.searchParams.get("checkin")}"><input placeholder="离店时间" value="${u.searchParams.get("checkout")}"><p>1间房，2成人</p>
+        <article class="room-card"><h3 class="room-name">江景双床房</h3>
+        <div data-testid="rate-item">双早<div>含税总价 <span class="price">¥498</span></div><button>预订</button></div></article>`);
       if (u.hostname === "www.dianping.com" && u.pathname === "/hotel/56789")
         return serve(`<h1>山城旅馆</h1><input placeholder="入住时间" value="2031-09-03"><input placeholder="离店时间" value="2031-09-05"><p>1间房，2成人</p>
         <article class="room-card"><h3 class="room-name">江景双床房</h3>
@@ -470,7 +474,11 @@ try {
   await click("linkPrefs");
   await page.locator("dialog [name=journey]").waitFor({ state: "attached" });
   assert.equal(
-    await page.locator("dialog [name=depart],dialog [name=private]").count(),
+    await page
+      .locator(
+        "dialog [name=depart],dialog [name=arrival],dialog [name=private]",
+      )
+      .count(),
     0,
   );
   await page.locator("dialog [name=journey]").check();
@@ -485,6 +493,8 @@ try {
   await page.getByText("最近轮询", { exact: false }).waitFor();
   await fits();
   await qq("退订");
+  const inboxLink = "https://www.douyin.com/video/1234567890123456";
+  assert.match(await qq("攻略 " + inboxLink + "?token=hiddenDouyin"), /队长/);
   await close();
   await click("inbox");
   await click("phoneSettings");
@@ -523,6 +533,28 @@ try {
   assert.match(await title(), /本机票夹/);
   assert.equal(await page.locator(".pocketSlip").count(), 0);
   await close();
+  const beforePlan = await app("get");
+  const selected = await app("webWatch", {
+    rev: beforePlan.rev,
+    kind: "酒店",
+    dateIn: beforePlan.start,
+    dateOut: beforePlan.end,
+    adults: 2,
+    query: "山城旅馆",
+    match: "江景双床房",
+    breakfast: true,
+    observe: true,
+    link:
+      "https://www.dianping.com/hotel/56788?checkin=" +
+      beforePlan.start +
+      "&checkout=" +
+      beforePlan.end,
+    target: 500,
+    hours: 6,
+  });
+  const priceId = selected.watches[0].id;
+  await page.reload();
+  await page.locator("#roadPanel").waitFor();
   await click("tab", 1);
   await click("config");
   await page.fill('dialog [name="key"]', "fixture-only");
@@ -531,15 +563,35 @@ try {
   await click("generate", 0);
   await page.check('dialog input[value="深度"]');
   await page.click('dialog [data-fold="directResearch"] summary');
+  await page.click("dialog [data-fold=guidePicks] summary");
+  await page.check("dialog [name^=guidePick_]");
+  await fits();
   await page.fill("dialog [name=platformTopic]", "重庆 交通茶馆");
   await page.check("dialog [name=siteRed]");
   await page.check("dialog [name=useNoteParam]");
+  const summary = page.locator('dialog [data-fold="directResearch"] > summary');
+  await page.check("dialog [name=planAudio]");
+  assert.match(await summary.textContent(), /收件箱 1 篇.*另搜 1 站.*可能计费/);
+  await page.uncheck("dialog [name=planAudio]");
+  assert.doesNotMatch(await summary.textContent(), /可能计费/);
   await page.fill(
     "dialog [name=researchStore]",
     "https://www.dianping.com/shop/abcde",
   );
   await fits();
   await page.click('dialog [data-fold="directResearch"] summary');
+  await page.click("dialog [data-fold=requiredPrices] summary");
+  await page.check("dialog [name=pricePick_" + priceId + "]");
+  await fits();
+  const selectedPrices = page.locator(
+    "dialog [data-fold=requiredPrices] > summary",
+  );
+  assert.match(await selectedPrices.textContent(), /已选 1 \/ 4 项/);
+  await selectedPrices.click();
+  if (process.env.PHONE_CAPTURE) {
+    await summary.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: join(dir, "selection.png") });
+  }
   await page.check('dialog [name="checkRoutes"]');
   await page.check('dialog [name="mealCheck"]');
   await fits();
@@ -562,6 +614,38 @@ try {
   }
   await submit();
   await page
+    .locator(".draftStatus [data-a=reviewPage]")
+    .waitFor({ timeout: 50000 });
+  assert.equal(modelRequests.length, 0);
+  assert.equal(
+    await page.locator(".draftStatus [data-a=resumePlan]").count(),
+    0,
+  );
+  await fits();
+  if (process.env.PHONE_CAPTURE) {
+    await page
+      .locator(".draftStatus [data-a=reviewPage]")
+      .evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.screenshot({ path: join(dir, "pending-price.png") });
+    await page.setViewportSize({ width: 1340, height: 900 });
+    await fits();
+    await page.screenshot({ path: join(dir, "pending-desktop.png") });
+    await page.setViewportSize({ width: 320, height: 740 });
+  }
+  await click("reviewPage", priceId);
+  await click("saveOffer", 0);
+  await page.fill("dialog [name=amount]", "498");
+  await page.fill("dialog [name=detail]", "江景双床房 含双早和税费");
+  await page.check("dialog [name=checkedPrice]");
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  await page
+    .locator(".draftStatus")
+    .filter({ hasText: "1 / 1 项可用" })
+    .waitFor();
+  page.once("dialog", (dialog) => dialog.accept());
+  await click("resumePlan");
+  await page
     .locator('[data-a="previewDraft"]:visible')
     .first()
     .waitFor({ timeout: 90000 });
@@ -581,6 +665,16 @@ try {
   assert.match(JSON.stringify(modelRequests[1].catalog), /02:40/);
   assert.match(JSON.stringify(modelRequests[0].catalog), /沿小巷步行/);
   assert.match(JSON.stringify(modelRequests[0].catalog), /茶馆小吃/);
+  assert.match(JSON.stringify(modelRequests[0].catalog), /鹅岭二厂/);
+  assert.equal(modelRequests[0].focusPrices[0].price, 498);
+  assert.equal(modelRequests[1].focusPrices[0].price, 498);
+  assert.doesNotMatch(
+    JSON.stringify(modelRequests),
+    /hiddenDouyin|guidePick_|pricePick_/,
+  );
+  console.log(
+    "手机深度规划通过 · QQ 收件箱、重点报价暂停核价与恢复、指定资料进入两轮模型",
+  );
   assert.doesNotMatch(
     JSON.stringify(modelRequests),
     /xsec_token|onlyForFixture/,
