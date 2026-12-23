@@ -733,6 +733,24 @@ export function memberChats(db, save, dropCaptain) {
     );
   }
   function incoming(t, link, q) {
+    // Keep all claim, duplicate and explicit-confirmation requirements.
+    const paid = q.match(
+      /^([\p{L}]{1,24})[，, ]*我(?:付了|垫了|支付了|垫付了)\s*(\d{1,7}(?:\.\d{1,2})?)\s*(元|块钱|块)?[。！!]?$/u,
+    );
+    if (
+      paid &&
+      !/^(?:记账|投票|需求|确认|收集|攻略|取消|昨天|前天|明天)/.test(q)
+    ) {
+      if (paid[3] && t.currency !== "CNY")
+        return "这趟以 " + t.currency + " 结算，请在网页核对币种及汇率。";
+      q = "我垫付 " + paid[2] + " " + paid[1];
+    }
+    if (
+      /^(?:我(?:这趟|还)?(?:该给谁钱|要转给谁|花了多少钱|垫付了多少)|谁还欠我钱)[呢吗？?]*$/.test(
+        q,
+      )
+    )
+      q = "我的账单";
     const decision =
       /^(?:提交避雨|确认避雨|我的需求|需求|确认需求|通勤\s+(?:AI|队长))(?:\s|$)/i.test(
         q,

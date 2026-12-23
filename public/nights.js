@@ -95,3 +95,84 @@ export function billKey(row) {
       ])
     : "";
 }
+// Count overlaps only for people actually assigned on both sides. An
+// unnamed bed does not prove which party will take the transfer.
+export function transfersForDay(t, d) {
+  const rows = scheduled(t, d).filter((x) => x.block);
+  const from = rows.filter((x) => period(t, x).end === d);
+  const to = rows.filter((x) => period(t, x).start === d);
+  if (!from.length || !to.length) return null;
+  const moves = [];
+  for (const a of from)
+    for (const b of to) {
+      const count = a.block.all
+        ? period(t, b).size
+        : b.block.all
+          ? period(t, a).size
+          : a.block.people.filter((id) => b.block.people.includes(id)).length;
+      if (!count) continue;
+      const cross = a.block.city !== b.block.city;
+      const same = !cross && a.title === b.title;
+      moves.push({
+        from: a.title,
+        to: b.title,
+        origin: a.block.city,
+        destination: b.block.city,
+        count,
+        cross,
+        same,
+        checkout: a.block.outAt || null,
+        checkin: b.block.inAt || null,
+        oldStorage: a.block.bags || "待确认",
+        newStorage: b.block.bags || "待确认",
+      });
+    }
+  const known = moves.reduce((n, x) => n + x.count, 0);
+  const unmatched = (list) =>
+    Math.max(0, list.reduce((n, x) => n + period(t, x).size, 0) - known);
+  return { moves, unpairedOut: unmatched(from), unpairedIn: unmatched(to) };
+}
+export function handoffLines(flow) {
+  if (!flow) return [];
+  const lines = flow.moves.map((m) => {
+    const route =
+      m.origin +
+      " " +
+      m.from +
+      " → " +
+      (m.cross ? m.destination + " " : "") +
+      m.to;
+    if (m.same)
+      return m.count + " 人 · " + route + "，请前台确认续房和是否需换房。";
+    const bounds = [
+      m.checkout ? m.checkout + " 前退房" : "退房时间待查",
+      m.checkin ? m.checkin + " 起入住" : "入住时间待查",
+    ];
+    const next =
+      m.newStorage === "可寄存"
+        ? "可先去新住处寄存，核对前台开放时间"
+        : m.newStorage === "不可寄存"
+          ? "新住处不寄存，另查中途寄存点和取件时间"
+          : "请先问新住处能否提前寄存";
+    return (
+      m.count +
+      " 人 · " +
+      route +
+      "。" +
+      bounds.join("，") +
+      "。" +
+      (m.cross ? "换城前带走行李，核对班次和车站。" : "") +
+      next +
+      "。"
+    );
+  });
+  if (flow.unpairedIn || flow.unpairedOut)
+    lines.push(
+      "另有退房 " +
+        flow.unpairedOut +
+        " 人、入住 " +
+        flow.unpairedIn +
+        " 人尚未对应，请核对临时离队、新加入或未指名的床位。",
+    );
+  return lines;
+}

@@ -1,4 +1,12 @@
-import { period, nightSheet, scheduled, mine, changeover } from "./nights.js";
+import {
+  transfersForDay,
+  handoffLines,
+  period,
+  nightSheet,
+  scheduled,
+  mine,
+  changeover,
+} from "./nights.js";
 import { day, days } from "./core.js";
 import { coords } from "./map.js";
 import { names, clock } from "./legs.js";
@@ -77,12 +85,16 @@ export function stayUI({
       return "<p>要换城市或分开住？给每个报价选「安排入住」，同一晚可以安排多处。</p>";
     const nights = nightSheet(t);
     const gaps = nights.filter((x) => x.covered < t.size).length;
+    const handoffs = nights.flatMap(({ d, date }) =>
+      handoffLines(transfersForDay(t, d)).map((text) => date + " · " + text),
+    );
     const pending = blocks.some((x) => x.stale);
     const room = blocks.reduce((n, x) => n + (x.stale ? 0 : x.roomCents), 0);
     const transport = blocks.reduce((n, x) => n + (x.report?.cents || 0), 0);
     return `<div class="nightPlan"><div class="stayHead"><b>每晚住哪儿</b><strong>${gaps ? "还有 " + gaps + " 晚没排满" : "已排满 " + nights.length + " 晚"}</strong></div>
       <p>${pending ? "有效部分" : "已排"}房费 ${money(room)} · 已知往返车费 ${money(transport)}</p>
       <small>各组分别出发。车费只计已查路段，跨城与行李搬运另算。</small>
+    ${handoffs.length ? "<details><summary>换住处与行李交接 · " + handoffs.length + " 项</summary>" + join(handoffs, (x) => "<p>" + esc(x) + "</p>") + "</details>" : ""}
       ${join(
         nights,
         ({

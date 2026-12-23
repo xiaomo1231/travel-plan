@@ -668,17 +668,21 @@ export async function browse(code, p, scheduled = false) {
           : null;
       return { ...out, reason, loginRequired, ...(issue ? { issue } : {}) };
     };
-    const barrier = await page.evaluate(visibleBarrier).catch(() => null);
-    if (barrier?.login) return fail("平台要求登录或验证");
-    if (barrier) {
-      const problem = serviceError(429, String(barrier.seconds));
-      return {
-        ...out,
-        reason: problem.reason,
-        issue: problem.issue,
-        retryAfterMs: problem.retry,
-      };
-    }
+    const readBarrier = async () => {
+      const barrier = await page.evaluate(visibleBarrier).catch(() => null);
+      if (barrier?.login) return fail("平台要求登录或验证");
+      if (barrier) {
+        const problem = serviceError(429, String(barrier.seconds));
+        return {
+          ...out,
+          reason: problem.reason,
+          issue: problem.issue,
+          retryAfterMs: problem.retry,
+        };
+      }
+    };
+    const firstBarrier = await readBarrier();
+    if (firstBarrier) return firstBarrier;
     function success(result) {
       if (session.account)
         session.account.change({
@@ -911,6 +915,8 @@ export async function browse(code, p, scheduled = false) {
           return { ...r, cards: r.rooms || [] };
         },
       );
+      const delayed = await readBarrier();
+      if (delayed) return delayed;
       if (settled.reason) return fail(settled.reason);
       out.title = settled.title;
       const offers = offersFrom("", kind, settled.cards);
@@ -1000,6 +1006,8 @@ export async function browse(code, p, scheduled = false) {
         const r = await page.evaluate(readDocument, kind).catch(() => null);
         return page.url() === target.url ? r : null;
       });
+      const delayed = await readBarrier();
+      if (delayed) return delayed;
       if (data.reason) return fail(data.reason);
     }
     out.credit = target.credit;

@@ -999,3 +999,66 @@ export function preflight(t) {
   }
   return [...new Set(out)];
 }
+// Group headings cover only explicit dishes. Never infer a cuisine from a
+// neighborhood, nor treat an optional supper as a required booking.
+export function mealReview(t, items) {
+  const notes = [],
+    seen = new Map();
+  const criteria = t.criteria || {};
+  const meal = items
+    .filter((x) => x.category === "用餐")
+    .sort((a, b) => a.d - b.d || a.time.localeCompare(b.time));
+  const cuisines = [
+    ["火锅", /火锅|串串/],
+    ["烧烤", /烧烤|烤串/],
+    ["面食", /小面|牛肉面|拉面|拌面/],
+    ["烤鱼", /烤鱼/],
+    ["烤肉", /烤肉/],
+    ["寿司", /寿司/],
+  ];
+  for (const x of meal) {
+    if (criteria.brunch && x.time < "10:30")
+      notes.push({
+        d: x.d,
+        text:
+          x.title +
+          " 安排在 " +
+          x.time +
+          "，与午餐开始的偏好冲突，可改成自选早餐。",
+      });
+    const dish =
+      cuisines.find(([, re]) => re.test(x.title))?.[0] || x.title.trim();
+    const prev = seen.get(dish);
+    if (criteria.noRepeat && prev && x.d - prev.d <= 1)
+      notes.push({
+        d: x.d,
+        text:
+          x.title +
+          " 与第 " +
+          (prev.d + 1) +
+          " 天 " +
+          prev.title +
+          " 可能重复，核对菜品或改选附近的店。",
+      });
+    seen.set(dish, x);
+  }
+  for (const d of new Set(items.map((x) => x.d))) {
+    const list = items.filter((x) => x.d === d);
+    for (const [name, from, to] of [
+      ["午餐", "11:00", "14:30"],
+      ["晚餐", "17:00", "20:30"],
+    ]) {
+      if (
+        list.some((x) => x.time <= from) &&
+        list.some((x) => x.time >= to) &&
+        !meal.some((x) => x.d === d && x.time >= from && x.time <= to)
+      )
+        notes.push({
+          d,
+          text:
+            "行程跨过" + name + "时段，未列用餐站，核对自由活动或途中用餐。",
+        });
+    }
+  }
+  return notes.sort((a, b) => a.d - b.d);
+}

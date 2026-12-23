@@ -1,3 +1,5 @@
+import { souvenirs } from "./souvenir.js";
+import { possibleRepeat } from "./retrospect.js";
 import { stopParty } from "./field.js";
 import { liveTracks } from "./pulse.js";
 import { recallChoices } from "./companion.js";
@@ -130,6 +132,7 @@ function cache(x) {
   let {
     profile,
     privateNotes,
+    discussion,
     sources,
     notes,
     history,
@@ -606,9 +609,89 @@ const bench = workshop({
 function studio() {
   return bench.view(t, offline);
 }
+function posts(x) {
+  return (t.discussion || []).filter(
+    (p) => p.stop === x.id && p.title === x.title && x.d === p.d,
+  );
+}
+function thread(id, reply = "", draft = "") {
+  const x = t.items.find((s) => s.id === id);
+  if (!x) throw Error("站点已变更，请刷新");
+  const rows = posts(x);
+  const quote = (r) =>
+    r
+      ? "回复 " + name(r.by) + " · " + esc(r.text.slice(0, 48))
+      : "原留言已撤回";
+  const replyTo = rows.find((r) => r.id === reply);
+  modal(
+    "站点留言",
+    "<h3>第 " +
+      (x.d + 1) +
+      " 天 · " +
+      esc(x.title) +
+      "</h3>" +
+      "<small>全队可见，留言不会更改行程。想换站可在站点详情提出替代方案。</small>" +
+      (replyTo
+        ? "<p>" +
+          quote(replyTo) +
+          btn("endReply", "取消回复", "", "link") +
+          "</p>"
+        : "") +
+      area(
+        "text",
+        replyTo ? "写回复" : "说说你的想法",
+        draft,
+        'required maxlength="350" rows="2"',
+      ) +
+      join(
+        rows,
+        (r) =>
+          '<div class="entry"><b>' +
+          name(r.by) +
+          "</b> <small>" +
+          esc(new Date(r.at).toLocaleString()) +
+          "</small>" +
+          (r.reply
+            ? "<p><small>" +
+              quote(rows.find((y) => y.id === r.reply)) +
+              "</small></p>"
+            : "") +
+          "<p>" +
+          esc(r.text) +
+          "</p>" +
+          btn("replyPost", "回复", "reply", "link", r.id) +
+          (r.by === t.me ? btn("withdrawPost", "撤回", "", "link", r.id) : "") +
+          "</div>",
+      ),
+    "stopMessage",
+    "发送给小队",
+  );
+  dialog.querySelector("form").targetStop = {
+    id,
+    title: x.title,
+    time: x.time,
+    d: x.d,
+    reply,
+  };
+}
 function team() {
   return `<div class="line"><h2>小队讨论</h2>${btn("profile", "填写需求", "edit", "soft")}</div><div class="roster">${join(t.members, (m, i) => `<div><b>${esc(m.name)} ${!i ? "· 队长" : ""}</b><small>${t.submitted.includes(m.id) ? "已填写" : "等待填写"}</small></div>`)}</div>${!d && t.arrivalPlan ? `<p class="fieldAlert">${esc(t.arrivalPlan.until <= Date.now() ? "航班动态已过期，请联网核对到场时间。" : t.arrivalPlan.summary)}</p>` : ""}<h3>第 ${d + 1} 天集合</h3><p>${esc([meetFor(t, d).time, meetFor(t, d).place].filter(Boolean).join(" ") || "待定")} ${esc(!t.meetChanged && !t.profile?.zone && leave(t.profile || {}) ? " · 建议出门 " + leave(t.profile) : "")}</p>
 ${kit.departure(t)}${row(btn("gather", "查看集合进度", "users", "soft") + btn("roadPlans", "当天分组", "map", "link"))}
+${
+  !offline && t.discussion?.length
+    ? join(
+        t.items.filter((x) => posts(x).length),
+        (x) =>
+          btn(
+            "stopThread",
+            x.title + " · " + posts(x).length + " 条留言",
+            "messages-square",
+            "wide",
+            x.id,
+          ),
+      )
+    : ""
+}
 ${join(t.privateNotes, ([id, p]) => `<details><summary>仅队长可见 · ${name(id)}</summary>${esc(p.from)}　${esc(p.wish)}　${esc(describe(p.rhythm))}　${p.plannedMeet && p.plannedMeet !== t.meet ? "出发时间待复核" : leave(p)}</details>`)}
 ${t.round && !t.round.closed ? btn("goPlans", "路线投票 · " + t.round.count + " 人已选", "layers", "wide") : ""}<h3>备选支线</h3><p>在行程中提出替代方案，队长采纳后才会替换原安排。</p>
 ${join(t.ideas, ideaRow)}`;
@@ -718,8 +801,95 @@ function ideaRow(x) {
  ${join(x.comments, (c) => `<p>${name(c.by)}　${esc(c.text)}</p>`)}
  ${offline ? "" : row((x.status ? "" : btn("vote", mine ? "撤回赞同" : "赞同", "thumbs-up", mine ? "soft" : "", x.id)) + btn("comment", "评论", "message-square", "", x.id)) + cap(x.status ? "" : row(btn("yes", "采纳", "", "primary", x.id) + btn("no", "保留原计划", "", "", x.id)))}</div>`;
 }
+const keepsakes = souvenirs({
+  get: () => ({ t, trips, offline }),
+  modal,
+  btn,
+  esc,
+  area,
+  field,
+  select,
+  grid,
+  dialog,
+  request,
+  money,
+  toast,
+});
+function cashInTransit() {
+  const list = t.advances || [];
+  const waiting = list.filter((x) => !x.closed);
+  const open = list.filter((x) => x.closed);
+  const line = (x) =>
+    '<div class="entry"><b>' +
+    esc(x.kind + " · " + x.title) +
+    "</b><p>" +
+    name(x.payer) +
+    " · " +
+    money(x.cents) +
+    " · " +
+    x.who.length +
+    " 人</p>" +
+    (x.closed
+      ? "<small>结清时退回 " +
+        money(x.refunded) +
+        " · 计入消费 " +
+        money(x.cents - x.refunded) +
+        "</small>"
+      : x.payer === t.me && !offline
+        ? btn("advanceDone", "登记退回或转消费", "receipt", "soft", x.id)
+        : "<small>等待付款人核实</small>") +
+    "</div>";
+  return (
+    "<details><summary>押金与预付" +
+    (waiting.length
+      ? " · " + money(waiting.reduce((n, x) => n + x.cents, 0)) + " 待处理"
+      : "") +
+    "</summary><p>未结清时不计入消费与 AA。只登记已在别处完成的支付。</p>" +
+    (!offline ? btn("advance", "登记我付的押金或预付款", "plus", "soft") : "") +
+    join(waiting, line) +
+    (open.length
+      ? "<details><summary>已结清 · " +
+        open.length +
+        "</summary>" +
+        join(open, line) +
+        "</details>"
+      : "") +
+    "</details>"
+  );
+}
+function refundLine(b) {
+  const last = b.refunds?.at(-1);
+  const ready = !offline && (b.paid ? b.paid[t.me] > 0 : b.payer === t.me);
+  return (
+    (last
+      ? "<details><summary>已登记退款 " +
+        money(b.refunds.reduce((n, x) => n + x.amount, 0)) +
+        " · 显示净额</summary>" +
+        join(
+          b.refunds,
+          (x) =>
+            "<p>" +
+            name(x.by) +
+            " 退回 " +
+            money(x.amount) +
+            (x.parts
+              ? "<br>减少分摊 · " +
+                Object.entries(x.parts)
+                  .map(([id, n]) => name(id) + " " + money(n))
+                  .join("、")
+              : " · 按净额均分") +
+            "</p>",
+        ) +
+        "</details>"
+      : "") +
+    (ready && b.cents ? btn("refund", "退款", "undo-2", "link", b.id) : "") +
+    (!offline && last && last.by === t.me
+      ? btn("undoLastRefund", "撤回最近退款", "history", "link", b.id)
+      : "")
+  );
+}
 function ledger() {
-  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${x.payer ? esc(t.members.find((m) => m.id === x.payer)?.name || "成员") + " 垫付 · " : ""}${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}${btn("slipBook", "本机票夹", "scan-line", "soft")}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${t.captain || b.by === t.me ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
+  return `${join(t.drafts || [], (x) => `<div class="entry">${esc(x.kind)} · ${x.payer ? esc(t.members.find((m) => m.id === x.payer)?.name || "成员") + " 垫付 · " : ""}${esc(x.text)} · ${money(Math.round(x.amount * 100))} ${btn("draft", "核对入账", "", "soft", x.id)}${btn("rejectDraft", "忽略", "", "", x.id)}</div>`)}${btn("slipBook", "本机票夹", "scan-line", "soft")}<small>小队总开销</small><div class="line ledgerTitle"><h2>${money(total())}</h2>${btn("export", "导出 CSV", "download", "link")}</div><p>全队预算 ${money(t.budget * t.size * 100)} · 余额 ${money(t.budget * t.size * 100 - total())}</p>${btn("ledgerReview", "小队核账", "list-checks", "soft")}${btn("tripReview", "查看花费小结", "chart-pie", "link")}${cashInTransit()}${kit.account(t)}<h3>消费明细</h3>${join(t.bills, (b) => `<div class="entry"><div class="line"><b>${esc(b.title)}</b><b>${money(b.cents)}</b></div>${kit.line(b)}${refundLine(b)}${(!b.advance && (t.captain || b.by === t.me)) || (b.advance && b.payer === t.me) ? btn("removeBill", "删除", "trash-2", "link", b.id) : ""}</div>`)}`;
 }
 function tasks() {
   const groups = ["出发准备", "行李", "出门前"];
@@ -738,7 +908,7 @@ function tasks() {
   )}`;
 }
 function album() {
-  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div>${kit.memory(t)}`;
+  return `<div class="line"><h2>同行相册</h2>${btn("photo", "分享照片", "camera", "soft")}</div>${keepsakes.summary(t)}${kit.memory(t)}`;
 }
 function stopForm(x = {}) {
   return (
@@ -1050,6 +1220,7 @@ async function act(a, id) {
     shareForm();
     return;
   }
+  if (await keepsakes.run(a, id)) return;
   if (await slips.run(a, id)) return;
   if (await shareControls(a, id)) return;
   if (await stays.run(a, id)) return;
@@ -1243,11 +1414,33 @@ async function act(a, id) {
       modal(
         "旅行设置",
         `<div class="travelSettings"><section>${btn("pocket", "随身夹与预约", "tickets", "wide") + btn("tab", "出门清单", "list-checks", "wide", 4) + btn("tab", "同行相册与回忆", "images", "wide", 5)}</section>
-          <section><h3>我的旅行</h3>${btn("profile", "出行需求", "sliders-horizontal", "wide") + btn("offlineSettings", "离线与本机偏好", "download", "wide") + btn("inbox", "旅行提醒与监控", "bell", "wide") + btn("pulse", "出行动态", "radio", "wide") + btn("trips", "切换旅行与设备", "folder", "wide") + btn("create", "新建旅行", "plus", "wide")}</section>
-          ${cap(`<section><h3>小队设置</h3>${btn("traffic", "通勤与旅行节奏", "clock", "wide") + btn("watch", "天气提醒", "cloud-sun", "wide") + btn("accounts", "平台登录", "key-round", "wide") + btn("chat", "微信与 QQ", "messages-square", "wide")}
+          <section><h3>我的旅行</h3>${btn("profile", "出行需求", "sliders-horizontal", "wide") + btn("notebookMenu", "我的旅行记忆", "notebook-pen", "wide") + btn("offlineSettings", "离线与本机偏好", "download", "wide") + btn("inbox", "旅行提醒与监控", "bell", "wide") + btn("pulse", "出行动态", "radio", "wide") + btn("trips", "切换旅行与设备", "folder", "wide") + btn("create", "新建旅行", "plus", "wide")}</section>
+          ${cap(`<section><h3>小队设置</h3>${btn("inspectSetup", "部署与连接检查", "list-checks", "wide") + btn("traffic", "通勤与旅行节奏", "clock", "wide") + btn("watch", "天气提醒", "cloud-sun", "wide") + btn("accounts", "平台登录", "key-round", "wide") + btn("chat", "微信与 QQ", "messages-square", "wide")}
           <details><summary>模型与服务</summary>${btn("config", "聊天模型与搜索", "settings", "wide") + btn("services", "交通、报价与语音", "cable", "wide") + btn("pictures", "图片来源", "image", "wide")}</details></section>`)}</div>`,
       );
       return;
+    case "stopThread":
+      thread(id);
+      return;
+    case "replyPost":
+    case "endReply": {
+      const f = dialog.querySelector("form");
+      thread(
+        f.targetStop.id,
+        a === "replyPost" ? id : "",
+        f.elements.text.value,
+      );
+      dialog.querySelector("[name=text]").focus();
+      return;
+    }
+    case "withdrawPost": {
+      if (!confirm("撤回这条留言？")) return;
+      const f = dialog.querySelector("form"),
+        stop = f.targetStop;
+      await mutate("stopMessage", { ...stop, remove: id });
+      thread(stop.id, "", f.elements.text.value);
+      return;
+    }
     case "stop": {
       if (!x) return;
       const watched = t.tracks?.find(
@@ -1292,6 +1485,15 @@ async function act(a, id) {
                     : "")
                 : ""),
           ) +
+          (!offline
+            ? btn(
+                "stopThread",
+                "站点留言" + (posts(x).length ? " · " + posts(x).length : ""),
+                "messages-square",
+                "link",
+                x.id,
+              )
+            : "") +
           (!x.done && blocked ? `<small>${esc(blocked)}</small>` : "") +
           join(risks, (w) => `<p class="warn">${esc(w)}</p>`) +
           extra.detail(t, x, d) +
@@ -1507,6 +1709,21 @@ async function act(a, id) {
     case "demo":
       modal("打开重庆示例", hostField(), "demo", "体验示例");
       return;
+    case "recoverIdentity":
+      modal(
+        "恢复旅行身份",
+        field(
+          "recovery",
+          "一次性恢复码",
+          "",
+          "password",
+          'required autocomplete="off" pattern="trip-[a-f0-9]{64}"',
+        ) +
+          "<p>恢复后旧设备会全部断开，已下载的离线副本和聊天连接仍然保留。重新连接后请保存新的恢复码。</p>",
+        "recoverIdentity",
+        "恢复并断开我的旧设备",
+      );
+      return;
     case "redeem":
       modal(
         "连接已有身份",
@@ -1516,7 +1733,13 @@ async function act(a, id) {
           "",
           "text",
           "required",
-        ),
+        ) +
+          btn(
+            "recoverIdentity",
+            "旧设备丢了，用恢复码找回",
+            "key-round",
+            "link",
+          ),
         "redeem",
         "连接这趟旅行",
       );
@@ -1798,6 +2021,8 @@ async function act(a, id) {
           (ls.lastWish || ls.paceSaved
             ? btn("recall", "套用本机保存的兴趣和通勤偏好", "history", "soft")
             : "") +
+          btn("priorBooks", "从已连接的旅行选取偏好", "book-open", "link") +
+          '<div class="priorBooks afterTrip"></div>' +
           field("from", "个人出发地、到达车站与出口", p.from) +
           grid(
             select(
@@ -2010,6 +2235,92 @@ async function act(a, id) {
       for (const c of form.querySelectorAll("[name=who]"))
         c.checked = mine(house, c.value);
       road.estimate();
+      return;
+    }
+    case "advance":
+      modal(
+        "登记我的预付款",
+        `<input type="hidden" name="entry" value="${kit.uid()}">` +
+          select("kind", "用途", ["押金", "预付"]) +
+          field("title", "项目", "", "text", "maxlength=120 required") +
+          field(
+            "amount",
+            "已支付 · " + esc(t.currency),
+            "",
+            "number",
+            'min=".01" step=".01" required',
+          ) +
+          field("spentOn", "支付日期", tripClock(t).date, "date", "required") +
+          "<p>若有实际消费，以下成员均分</p>" +
+          join(
+            t.members,
+            (m) =>
+              '<label class="choice"><input name="who" type="checkbox" checked value="' +
+              m.id +
+              '">' +
+              esc(m.name) +
+              "</label>",
+          ),
+        "addAdvance",
+        "登记为待处理",
+      );
+      return;
+    case "advanceDone":
+    case "refund": {
+      const held = a === "advanceDone";
+      const row = (held ? t.advances : t.bills).find((x) => x.id === id);
+      if (!row) throw Error("记录已变动");
+      const limit = row.paid ? row.paid[t.me] : row.cents;
+      modal(
+        held ? "结清预付款" : "登记实际退款",
+        "<p>" +
+          esc(row.title) +
+          " · " +
+          money(row.cents) +
+          "</p>" +
+          '<input type="hidden" name="id" value="' +
+          esc(id) +
+          '">' +
+          field(
+            "refunded",
+            "这次实际退回 · " + esc(t.currency),
+            "",
+            "number",
+            'min="' +
+              (held ? "0" : "0.01") +
+              '" step="0.01" required max="' +
+              (limit / 100).toFixed(2) +
+              '"',
+          ) +
+          (held
+            ? "<small>全退填原额，没有退款填 0。剩余金额记到原付款日，避免重复入账。</small>"
+            : "<small>只记录退给你的款项，最多 " +
+              money(limit) +
+              "。不会在支付平台发起退款。</small>") +
+          (row.owed
+            ? "<p>这笔退款抵扣谁的分摊？</p><small>填减少的金额。未受影响的成员留空，合计应与退款相同。</small>" +
+              Object.entries(row.owed)
+                .filter(([, n]) => n > 0)
+                .map(([id, n]) =>
+                  field(
+                    "reduce_" + esc(id),
+                    name(id) + " · 当前 " + money(n),
+                    "",
+                    "number",
+                    'min="0" step=".01" max="' + (n / 100).toFixed(2) + '"',
+                  ),
+                )
+                .join("")
+            : "<p>剩余金额均分给 " + row.who.map(name).join("、") + "</p>"),
+        held ? "closeAdvance" : "refundBill",
+        held ? "核对并结清" : "登记退款",
+      );
+      return;
+    }
+    case "undoLastRefund": {
+      const last = t.bills.find((b) => b.id === id)?.refunds?.at(-1);
+      if (last && confirm("撤销最近一次 " + money(last.amount) + " 退款记录？"))
+        await mutate("undoRefund", { id, at: last.at });
       return;
     }
     case "bill":
@@ -2274,10 +2585,31 @@ async function act(a, id) {
             Array.from({ length: days(t) }, (_, i) => day(t, i)),
             day(t, d),
           ) +
+          '<label>关联站点（可选）<select name="photoStop"></select></label>' +
           field("title", "这一刻的故事") +
           "<p>分享压缩副本给全队，最长边 1800 像素。</p>",
         "photo",
       );
+      {
+        const f = dialog.querySelector("form");
+        const loadStops = () => {
+          f.elements.photoStop.innerHTML =
+            '<option value="">只按日期整理</option>' +
+            join(
+              t.items
+                .filter((x) => day(t, x.d) === f.elements.date.value)
+                .sort((a, b) => a.time.localeCompare(b.time)),
+              (x) =>
+                '<option value="' +
+                esc(x.id) +
+                '">' +
+                esc(x.time + " " + x.title) +
+                "</option>",
+            );
+        };
+        loadStops();
+        f.elements.date.addEventListener("change", loadStops);
+      }
       return;
     case "yes":
     case "no":
@@ -2305,7 +2637,14 @@ async function act(a, id) {
       return;
     case "removeBill":
     case "delete":
-      if (!confirm("确认删除？")) return;
+      if (
+        !confirm(
+          a === "removeBill" && t.bills.find((b) => b.id === id)?.advance
+            ? "删除后原预付款恢复为待处理。确定吗？"
+            : "确认删除？",
+        )
+      )
+        return;
       break;
   }
   await mutate(a, { id });
@@ -2514,7 +2853,7 @@ document.onsubmit = async (e) => {
   if (p.date) p.d = (Date.parse(p.date) - Date.parse(t.start)) / 86400000;
   if (a === "draftRecap") p.moments = fd.getAll("moment");
   if (a === "stayBlock") p.people = fd.getAll("people");
-  if (a === "bill") p.who = fd.getAll("who");
+  if (a === "bill" || a === "addAdvance") p.who = fd.getAll("who");
   if (a === "create")
     p.style = [
       p.style,
@@ -2532,6 +2871,43 @@ document.onsubmit = async (e) => {
   e.submitter.disabled = true;
   $("form [role=alert]").textContent = "正在处理，请稍候…";
   try {
+    if (a === "stopMessage") {
+      const stop = form.targetStop;
+      await mutate(a, { ...stop, text: p.text });
+      thread(stop.id);
+      return;
+    }
+    if (a === "refundBill") {
+      const bill = t.bills.find((x) => x.id === p.id);
+      p.expectedCents = bill?.cents;
+      if (bill?.owed)
+        p.reductions = Object.fromEntries(
+          Object.keys(bill.owed).map((id) => [
+            id,
+            fd.get("reduce_" + id) || "0",
+          ]),
+        );
+    }
+    if (a === "closeAdvance") {
+      const x = t.advances.find((x) => x.id === p.id);
+      const cost = x.cents - Math.round(Number(p.refunded) * 100);
+      if (
+        cost > 0 &&
+        !confirm(
+          "确认剩余 " +
+            money(cost) +
+            " 为实际消费，按所选 " +
+            x.who.length +
+            " 人均分？",
+        )
+      ) {
+        form.querySelector("[role=alert]").textContent =
+          "已取消，请核对退款金额";
+        return;
+      }
+      p.convert = true;
+    }
+    if (await keepsakes.submit(a, p, fd)) return;
     if (a === "keepSlip") {
       await slips.save({ ...p, file: form.sharedReceipt || p.file });
       return;
@@ -2592,7 +2968,24 @@ document.onsubmit = async (e) => {
       toast("已更新本机设置");
       return;
     }
-    if (a === "bill") kit.collectBill(t, p);
+    if (a === "bill") {
+      kit.collectBill(t, p);
+      const repeat = possibleRepeat(t, p);
+      if (
+        repeat &&
+        !confirm(
+          "账本已有相同名称、付款人和金额的记录：" +
+            repeat.title +
+            " " +
+            money(repeat.cents) +
+            "。确定还要记一笔吗？",
+        )
+      ) {
+        form.querySelector("[role=alert]").textContent =
+          "已暂停，请核对是否重复消费";
+        return;
+      }
+    }
     if (a === "task" && ["行李", "出门前"].includes(p.group))
       p.title = p.group + " · " + p.title;
     if (a === "chatConnect") {
@@ -2647,7 +3040,7 @@ document.onsubmit = async (e) => {
         "）、金额及参与人。";
       return;
     }
-    if (["create", "join", "redeem", "demo"].includes(a)) {
+    if (["create", "join", "redeem", "recoverIdentity", "demo"].includes(a)) {
       await enter(
         a === "demo" ? "create" : a,
         a === "demo" ? { ...p, demo: true } : p,

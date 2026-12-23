@@ -647,6 +647,13 @@ export function filterPage(w, data) {
       rejectedTerms = true;
       continue;
     }
+    // A stale price can remain visible behind an unavailable rate.
+    if (
+      /已售罄|已售完|暂不可订|不可预订|无可用房|暂时无票|已满房|sold\s*out|no longer available/i.test(
+        o.snippet,
+      )
+    )
+      continue;
     const missing = [];
     if (w.hotel && !name.includes(compact(w.query))) missing.push("酒店全名");
     if (!w.hotel) {
@@ -673,11 +680,25 @@ export function filterPage(w, data) {
       )
     )
       missing.push("优惠资格");
+    if (
+      /不含税|未含税|另收税费|税费另计|服务费另计|未含服务费|另付清洁费|不含机建|不含燃油|税前|excl(?:uding)?\.? taxes/i.test(
+        o.snippet,
+      )
+    )
+      missing.push("另计费用");
+    if (
+      /仅限App|APP专享|手机客户端专享|学生价|仅新用户|限新用户|银卡专享|金卡专享|登录后享|需用券|限时抢券|平台补贴/i.test(
+        o.snippet,
+      )
+    )
+      missing.push("购买限制");
     if (o.unstructured || o.label !== "含税总价" || o.reference)
       missing.push("含税总价");
     found.push({
       ...o,
-      projection: projectedRate(w, o),
+      projection: missing.some((x) => ["另计费用", "购买限制"].includes(x))
+        ? null
+        : projectedRate(w, o),
       eligible: !missing.length,
       check: missing.length
         ? "待核对" + missing.join("、")
@@ -1222,7 +1243,7 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
     const blocked = (w) => challenged(trip, w, date);
     const expected = (w) =>
       Math.max(providerGate(trip, w, now)?.until || 0, nextTime(code, w));
-    const list = watches.filter((w) => w.active);
+    const list = watches.filter((w) => w.active && w.date >= date);
     const next = list
       .filter((w) => !blocked(w) && expected(w) > now)
       .map(expected);
@@ -1245,8 +1266,21 @@ export function attachPrices(db, read, save, readPage = browse, cooldown) {
         (name) => {
           const rows = list.filter((w) => source(w) === name);
           const hold = providerGate(trip, rows[0], now);
+          const recent = rows
+            .flatMap((w) => w.attempts || [])
+            .filter((a) => !a.reused && a.at >= now - 86400000);
+          const successful = recent.filter((x) => x.count > 0);
+          const delays = successful
+            .map((x) => x.elapsed)
+            .filter(Number.isFinite)
+            .sort((a, b) => a - b);
           return {
             name,
+            recent: recent.length,
+            returned: successful.length,
+            medianMs: delays.length
+              ? delays[Math.floor((delays.length - 1) / 2)]
+              : null,
             total: rows.length,
             blocked: rows.filter(blocked).length,
             hold: hold

@@ -8,6 +8,8 @@ import {
   lstat,
   mkdir,
   readFile,
+  readdir,
+  statfs,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -130,6 +132,69 @@ export async function restore(source, destination) {
   await reserve(dest);
   for (const name of Object.keys(saved.sums)) await copy(source, dest, name);
   return compare(dest, saved);
+}
+// Only create new, verified copies. A full destination requires the owner
+// to move completed backups off the host. Never prune user data here.
+export function autoSnapshots(source, destination, options = {}) {
+  const now = options.clock || Date.now;
+  const every = 86400000;
+  const state = {
+    enabled: !!destination,
+    active: false,
+    success: 0,
+    next: 0,
+    issue: "",
+  };
+  const status = () => ({ ...state });
+  const tick = async () => {
+    if (!state.enabled || state.active || state.next > now()) return;
+    state.active = true;
+    try {
+      const dest = resolve(destination);
+      if (dest === resolve(source)) throw Error("same");
+      await mkdir(dest, { recursive: true, mode: 0o700 });
+      const entries = (await readdir(dest, { withFileTypes: true }))
+        .filter((e) => e.isDirectory() && /^trip-\d{13}$/.test(e.name))
+        .sort((a, b) => b.name.localeCompare(a.name));
+      if (!state.success)
+        for (const entry of entries) {
+          try {
+            await verify(join(dest, entry.name));
+            state.success = Math.min(now(), Number(entry.name.slice(5)));
+            break;
+          } catch {}
+        }
+      if (state.success && state.success + every > now()) {
+        state.next = state.success + every;
+        return;
+      }
+      if (entries.length >= 14) throw Error("capacity");
+      const space = await statfs(dest);
+      const files = await readdir(source, { withFileTypes: true });
+      let need = 0;
+      for (const e of files)
+        if (e.isFile() && /\.jpg$|^trips\.sqlite/.test(e.name))
+          need += (await lstat(join(source, e.name))).size;
+      if (space.bavail * space.bsize < need * 1.2 + 128 * 1024 * 1024)
+        throw Error("space");
+      const at = now();
+      await snapshot(source, join(dest, "trip-" + at));
+      state.success = at;
+      state.issue = "";
+      state.next = at + every;
+    } catch (e) {
+      state.issue =
+        e.message === "capacity"
+          ? "已存 14 份，请移出旧备份并检查未完成目录"
+          : e.message === "space"
+            ? "空间不足，请移出旧备份"
+            : "备份未完成，请核对路径、权限及媒体文件";
+      state.next = now() + 3600000;
+    } finally {
+      state.active = false;
+    }
+  };
+  return { tick, status };
 }
 if (
   process.argv[1] &&

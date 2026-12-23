@@ -1,3 +1,4 @@
+import { mealReview } from "./review.js";
 import {
   audit,
   personalFit,
@@ -144,7 +145,20 @@ export function workshop({
       .slice(0, 5)
       .map((x) => esc(x.title))
       .join(" → ")}${p.items.length > 5 ? " …" : ""}</div>${checks(a)}`;
+    const meals = mealReview(t, p.items);
     const content = `<div class="routeBody">
+    ${
+      meals.length
+        ? details(
+            "mealReview" + k,
+            "用餐待核对 · " + meals.length + " 项",
+            join(
+              meals,
+              (x) => "<p>第 " + (x.d + 1) + " 天 · " + esc(x.text) + "</p>",
+            ),
+          )
+        : ""
+    }
     <details class="draftDelta"><summary>人均预算明细 · ${p.items.length} 站</summary>
     <p>吃玩等 ${money(a.spending.stops * 100)}　交通 ${money(a.spending.rides * 100)}　住宿 ${money(a.spending.rooms * 100)}</p>
     <small>按全队平均分摊。房费取自已安排住处，含 ${a.spending.pricedNights} 人晚。${a.spending.missingNights ? "另有 " + a.spending.missingNights + " 人晚缺少有效房价。" : ""}${a.priceGaps ? a.priceGaps + " 段交通未计。" : ""}${a.spending.unpricedStops ? a.spending.unpricedStops + " 站未列正价，需核对是否免费。" : ""}金额仅用于规划，不计入账本。</small></details>

@@ -18,7 +18,7 @@ import {
   stopParty,
 } from "./public/field.js";
 import { mins } from "./public/legs.js";
-import { expense } from "./public/expenses.js";
+import { cents, expense } from "./public/expenses.js";
 import { rooms } from "./public/rooms.js";
 
 export function saveRainVariant(t, d, person, expected, now = Date.now()) {
@@ -155,6 +155,113 @@ export function tripAction(
   };
   const now = Date.now();
   switch (a) {
+    case "addAdvance": {
+      const row = expense(t, {
+        title: p.title,
+        payer: me,
+        amount: p.amount,
+        who: p.who,
+        spentOn: p.spentOn,
+      });
+      const held = (t.advances ??= []);
+      if (p.entry) {
+        check(
+          typeof p.entry === "string" && /^[a-f0-9-]{32,40}$/i.test(p.entry),
+          "请重新打开登记表",
+        );
+        if (held.some((x) => x.payer === me && x.entry === p.entry)) break;
+      }
+      check(held.length < 200, "预付款记录已满");
+      held.unshift({
+        ...row,
+        id: uid(),
+        at: now,
+        ...(p.entry ? { entry: p.entry } : {}),
+        kind: p.kind === "预付" ? "预付" : "押金",
+      });
+      break;
+    }
+    case "closeAdvance": {
+      const row = locate(t.advances);
+      check(!row.closed && row.payer === me, "只有本人能结清待处理的预付款");
+      const refunded = cents(p.refunded);
+      check(refunded <= row.cents, "退款超过原金额，请核对");
+      const remaining = row.cents - refunded;
+      if (remaining) {
+        check(p.convert === true, "请确认未退部分确实已消费");
+        const bill = expense(t, {
+          title: row.title,
+          amount: (remaining / 100).toFixed(2),
+          payer: me,
+          who: row.who,
+          spentOn: row.spentOn,
+        });
+        row.bill = uid();
+        t.bills.unshift({
+          ...bill,
+          id: row.bill,
+          by: me,
+          at: now,
+          advance: row.id,
+        });
+      }
+      row.refunded = refunded;
+      row.closed = now;
+      break;
+    }
+    case "refundBill": {
+      const bill = locate(t.bills);
+      if (p.expectedCents !== undefined)
+        check(bill.cents === p.expectedCents, "金额有变，请重新核对");
+      const available = bill.paid
+        ? bill.paid[me]
+        : bill.payer === me
+          ? bill.cents
+          : 0;
+      check(available > 0, "只有仍有垫付款的付款人可以登记退款");
+      const amount = cents(p.refunded);
+      check(amount > 0 && amount <= bill.cents, "退款须大于零且不超过未退金额");
+      check((bill.refunds?.length || 0) < 50, "该笔退款记录已满");
+      check(amount <= available, "不能超过你本人尚未退回的垫付款");
+      const parts = {};
+      if (bill.owed) {
+        let total = 0;
+        for (const [id, val] of Object.entries(p.reductions || {})) {
+          const n = cents(val || "0");
+          check(
+            Object.hasOwn(bill.owed, id) && n <= bill.owed[id],
+            "不能超过原分摊金额",
+          );
+          if (n) parts[id] = n;
+          total += n;
+        }
+        check(total === amount, "各人的分摊减免合计须等于退款金额");
+        for (const [id, n] of Object.entries(parts)) bill.owed[id] -= n;
+      }
+      if (bill.paid) bill.paid[me] -= amount;
+      (bill.refunds ??= []).push({
+        amount,
+        at: now,
+        by: me,
+        ...(bill.owed ? { parts } : {}),
+      });
+      bill.cents -= amount;
+      break;
+    }
+    case "undoRefund": {
+      const bill = locate(t.bills);
+      const last = bill.refunds?.at(-1);
+      check(
+        last && last.by === me && last.at === p.at,
+        "请刷新后再撤销最近的退款",
+      );
+      if (bill.paid) bill.paid[me] += last.amount;
+      for (const [id, n] of Object.entries(last.parts || {}))
+        bill.owed[id] += n;
+      bill.cents += last.amount;
+      bill.refunds.pop();
+      break;
+    }
     case "bill": {
       const bill = expense(t, p);
       if (p.stayBill) {

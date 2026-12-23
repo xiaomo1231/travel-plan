@@ -219,6 +219,14 @@ test("聊天插件与真实本地网关 · 会话隔离、候选账单、角色�
   const books = await call("get", demo);
   assert.match(await chat("我的接驳"), /私聊/);
   assert.match(await chat("我的接驳", weixin), /抵达|接驳|集合/);
+  for (const channel of [qqPerson, weixin]) {
+    assert.match(await chat("第1天第2站", channel), /解放碑/);
+    assert.match(await chat("那打车要多久？", channel), /北广场.*解放碑/);
+    assert.match(await chat("再下一站呢", channel), /较场口/);
+    assert.match(await chat("晚餐我付了68元", channel), /确认垫付/);
+  }
+  assert.match(await chat("晚餐我付了68元", qq), /私聊/);
+  assert.match(await chat("那打车要多久", qq), /群里请带上/);
   const roomId = books.links.find((x) => x.kind === "微信私聊").id;
   const scope = { ...demo, d: 0, rev: books.rev, chats: [roomId] };
   assert.ok((await call("shareDay", { ...scope, chats: ["fake"] })).error);

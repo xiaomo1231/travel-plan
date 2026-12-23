@@ -12,6 +12,7 @@ Object.assign(process.env, {
   PORT: "0",
   HOST: "127.0.0.1",
   HOST_KEY: "",
+  TRIP_BACKUP_DIR: "",
   TRAVEL_BROWSER: process.env.PHONE_BROWSER || "chrome",
   TRAVEL_VIRTUAL_BROWSER: "",
   BROWSER_WINDOW: "",
@@ -408,6 +409,20 @@ try {
     .locator(".upcoming")
     .first()
     .getAttribute("data-id");
+  await click("stop", altStop);
+  await click("stopThread", altStop);
+  await page.fill("dialog [name=text]", "小队这站集合");
+  await submit();
+  await page.locator("dialog [data-a=replyPost]").waitFor();
+  await click("replyPost");
+  await fits();
+  await page.fill("dialog [name=text]", "同意这个安排");
+  await submit();
+  await page
+    .locator("dialog .entry")
+    .filter({ hasText: "同意这个安排" })
+    .waitFor();
+  await close();
   await click("stop", altStop);
   await click("idea", altStop);
   await page.click(".guideSwap summary");
@@ -1030,6 +1045,14 @@ try {
   assert.ok(synced.items.filter((x) => x.done).length >= 2);
   assert.equal(await page.locator('[data-a="pending"]').count(), 0);
   await click("settings");
+  await click("inspectSetup");
+  await page
+    .locator("dialog .keepsake")
+    .filter({ hasText: "自动备份" })
+    .waitFor();
+  await fits();
+  await close();
+  await click("settings");
   await click("tab", 5);
   await click("albumMenu");
   await click("writeRecap");
@@ -1044,6 +1067,7 @@ try {
   await submit();
   await page.locator(".recapCover").waitFor();
   await click("photo");
+  await page.selectOption("dialog [name=photoStop]", { index: 1 });
   await page.setInputFiles('dialog input[type="file"]', {
     name: "photo.png",
     mimeType: "image/png",
@@ -1057,6 +1081,73 @@ try {
       animations: "disabled",
       path: join(dir, "album.png"),
     });
+  assert.ok((await app("get")).photos[0].stopTitle);
+  await click("tripReview");
+  await fits();
+  assert.match(await page.locator("dialog").innerText(), /我分摊了/);
+  if (process.env.PHONE_CAPTURE)
+    await page.screenshot({
+      animations: "disabled",
+      path: join(dir, "review.png"),
+    });
+  await page.click("dialog [data-a=tripFavorites]");
+  await page.locator("dialog [name=returnTo]").first().check();
+  await submit();
+  await page.locator("dialog").filter({ hasText: "1 人推荐" }).waitFor();
+  await fits();
+  await page.click("dialog [data-a=notebookMenu]");
+  await page
+    .locator("dialog")
+    .filter({ hasText: "我在旅行小结里推荐过" })
+    .waitFor();
+  await page.fill("dialog textarea[name=wish]", "只留在记忆本的咖啡馆");
+  await fits();
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal((await app("notebook")).wish, "只留在记忆本的咖啡馆");
+  assert.doesNotMatch(JSON.stringify(await app("get")), /只留在记忆本/);
+  await click("settings");
+  await page.click("dialog [data-a=profile]");
+  await click("priorBooks");
+  const dismissBook = (d) => d.dismiss();
+  page.once("dialog", dismissBook);
+  await click("useBook");
+  page.off("dialog", dismissBook);
+  assert.match(await page.inputValue("dialog [name=wish]"), /只留在记忆本/);
+  await close();
+  await click("tripReview");
+  await page.click("dialog [data-a=ledgerReview]");
+  await page
+    .locator("dialog .keepsake")
+    .filter({ hasText: "已核对" })
+    .waitFor();
+  await fits();
+  await close();
+  await click("clipMenu");
+  await fits();
+  await submit();
+  await page.locator("[data-a=saveClip]").waitFor({ timeout: 18000 });
+  assert.ok(
+    await page.locator("dialog form").evaluate((form) => form.clip.size > 0),
+  );
+  const movie = await page.locator("dialog form").evaluate(async (form) => {
+    const video = document.createElement("video");
+    const src = URL.createObjectURL(form.clip);
+    try {
+      const ready = new Promise((res, rej) => {
+        video.onloadeddata = res;
+        video.onerror = () => rej(Error("导出的影片不能解码"));
+      });
+      video.muted = true;
+      video.src = src;
+      await ready;
+      return [video.videoWidth, video.videoHeight, video.duration];
+    } finally {
+      URL.revokeObjectURL(src);
+    }
+  });
+  assert.deepEqual(movie, [720, 960, 2]);
+  await close();
   await click("enlargePhoto");
   await page.locator(".photoFull").evaluate((img) => img.decode());
   await close();
@@ -1140,7 +1231,85 @@ try {
   const stopped = await app("stopLive", { id, rev: started.rev });
   assert.equal(stopped.watches[0].liveWindow, undefined);
   assert.deepEqual(errors, []);
-  console.log("手机流程、离线缓存和模拟平台检查完成");
+  // The simulated live-window requests above ran outside the active tab.
+  await page.reload();
+  await click("tab", 3);
+  const holds = page
+    .locator("details")
+    .filter({ has: page.locator("[data-a=advance]") })
+    .last();
+  if (!(await holds.evaluate((e) => e.open)))
+    await holds.locator("summary").first().click();
+  await click("advance");
+  await page.fill("dialog [name=title]", "模拟押金");
+  await page.fill("dialog [name=amount]", "200");
+  await fits();
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  if (!(await holds.evaluate((e) => e.open)))
+    await holds.locator("summary").first().click();
+  await click("advanceDone");
+  await page.fill("dialog [name=refunded]", "156.01");
+  page.once("dialog", (d) => d.accept());
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  const deposit = (await app("get")).bills[0];
+  assert.equal(deposit.cents, 4399);
+  await click("refund", deposit.id);
+  await page.fill("dialog [name=refunded]", "3.99");
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal((await app("get")).bills[0].cents, 4000);
+  await click("ledgerReview");
+  await click("ledgerSign");
+  await page
+    .locator("dialog [data-a=ledgerSign]")
+    .filter({ hasText: "撤回" })
+    .waitFor();
+  await close();
+  assert.deepEqual(errors, []);
+  const self = (await app("get")).me;
+  const customBill = (
+    await app("bill", {
+      title: "模拟订票",
+      payer: self,
+      amount: "9.75",
+      who: [self],
+      paid: { [self]: "9.75" },
+      owed: { [self]: "9.75" },
+    })
+  ).bills[0];
+  await page.reload();
+  await click("tab", 3);
+  await click("refund", customBill.id);
+  await page.fill("dialog [name=refunded]", "9.75");
+  await page.fill("dialog [name^=reduce_]", "9.75");
+  await fits();
+  await submit();
+  await page.locator("dialog").waitFor({ state: "hidden" });
+  assert.equal((await app("get")).bills[0].owed[self], 0);
+  page.once("dialog", (d) => d.accept());
+  await click("undoLastRefund", customBill.id);
+  await page
+    .locator('[data-a="refund"][data-id="' + customBill.id + '"]')
+    .waitFor();
+  assert.equal((await app("get")).bills[0].paid[self], 975);
+  const backupKey = await app("issueRecovery");
+  assert.doesNotMatch(JSON.stringify(await app("get")), /trip-[a-f0-9]{64}/);
+  const restored = await app("recoverIdentity", { recovery: backupKey.key });
+  assert.equal(
+    (await app("get", restored)).me,
+    (await page.evaluate(() => JSON.parse(localStorage.trips)[0])).me,
+  );
+  assert.equal((await app("notebook", restored)).wish, "只留在记忆本的咖啡馆");
+  await assert.rejects(app("get"), /重新加入/);
+  await assert.rejects(
+    app("recoverIdentity", { recovery: backupKey.key }),
+    /已使用/,
+  );
+  console.log(
+    "手机流程、离线缓存、旅行记忆、可解码相册短片、身份恢复和模拟平台检查完成",
+  );
   if (process.env.PHONE_CAPTURE) console.log(join(dir, "journey.png"));
 } catch (e) {
   console.log(

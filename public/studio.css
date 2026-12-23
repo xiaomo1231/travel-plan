@@ -851,3 +851,92 @@ label.nightConfirm {
 .followup[hidden] {
   display: none;
 }
+/* Shared ink and stock with the day view, with space to read long place names. */
+.tripRibbon,
+.afterTrip header {
+  padding: 18px;
+  background: #edf4ee;
+  border-radius: 14px;
+  color: #194a42;
+  margin-block: 16px;
+}
+.tripRibbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tripRibbon h3,
+.afterTrip header h3 {
+  font-size: 1.25rem;
+  margin: 4px 0;
+  color: #194a42;
+}
+.tripRibbon p,
+.afterTrip header p {
+  margin: 0;
+}
+.tripRibbon button,
+.afterTrip button {
+  min-height: 44px;
+}
+.afterTrip,
+.tripRibbon {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.afterTrip .line {
+  align-items: baseline;
+  gap: 10px;
+  padding-block: 5px;
+}
+.afterTrip .line b {
+  text-align: right;
+}
+.afterTrip small,
+.afterTrip .finePrint {
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.6;
+}
+.afterTrip .choice {
+  align-items: flex-start;
+  min-height: 44px;
+  margin: 0;
+  padding-block: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.afterTrip .choice small {
+  display: block;
+}
+.keepsake {
+  margin-block: 20px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.keepsake h3 {
+  font-size: 1.05rem;
+}
+.journalDay + .journalDay {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.journalDay p {
+  margin: 0 0 3px;
+  line-height: 1.6;
+}
+.inkRoute {
+  display: block;
+  width: 100%;
+  max-height: 210px;
+  background: var(--paper);
+  border-block: 1px dashed var(--line);
+}
+.tripClip {
+  display: block;
+  width: min(100%, 45vh);
+  margin: auto;
+  max-width: 100%;
+}

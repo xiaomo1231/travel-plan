@@ -798,7 +798,13 @@ test(
     assert.equal(first.waitingPrices, true);
     assert.equal(first.priceChecks[0].review, true);
     assert.deepEqual([lookups, reads, j.requests.length], [1, 0, 0]);
-    assert.doesNotMatch(JSON.stringify(first), /599|private-qq/);
+    // Generated UUIDs and millisecond timestamps may contain the digits 599.
+    // Check numeric amounts and standalone display strings, not random substrings.
+    assert.equal(first.priceChecks[0].value, "");
+    assert.doesNotMatch(
+      JSON.stringify(first),
+      /:599(?:[,}]|\.0+[,}])|(?:["¥￥ ]599")|private-qq/,
+    );
     j.restart();
     const resume = { id: first.id, action: "resumePlan" };
     assert.equal((await j.start(resume)).waitingPrices, true);

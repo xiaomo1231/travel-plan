@@ -636,7 +636,6 @@ export function companion({
     );
   }
   function memory(t) {
-    const n = t.items.filter((x) => x.done).length;
     return (
       '<div class="albumActions">' +
       btn("memory", "写个片刻", "pen-line", "link") +
@@ -644,13 +643,6 @@ export function companion({
       btn("albumMenu", "整理与下载", "download", "link") +
       "</div>" +
       album.cover(t) +
-      '<p class="albumStats">已走过 ' +
-      n +
-      " 站　·　" +
-      t.photos.length +
-      " 张照片　·　" +
-      (t.memories?.length || 0) +
-      " 个片刻</p>" +
       '<section id="gallery">' +
       galleryView(t) +
       "</section>" +
@@ -1127,6 +1119,7 @@ export function companion({
           '"><p>' +
           name(x.by) +
           (x.d == null ? "" : " · 第 " + (x.d + 1) + " 天") +
+          (x.stopTitle ? " · " + esc(x.stopTitle) : "") +
           "</p><p>" +
           esc(x.title) +
           "</p>" +

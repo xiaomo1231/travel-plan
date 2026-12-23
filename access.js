@@ -1,3 +1,4 @@
+import { randomBytes, createHash } from "node:crypto";
 export function accessControl({
   db,
   read,
@@ -11,6 +12,47 @@ export function accessControl({
   db.exec(
     "CREATE TABLE IF NOT EXISTS invitations(id TEXT PRIMARY KEY,code TEXT NOT NULL,expires INTEGER NOT NULL)",
   );
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS recovery (digest TEXT PRIMARY KEY,code TEXT NOT NULL,member TEXT NOT NULL,expires INTEGER NOT NULL,UNIQUE(code,member))",
+  );
+  const hashRecovery = (key) => createHash("sha256").update(key).digest("hex");
+  function clearKey(code, me) {
+    db.prepare("DELETE FROM recovery WHERE code=? AND member=?").run(code, me);
+  }
+  function recover(raw) {
+    const key = String(raw || "").trim();
+    const digest = hashRecovery(key);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = db
+        .prepare(
+          "SELECT code,member FROM recovery WHERE digest=? AND expires>?",
+        )
+        .get(digest, Date.now());
+      const t = row && read(row.code),
+        me = row?.member;
+      if (!t || !t.members.some((x) => x.id === me))
+        throw Error("恢复码不正确、已使用或过期");
+      clearKey(t.code, me);
+      for (const old of Object.keys(t.auth)) {
+        if (t.auth[old] !== me) continue;
+        delete t.auth[old];
+        if (t.devices) delete t.devices[old];
+        revokeNotifications?.(old);
+      }
+      for (const [id, v] of pairing)
+        if (v.code === t.code && v.me === me) pairing.delete(id);
+      const token = uid();
+      t.auth[token] = me;
+      (t.devices ??= {})[token] = { at: Date.now() };
+      save(t);
+      db.exec("COMMIT");
+      return { code: t.code, token };
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+  }
   const get = (id) =>
     db.prepare("SELECT code,expires FROM invitations WHERE id=?").get(id);
   const remove = (id) =>
@@ -64,6 +106,21 @@ export function accessControl({
     const captain = me === t.members[0].id;
     const token = String(p.token || "").trim();
     if (!same(token, me, t)) throw Error("请重新加入");
+    if (p.action === "issueRecovery") {
+      const key = "trip-" + randomBytes(32).toString("hex"),
+        expires = Date.now() + 180 * 86400000;
+      db.prepare("INSERT OR REPLACE INTO recovery VALUES (?,?,?,?)").run(
+        hashRecovery(key),
+        t.code,
+        me,
+        expires,
+      );
+      return { key, expires };
+    }
+    if (p.action === "dropRecovery") {
+      clearKey(t.code, me);
+      return { ok: true };
+    }
     if (p.action === "devices") {
       return Object.keys(t.auth)
         .filter((x) => same(x, me, t))
@@ -92,6 +149,7 @@ export function accessControl({
         (x) => x !== token && same(x, me, t) && marker([t.code, x]) === p.id,
       );
       if (!key) throw Error("这台设备已经断开，或列表需要刷新");
+      clearKey(t.code, me);
       delete t.auth[key];
       revokeNotifications?.(key);
       if (t.devices) delete t.devices[key];
@@ -124,5 +182,5 @@ export function accessControl({
     }
     throw Error("请核对设备或邀请");
   }
-  return { accept, manage };
+  return { accept, manage, recover };
 }

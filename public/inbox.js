@@ -74,7 +74,7 @@ export function inboxUI({
       ${v.queue?.length ? `<details><summary>待处理的提醒 · ${v.queue.length}</summary>${v.queue.map((x) => `<p>${{ ready: "等待发送", claimed: "网关处理中", failed: "提交失败", unknown: "未收到回执" }[x.status]} · ${esc(x.send)}</p>${["failed", "unknown"].includes(x.status) ? btn("retryNote", "核对后重发", "refresh-cw", "soft", v.id + ":" + x.seq) : ""}`).join("")}</details>` : ""}</section>`,
          )
          .join("")}
-       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 提交避雨 2　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 对照 2<br>认领后可发 /trip 选日 2 1、/trip 分摊名单、/trip 我垫付 68 晚餐 分给 1,3、/trip 我的垫付<br>/trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 收集 多条链接　 /trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2、/trip 我的接驳<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 需求进度　 /trip 我的需求　 /trip 适合我 2<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
+       <details class="dispatchHelp"><summary>可用的聊天指令</summary><p>/trip 简报　 /trip 备选<br>/trip 第1天第2站 打车<br>私聊发 /trip 下一站 后，十分钟内可追问 /trip 再下一站呢、/trip 打车要多久。晚餐垫付可发 /trip 晚餐我付了68元，再按提示确认。<br>/trip 路书 1　 /trip 到站情况<br>认领后在私聊发 /trip 到站、/trip 等我、/trip 在路上 或 /trip 撤回到站，再按提示确认<br>/trip 明天下雨去哪　 /trip 提交避雨 2　 /trip 午餐吃什么<br>/trip 还剩几站<br>/trip 集合　 /trip 下一站　 /trip 交通<br>/trip 方案　 /trip 对照 2<br>认领后可发 /trip 选日 2 1、/trip 分摊名单、/trip 我垫付 68 晚餐 分给 1,3、/trip 我的垫付<br>/trip 比价　 /trip 提醒<br>/trip 送查价 酒店 链接（也可填机票、优惠）<br>/trip 今日站点　 /trip 换站<br>/trip 通勤 2　 /trip 住宿 2　 /trip 查价<br>/trip 收集 多条链接　 /trip 攻略 分享链接　 /trip 攻略进度　 /trip 监控<br>私聊发 /trip 认领，在旅行页「集合报到 → 关联私聊」确认后可用 /trip 迟到 11:40、/trip 到了、/trip 我的住宿、/trip 我的出发 2、/trip 我的接驳<br>个人结算用 /trip 我的账单，提交草稿用 /trip 我垫付 68 晚餐<br>/trip 需求进度　 /trip 我的需求　 /trip 适合我 2<br>/trip 我的投票　 /trip 投票 2　 /trip 撤票<br>/trip 报告现场 2 排队 35<br>/trip 建议换站 2 交通茶馆 避雨<br>/trip 赞同换站 1　 /trip 撤回赞同 1<br>投票、垫付、现场报告和换站操作需在私聊二次确认，5 分钟内有效。<br>/trip 记账 68 晚餐 小林垫付<br>/trip 晒单　 /trip 订阅状态　 /trip 订阅　 /trip 退订</p></details>` +
           (t.gateway
             ? `<h3>添加会话</h3><p>在已授权的会话里发送 /trip 绑定。群聊请先提及机器人。绑定后，整个会话可查询行程、集合点与报价，提交攻略和消费草稿。</p>` +
               grid(
@@ -117,11 +117,151 @@ export function inboxUI({
       ${box.rows.some((x) => x.send) ? btn("shareAlerts", "整理群提醒", "messages-square", "soft") : ""}
       ${box.scheduler && count ? `<small>${!box.scheduler.started ? "后台已启动，等待首轮检查" : box.scheduler.started > box.scheduler.finished ? "正在检查到期任务" : "最近一轮后台检查 " + stamp(box.scheduler.finished)}${box.scheduler.failed && box.now - box.scheduler.failed < 3600000 ? " · 一小时内有任务中断" : ""}</small>` : ""}
       ${box.scheduler && count ? `<p>${box.scheduler.recovering ? box.scheduler.recovering + " 项上次请求未返回，保留间隔后复查 · " : ""}${box.scheduler.waiting ? "浏览器占用，" + box.scheduler.waiting + " 项排队 · " : ""}${box.scheduler.cooling ? box.scheduler.cooling + " 项延后 · " : ""}${box.scheduler.busy} 项检查中 · ${box.scheduler.due} 项到期 · ${box.scheduler.blocked} 项需登录${box.scheduler.next ? "<br>下次计划复查 " + stamp(box.scheduler.next) : ""}</p>` : ""}
-      ${box.scheduler?.sources?.length ? `<details class="dispatchHelp"><summary>按平台查看复查情况</summary>${box.scheduler.sources.map((s) => `<div class="dispatchRow"><b>${esc(s.name)} · ${s.total} 项</b><p>${s.review} 待核实　${s.blocked} 需登录　${s.failed} 失败</p><small>${s.success ? "最近读到报价 " + stamp(s.success) : "还未读到报价"}</small>${s.hold ? `<p class="warn">${esc(s.hold.reason)}，${stamp(s.hold.until)} 后恢复调度</p>` : ""}${s.blocked ? btn("accounts", "处理登录", "key-round", "soft") : ""}</div>`).join("")}</details>` : ""}
+      ${box.scheduler?.sources?.length ? `<details class="dispatchHelp"><summary>按平台查看复查情况</summary>${box.scheduler.sources.map((s) => `<div class="dispatchRow"><b>${esc(s.name)} · ${s.total} 项</b><p>${s.review} 待核实　${s.blocked} 需登录　${s.failed} 失败</p>${s.recent ? `<p>近 24 小时日志 · ${s.returned}/${s.recent} 次读到结果${s.medianMs != null ? " · 通常 " + (s.medianMs / 1000).toFixed(1) + " 秒" : ""}</p><small>每项最多 20 条，排除同页复用。读到结果仍需核价。</small><br>` : ""}<small>${s.success ? "最近读到报价 " + stamp(s.success) : "还未读到报价"}</small>${s.hold ? `<p class="warn">${esc(s.hold.reason)}，${stamp(s.hold.until)} 后恢复调度</p>` : ""}${s.blocked ? btn("accounts", "处理登录", "key-round", "soft") : ""}</div>`).join("")}</details>` : ""}
+      ${box.backups?.enabled ? `<p>自动备份 · ${box.backups.active ? "正在校验" : box.backups.success ? "上次通过 " + stamp(box.backups.success) : "等待首次备份"}${box.backups.next ? "<br>下次检查 " + stamp(box.backups.next) : ""}</p>${box.backups.issue ? '<p class="warn">' + esc(box.backups.issue) + "</p>" : ""}` : ""}
       ${box.past.length ? `<details class="dispatchHelp"><summary>最近结束的提醒</summary>${box.past.map((x) => `<p>${esc(x.title)}<br><small>${stamp(x.at)} · ${esc(x.detail)}</small></p>`).join("")}</details>` : ""}`,
     );
   }
+  async function inspectSetup() {
+    const t = get();
+    if (!t?.captain) throw Error("请由队长检查部署");
+    const [inbox, accounts] = await Promise.allSettled([
+      request("inbox"),
+      t.browser ? request("platforms") : null,
+    ]);
+    if (get()?.code !== t.code || get()?.me !== t.me) return;
+    const box = inbox.value,
+      profiles = accounts.value?.accounts;
+    const status = (name, value) =>
+      '<div class="line"><span>' +
+      esc(name) +
+      "</span><b>" +
+      esc(value) +
+      "</b></div>";
+    const section = (name, summary, body) =>
+      '<section class="keepsake"><h3>' +
+      name +
+      "</h3>" +
+      summary +
+      body +
+      "</section>";
+    const recent = (id) => {
+      const x = box?.pulses?.[id];
+      return !x
+        ? "未收到心跳"
+        : box.now - x.at > 300000
+          ? "心跳中断"
+          : x.push
+            ? "网关在线 · 可订阅"
+            : "网关在线 · 仅回复";
+    };
+    const device =
+      location.protocol === "https:"
+        ? "HTTPS"
+        : globalThis.isSecureContext
+          ? "本机访问"
+          : "缺少 HTTPS";
+    modal(
+      "部署与连接检查",
+      '<div class="afterTrip">' +
+        '<p class="finePrint">只读本机配置和最近记录。不会打开第三方页面、发送消息或消耗模型额度。已配置的服务仍需实测。</p>' +
+        section(
+          "先让朋友连得上",
+          status("当前浏览器", device) +
+            status(
+              "离线页面",
+              navigator.serviceWorker?.controller ? "已接管" : "尚未接管",
+            ) +
+            status(
+              "远程登录窗口",
+              t.virtual ? "内置窗口" : t.window ? "部署机桌面" : "未启用",
+            ) +
+            status(
+              "自动备份",
+              !box
+                ? "状态不可用"
+                : !box.backups?.enabled
+                  ? "未启用"
+                  : box.backups.issue ||
+                    (box.backups.success
+                      ? "已校验 " + stamp(box.backups.success)
+                      : "等待首次备份"),
+            ),
+          btn("devices", "设备与恢复码", "key-round", "link") +
+            btn("offlineSettings", "离线准备", "download", "link"),
+        ) +
+        section(
+          "规划需要哪些服务",
+          status("聊天模型", t.ai ? "已配置" : "未配置") +
+            status("联网检索", t.search ? "已配置" : "未配置") +
+            status(
+              "语音转写",
+              t.voice ? "独立设置" : t.ai ? "尝试共用模型密钥" : "未配置",
+            ) +
+            status("高德路线", t.amap ? "已配置" : "未配置") +
+            status("海外公交", t.googleRoutes ? "已配置" : "未配置") +
+            status("报价接口", t.prices ? "已配置" : "未配置"),
+          btn("config", "模型与搜索", "sliders-horizontal", "link") +
+            btn("services", "路线与报价", "map", "link"),
+        ) +
+        section(
+          "平台与定时复查",
+          status(
+            "专用浏览器",
+            !t.browser ? "未启用" : !profiles ? "读取失败" : "已启用",
+          ) +
+            (profiles || [])
+              .map((p) =>
+                status(
+                  p.name || p.id,
+                  p.blocked
+                    ? "待验证"
+                    : p.saved
+                      ? p.background
+                        ? "已授权后台"
+                        : "仅手动"
+                      : "未登录",
+                ),
+              )
+              .join("") +
+            (box?.scheduler?.sources || [])
+              .map((s) =>
+                status(
+                  s.name + " · " + s.total + " 项",
+                  s.hold
+                    ? s.hold.reason
+                    : s.blocked
+                      ? "等待登录"
+                      : s.failed
+                        ? s.failed + " 项失败"
+                        : s.review
+                          ? s.review + " 项待核价"
+                          : s.success
+                            ? "读到结果"
+                            : "等待复查",
+                ),
+              )
+              .join(""),
+          (t.browser ? btn("accounts", "管理登录", "key-round", "link") : "") +
+            btn("inbox", "复查记录", "bell", "link"),
+        ) +
+        section(
+          "微信和 QQ",
+          status("聊天网关", t.gateway ? "已配置" : "未启用") +
+            status("微信私聊", recent("openclaw-weixin")) +
+            status("QQ", recent("qqbot")) +
+            status("已绑定", String(box?.links?.length ?? "未知")),
+          btn("chat", "聊天连接", "messages-square", "link"),
+        ) +
+        btn("inspectSetup", "重新检查", "refresh-cw", "soft") +
+        "</div>",
+    );
+  }
   async function run(a, id) {
+    if (a === "inspectSetup") {
+      await inspectSetup();
+      return true;
+    }
     if (await phone(a)) return true;
     if (a === "inbox" || a === "chat") {
       await open(a === "chat");

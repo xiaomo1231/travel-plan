@@ -148,7 +148,134 @@ export function timingReply(t, text, now = Date.now()) {
     .join("\n")
     .slice(0, 1150);
 }
+// Only the referenced public stop is remembered, never raw conversation.
+// Groups must name a stop on each request to avoid crossing speakers.
+export function journeyThread() {
+  const refs = new Map();
+  return (t, link, q, now = Date.now()) => {
+    const text = q.replace(/[呢啊吗？?。！!]+$/, "").trim();
+    const explicit = text.match(
+      /^第\s*(\d{1,2})\s*天\s*第?\s*(\d{1,2})\s*站(?:\s*(怎么走|怎么去|交通|打车|步行|坐地铁|公交))?$/,
+    );
+    const start =
+      /^(?:我们)?(?:下一站|接下来)(?:去哪里|去哪儿?|是什么|去什么地方)?$/.test(
+        text,
+      );
+    const again =
+      /^(?:那|然后)?(?:再下一站|再下一个地方|再然后|接着去哪)$/.test(text);
+    const detail = text.match(
+      /^(?:那|到那|到那里|换成)?(打车|步行|走路|地铁|坐地铁|公交|公共交通|坐公交|怎么去那里|到那怎么走|几时动身)(?:要多久|多少钱|要多少钱|多久|去|行不行|可以)?$/,
+    );
+    if (!start && !explicit && !again && !detail) return;
+    const local = tripClock(t, now);
+    const list = [...t.items].sort(
+      (a, b) => a.d - b.d || a.time.localeCompare(b.time),
+    );
+    const isPrivate = ["微信私聊", "QQ私聊"].includes(link.kind);
+    const first = list.find(
+      (x) => !x.done && (!local.active || x.d >= local.index),
+    );
+    let target;
+    if (explicit) target = dayList(t, +explicit[1] - 1)[+explicit[2] - 1];
+    else if (start) target = first;
+    else {
+      if (!isPrivate) return "群里请带上天数和站号，例如 /trip 第1天第2站 打车";
+      const old = refs.get(link.id);
+      if (
+        !old ||
+        now >= old.until ||
+        old.date !== local.date ||
+        old.code !== t.code
+      )
+        return "请先发 /trip 下一站 或 /trip 第1天第2站";
+      target = list.find(
+        (x) =>
+          x.id === old.id &&
+          x.title === old.title &&
+          x.d === old.d &&
+          x.time === old.time,
+      );
+      if (!target || target.done !== old.done) {
+        refs.delete(link.id);
+        return "这站或打卡进度已变化，请重新问下一站。";
+      }
+      if (again)
+        target = list.slice(list.indexOf(target) + 1).find((x) => !x.done);
+    }
+    if (!target)
+      return explicit
+        ? "未找到这一站，请核对天数和站号。"
+        : "当前没有待完成的安排。";
+    const n = dayList(t, target.d).findIndex((x) => x.id === target.id) + 1;
+    if (isPrivate) {
+      for (const [id, r] of refs) if (r.until <= now) refs.delete(id);
+      refs.set(link.id, {
+        code: t.code,
+        date: local.date,
+        until: now + 600000,
+        id: target.id,
+        d: target.d,
+        time: target.time,
+        title: target.title,
+        done: target.done,
+      });
+    }
+    const label =
+      "第" +
+      (target.d + 1) +
+      "天第" +
+      n +
+      "站 · " +
+      target.time +
+      " " +
+      target.title +
+      (target.done ? "（已打卡）" : "");
+    const how = explicit?.[3] || detail?.[1];
+    if (!how)
+      return (
+        (start ? "按全队打卡进度，下一站是 " : "") +
+        label +
+        (isPrivate ? "\n可追问 /trip 再下一站呢 或 /trip 打车要多久" : "")
+      );
+    const leg = plan(t, target.d).legs.find((l) => l.b.id === target.id);
+    if (!leg) return label + "\n这是当天首站，需按个人出发地或住处查路。";
+    const mode = /打车/.test(how)
+      ? "taxi"
+      : /步行|走路/.test(how)
+        ? "walk"
+        : /地铁|公交|公共交通/.test(how)
+          ? "transit"
+          : null;
+    const c = mode ? leg.options.find((x) => x.mode === mode) : leg.choice;
+    const journey = label + "\n" + leg.a.title + " → " + target.title;
+    if (!c) return journey + "\n缺少这种方式的路线，请在网页查路。";
+    return [
+      journey,
+      names[c.mode] +
+        "约 " +
+        c.minutes +
+        " 分钟 · " +
+        clock(c.latest) +
+        " 前出发",
+      c.total == null
+        ? "费用待查"
+        : c.mode === "walk"
+          ? "步行免费"
+          : "全队约 " +
+            c.currency +
+            " " +
+            c.total +
+            (c.mode === "taxi" ? " · " + c.count + " 辆" : ""),
+      ...(c.steps || []).slice(0, 5),
+      c.source,
+    ]
+      .filter(Boolean)
+      .join("\n")
+      .slice(0, 1100);
+  };
+}
 export function makeBridge(db, read, save, monitor, guides, priceStatus) {
+  const thread = journeyThread();
   const personal = memberChats(db, save, monitor?.dropCaptain);
   const tickets = new Map();
   const scans = new Map();
@@ -348,6 +475,8 @@ export function makeBridge(db, read, save, monitor, guides, priceStatus) {
       }
       const own = personal.incoming(t, link, q);
       if (own) return own;
+      const followup = thread(t, link, q);
+      if (followup) return followup;
       q = normalizeQuestion(q);
       if (q === "我的接驳") return personal.incoming(t, link, q);
       if (q === "绑定") return "已绑定 " + t.title;

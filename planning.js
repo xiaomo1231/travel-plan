@@ -6,7 +6,12 @@ import {
 } from "./plan-prices.js";
 import { browserTasks } from "./guide-queue.js";
 import { mealWindows, mealCandidate, compareMeal } from "./meal-trial.js";
-import { scheduled, period, routeCity } from "./public/nights.js";
+import {
+  transfersForDay,
+  scheduled,
+  period,
+  routeCity,
+} from "./public/nights.js";
 import { stayEdges } from "./public/stay.js";
 import { compact } from "./stays.js";
 import { priceSnapshot, priceWarning } from "./public/quotes.js";
@@ -14,6 +19,7 @@ import { randomUUID } from "node:crypto";
 import { basis, openRound, results } from "./rounds.js";
 import {
   audit,
+  mealReview,
   visitChecks,
   scheduleTrial,
   rainTrial,
@@ -189,6 +195,23 @@ export function targeted(t, items, catalog, limit) {
       category: x.category,
       priority: (booked ? 0 : 3) + Math.min(platforms, 2),
     });
+  }
+  if (t.criteria?.sideTrip && items.length) {
+    const d = items[0].d;
+    const city = clean(routeCity(t, d) || t.city).slice(0, 48);
+    if (city && !/https?:|@|[0-9]{7}/i.test(city))
+      pool.push({
+        city,
+        d,
+        title: city,
+        category: "周边",
+        priority: 2.5,
+        q: [
+          city,
+          day(t, d),
+          "出发 周边一日游 两日游 集合 回程时间 自费项目 价格",
+        ].join(" "),
+      });
   }
   const chosen = [],
     cities = new Set(),
@@ -1281,6 +1304,10 @@ export function planningQueue({
                   weekday:
                     "周" + "日一二三四五六"[new Date(day(t, d)).getUTCDay()],
                   city: routeCity(t, d) || "换城日，请核对住处和接驳",
+                  transfers:
+                    j.depth === "深度"
+                      ? transfersForDay(current, d)
+                      : undefined,
                   stays: scheduled(t, d).map((s) => ({
                     city: period(t, s).city,
                     hotel: s.title,
@@ -1506,6 +1533,9 @@ export function planningQueue({
             }),
             evidenceGaps: j.findings?.filter(within),
             routeChecks: before.daily.filter(within),
+            mealReview: mealReview(t, original.items)
+              .filter(within)
+              .slice(0, 20),
             partyPace: paceBefore.filter(within),
             scheduleIdeas: j.scheduleIdeas.filter(within),
             orderIdeas: j.orderIdeas.filter(within),

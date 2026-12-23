@@ -77,6 +77,12 @@ export function sharing({
           btn("saveDevice", "保存名称", "check", "soft") +
             btn("pair", "连接新设备", "smartphone", "link"),
         ) +
+        "<details><summary>丢失设备时如何找回</summary><p>先生成一次性恢复码，另存到密码管理器。断开设备时旧恢复码也会失效。</p>" +
+        row(
+          btn("issueRecovery", "生成恢复码", "key-round", "soft") +
+            btn("dropRecovery", "作废恢复码", "trash-2", "link"),
+        ) +
+        "</details>" +
         `<h3>其他设备</h3>${
           join(
             list.filter((x) => !x.current),
@@ -89,6 +95,50 @@ export function sharing({
   }
   return async (a, id) => {
     switch (a) {
+      case "issueRecovery": {
+        if (
+          !confirm("生成新码后，之前的恢复码会失效。请勿把恢复码当成邀请码。")
+        )
+          break;
+        const t = get(),
+          f = dialog.querySelector("form");
+        const saved = await request(a);
+        if (t !== get() || !f?.isConnected || !dialog.open) break;
+        modal(
+          "仅显示这一次",
+          field(
+            "recoverySecret",
+            "个人恢复码",
+            saved.key,
+            "text",
+            'readonly autocomplete="off"',
+          ) +
+            "<p>保存至密码管理器。" +
+            stamp(saved.expires) +
+            " 前有效。任何持码者都能替换你的全部设备，切勿转发。</p>" +
+            btn("devices", "保存好了", "check", "primary"),
+        );
+        const input = dialog.querySelector("[name=recoverySecret]");
+        input.select();
+        dialog.addEventListener(
+          "close",
+          () => {
+            input.value = "";
+            input.removeAttribute("value");
+          },
+          { once: true },
+        );
+        break;
+      }
+      case "dropRecovery":
+        if (confirm("作废这趟旅行中你的一次性恢复码？")) {
+          await request(a);
+          modal(
+            "恢复码已作废",
+            btn("devices", "返回我的设备", "arrow-left", "soft"),
+          );
+        }
+        break;
       case "invite":
         await openInvite();
         break;
